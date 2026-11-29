@@ -43,6 +43,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import com.giracle.android.ui.common.LegacyListLeading
+import com.giracle.android.ui.common.legacyListItemShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
@@ -576,10 +578,10 @@ private fun Loader() {
 private fun Action(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, danger: Boolean = false, tag: String? = null, onClick: () -> Unit) {
     val c = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     ListItem(
-        headlineContent = { Text(label, color = c) },
-        leadingContent = { Icon(icon, null, tint = c) },
+        leadingContent = { LegacyListLeading { Icon(icon, null, tint = c) } },
         modifier = Modifier.then(if (tag != null) Modifier.testTag(tag) else Modifier).clickable(onClick = onClick),
-    )
+        shapes = legacyListItemShapes(),
+    ) { Text(label, color = c) }
 }
 
 @Composable
