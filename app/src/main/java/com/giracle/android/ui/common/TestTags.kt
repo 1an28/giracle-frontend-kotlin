@@ -106,6 +106,16 @@ object TestTags {
     const val MESSAGE_ACTIONS = "message_actions"
     const val MESSAGE_ACTIONS_EMOJI_PICKER = "message_actions.emoji_picker"
     const val MESSAGE_ACTIONS_REPLY = "message_actions.reply"
+    /** 長押しメニューの「ピン留めする / ピン留めを外す」(D-091) */
+    const val MESSAGE_ACTIONS_PIN = "message_actions.pin"
+    /** チャンネルの上のバーの「ピン留め一覧」 */
+    const val CHANNEL_PINS = "channel.pins"
+    /** ピン留め一覧のシート */
+    const val PINS_SHEET = "pins_sheet"
+    /** ピン留め一覧の 1 件 */
+    fun pinnedItem(messageId: String) = "pins_sheet.item:$messageId"
+    /** 行に出すピン留めの印 */
+    fun pinMark(messageId: String) = "channel.message.pin:$messageId"
     const val EMOJI_PICKER = "emoji_picker"
     const val EMOJI_PICKER_SEARCH = "emoji_picker.search"
     fun emojiPickerItem(emojiCode: String) = "emoji_picker.item:$emojiCode"

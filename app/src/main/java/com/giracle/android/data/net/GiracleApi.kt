@@ -238,6 +238,29 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
     suspend fun whoReacted(messageId: String, emojiCode: String, cursor: Int = 1): List<String> =
         call("GET", "message/who-reacted", query = mapOf("messageId" to messageId, "emojiCode" to emojiCode, "cursor" to cursor))
 
+    // ---------- ピン留め (backend #183、D-091) ----------
+
+    suspend fun pin(messageId: String) = callUnit("POST", "message/pin", obj("messageId" to messageId))
+    suspend fun unpin(messageId: String) = callUnit("DELETE", "message/pin", obj("messageId" to messageId))
+
+    /**
+     * チャンネルのピン留め一覧。ピン留めした順 (新しい順)。[cursorMessageId] より後 (古い側) を返す (それ自身は含まない)。
+     * 各要素は履歴と同じメッセージの形に pinnedBy・pinnedAt が付いたもの。fetchLength は 1〜30
+     */
+    suspend fun pinned(channelId: String, cursorMessageId: String? = null, fetchLength: Int = 30): List<PinnedMessage> =
+        withContext(Dispatchers.Default) {
+            val text = raw("GET", "message/pin", query = mapOf("channelId" to channelId, "cursorMessageId" to cursorMessageId, "fetchLength" to fetchLength))
+            val items = AppJson.decodeFromString(ApiResponse.serializer(JsonArray.serializer()), text).data
+            items.map { e ->
+                val o = e.jsonObject
+                PinnedMessage(
+                    message = AppJson.decodeFromJsonElement(Message.serializer(), o),
+                    pinnedBy = o["pinnedBy"]?.jsonPrimitive?.content.orEmpty(),
+                    pinnedAt = o["pinnedAt"]?.jsonPrimitive?.content.orEmpty(),
+                )
+            }
+        }
+
     suspend fun inbox(): List<InboxItem> = call("GET", "message/inbox")
     suspend fun inboxRead(messageId: String) = callUnit("POST", "message/inbox/read", obj("messageId" to messageId))
     suspend fun inboxClear() = callUnit("POST", "message/inbox/clear")

@@ -341,6 +341,47 @@ class UiScreenshotTest {
         waitTag(TestTags.COMPOSER_REPLY); shot("11_swipe_reply")
     }
 
+    /**
+     * ピン留め (D-091): 長押しメニューからピン留めすると行に印が出る。上のバーから一覧を開き、押すとその位置へ跳ぶ。
+     * 上のバーのアイコンが 1 つ増えるので、題名が狭くなる幅の狭い端末 (360dp) で見る
+     */
+    @Test @Config(qualifiers = "w360dp-h740dp-xhdpi") fun pinMessages() {
+        assumeTrue(server != null)
+        val ch = newChannel("pin")
+        val old = send(ch, "前にピン留めした古いメッセージ")
+        runBlocking { fixture.pin(old) }
+        repeat(30) { send(ch, "つなぎのメッセージ $it") }
+        val latest = send(ch, "これからピン留めするメッセージ")
+
+        startApp()
+        click(TestTags.homeChannel(ch))
+        waitTag(TestTags.message(latest))
+        rule.onNodeWithTag(TestTags.message(latest)).performSemanticsAction(SemanticsActions.OnLongClick)
+        waitTag(TestTags.MESSAGE_ACTIONS); shot("13_pin_action")
+        click(TestTags.MESSAGE_ACTIONS_PIN)
+        waitGone(TestTags.MESSAGE_ACTIONS)
+        // 印は行 (押せる要素) の中にまとめられるので、まとめる前の木で探す
+        waitPinMark(latest); shot("14_pin_mark")
+        assertTrue(runBlocking { fixture.history(ch) }.history.first { it.id == latest }.pinned)
+
+        click(TestTags.CHANNEL_PINS)
+        waitTag(TestTags.pinnedItem(old)); waitTag(TestTags.pinnedItem(latest)); shot("15_pins_sheet")
+        // ピン留めした順 (新しい順) に並ぶ
+        val top = rule.onNodeWithTag(TestTags.pinnedItem(latest)).fetchSemanticsNode().boundsInRoot.top
+        val below = rule.onNodeWithTag(TestTags.pinnedItem(old)).fetchSemanticsNode().boundsInRoot.top
+        assertTrue("新しいピン留めが上: $top < $below", top < below)
+
+        // 押すと、読み込んでいなかった古い位置へ跳ぶ
+        assertTrue(!exists(hasTestTag(TestTags.message(old))))
+        click(TestTags.pinnedItem(old))
+        waitGone(TestTags.PINS_SHEET)
+        waitTag(TestTags.message(old)); waitPinMark(old); shot("16_pin_jump")
+    }
+
+    private fun waitPinMark(messageId: String) = rule.waitUntil(10_000) {
+        rule.onAllNodes(hasTestTag(TestTags.pinMark(messageId)), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    }
+
     /** ホームの並べ替え: つまみを下へ引くと 1 つ下と入れ替わる (D-044) */
     @Test fun dragToReorder() {
         assumeTrue(server != null)
