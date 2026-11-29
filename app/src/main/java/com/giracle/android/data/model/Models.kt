@@ -117,11 +117,23 @@ data class Message(
     @SerialName("MessageFileAttached") val files: List<FileAttached> = emptyList(),
     val reactionSummary: List<ReactionSummary> = emptyList(),
     /**
+     * ピン留めされているか (backend #183)。null は、サーバーがこの項目を返さなかったこと
+     * (ピン留めの無い古いサーバー、または WebSocket の新着のように項目が付かない応答)。D-091
+     */
+    val isPinned: Boolean? = null,
+    /**
      * 送信を押した直後に、サーバーの応答を待たずに手元で出している仮のもの (D-071)。id はサーバーのものではない。
      * 保存しない (スナップショットにも入れない)
      */
     @kotlinx.serialization.Transient val pending: Boolean = false,
-)
+) {
+    /** ピン留めされているか (分からなければ false) */
+    val pinned: Boolean get() = isPinned == true
+}
+
+/** ピン留め一覧 (GET /message/pin) の 1 件。[pinnedBy] はピン留めした人の ID、[pinnedAt] はピン留めした時刻 */
+@Immutable
+data class PinnedMessage(val message: Message, val pinnedBy: String, val pinnedAt: String)
 
 @Immutable
 @Serializable

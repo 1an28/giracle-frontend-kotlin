@@ -186,8 +186,18 @@ private fun Body(m: Message, cb: MessageCallbacks) {
     }
     for (p in m.urlPreviews) UrlPreviewCard(p)
     if (m.files.isNotEmpty()) Files(m.files, cb)
+    if (m.pinned) PinMark(m.id)
     if (m.isEdited) Text("編集済み", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (m.reactionSummary.isNotEmpty()) Reactions(m, cb)
+}
+
+/** ピン留めの印 (D-091)。「編集済み」と同じ控えめな文字で、本文の下に出す (続けて送った行は名前の行が無いため、名前の横には置かない) */
+@Composable
+private fun PinMark(messageId: String) {
+    Row(Modifier.testTag(TestTags.pinMark(messageId)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        Icon(AppIcons.Pin, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("ピン留め", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable
