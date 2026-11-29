@@ -34,7 +34,8 @@ import java.util.regex.Pattern
  *               adb reverse の localhost は端末の通信網を通らないので、電波を切る確認 (#37) と
  *               Android 17 のローカルネットワーク権限の確認 (#42) はこちらを使う
  *   uxServer / uxNet  よく使う作業の測定 (uxTasks) でアプリがつなぐサーバーと、ログに付ける回線の名前
- *               (既定 server / fast。e2e-run.sh が遅延の中継を通した遅い回線 (slow) でも測る。D-046)
+ *               (既定 server / fast。e2e-run.sh が遅延の中継を通した遅い回線 (slow) でも測る。D-046)。
+ *               very_slow のときだけ、極端に遅い回線での読み込みの見え方 (slowLoad、D-093) を測る
  *   upgradePhase  上書き更新の確認 (upgradeBefore / upgradeAfter、D-075 の 3) の段階 (before / after)。無ければその 2 つを飛ばす
  *   prevVersion  上書きする前の版の名前 (ログに付けるだけ)
  *   updateVersion  新しい版の確認 (#147) の偽の応答が返す版。指定したときだけ、ホームに知らせが出ることを確かめる
@@ -732,6 +733,135 @@ class ReleaseAppTest {
         assertTrue("圏外で起動して送ったものが、送信待ちにならない", outboxShown)
         assertTrue("圏外で起動して送ったものが $deliveredCount 件届いた (1 件のはず。delivered=$delivered)", deliveredCount == 1)
         Log.i(TAG, "E2E-RESULT offline_start_test=done sdk=${android.os.Build.VERSION.SDK_INT}")
+    }
+
+    /**
+     * 極端に遅い回線で、読み込みの間に何が見えるかを測る (P-2 の残り、D-093)。測るだけで、失敗にするのは
+     * 測る段階へ進めないとき (要素が 90 秒出ないなど) だけ。e2e-run.sh は、このテストの失敗を警告にとどめる。
+     * [uxServer] に e2e-run.sh の遅延の中継 (極端に遅い回線) を渡し、[uxNet] をログに付ける。
+     * 3 つの場面を測る:
+     *  1. login: ログインを押してから、ホームにチャンネルが並び、読み込みの表示が消えるまで (まっさらな状態)
+     *  2. first_open: 前回の内容が無いチャンネル (初めて開く) を押してから、最新が見えるまで
+     *  3. cold_cached: 前回の内容があるチャンネルで、アプリを止めて起動してから、止めている間に届いた最新が見えるまで
+     * 結果は「E2E-RESULT slow_load net=... case=... 要素=最初に見えた ms/最後に見えた ms ... timeline=...」の行。
+     * timeline は、見えている要素の組が変わった時刻 (ms) と、その組 (例 `0:home|2400:home,progress|9100:home,chA`)。
+     * 画面の要素を順に探すので、1 回の見回りに数百 ms かかる (`poll_max`)。値の粒度はそれくらい。
+     */
+    @Test fun slowLoad() {
+        assumeTrue("極端に遅い回線の中継の指定が無い (uxNet=very_slow で動かす)", uxNet == "very_slow")
+        // 準備: A に 30 件 (相手の投稿)。最後に見えるべきもの (A30) と、止めている間に届くもの (A31) で「最新」を見分ける
+        repeat(30) { bob.send(channelId, "A%02d-$suffix".format(it + 1)) }
+        logRoundTrip()
+        val chA = res("home.channel:$channelId")
+        val progress = By.clazz("android.widget.ProgressBar")
+        val anyMessage = By.res("channel.messages").hasDescendant(By.textContains("-$suffix"))
+        val common = listOf(
+            "progress" to progress,
+            "notice" to res("app.connection_notice"),
+            "banner" to res("app.offline_banner"),
+            "error" to By.text(LOAD_ERROR_TEXT),
+        )
+
+        // 1. ログイン直後の最初の同期。通知の権限は先に許可して、確認画面が測る時間に入らないようにする
+        shell("pm clear $pkg")
+        if (android.os.Build.VERSION.SDK_INT >= 33) shell("pm grant $pkg android.permission.POST_NOTIFICATIONS")
+        launch()
+        wait(res("login.server_url"), 30_000, "ログイン画面").text = uxServer
+        val connectAt = SystemClock.uptimeMillis()
+        wait(res("login.connect"), 5_000, "接続ボタン").click()
+        wait(res("login.username"), 90_000, "サーバー情報の取得 (login.username)").text = adminUser
+        val serverInfoMs = SystemClock.uptimeMillis() - connectAt
+        wait(res("login.password"), 5_000, "パスワード欄").text = adminPass
+        hideKeyboard()
+        val submit = wait(res("login.submit"), 5_000, "ログインボタン")
+        val loginAt = SystemClock.uptimeMillis()
+        submit.click()
+        watchLoad(
+            "login", loginAt,
+            listOf("home" to res("screen.home"), "chA" to chA) + common,
+            extra = "server_info_ms=$serverInfoMs",
+        ) { "chA" in it && "progress" !in it }
+        shot("slow_load_home")
+        assertAlive("極端に遅い回線でログインした後")
+
+        // 2. 前回の内容が無いチャンネルを開く
+        val firstAt = SystemClock.uptimeMillis()
+        findScrolling(chA, "チャンネル A").click()
+        watchLoad(
+            "first_open", firstAt,
+            listOf("screen" to res("screen.channel"), "any" to anyMessage, "latest" to By.textContains("A30-$suffix")) + common,
+        ) { "latest" in it && "progress" !in it }
+        shot("slow_load_first_open")
+
+        // 3. 前回の内容があるチャンネル: 背面に回して前回の内容 (スナップショット) を書かせ、止めている間に相手が送る
+        device.pressHome()
+        SystemClock.sleep(3_000)
+        shell("am force-stop $pkg")
+        bob.send(channelId, "A31-$suffix")
+        val coldAt = SystemClock.uptimeMillis()
+        launch()
+        watchLoad(
+            "cold_cached", coldAt,
+            listOf(
+                "screen" to res("screen.channel"),
+                "before" to By.textContains("A30-$suffix"),
+                "latest" to By.textContains("A31-$suffix"),
+                "connecting" to By.textContains("サーバーにつないでいます"),
+            ) + common,
+        ) { "latest" in it && "progress" !in it }
+        shot("slow_load_cold_cached")
+        assertAlive("極端に遅い回線で起動した後")
+        Log.i(TAG, "E2E-RESULT slow_load_test=done net=$uxNet sdk=${android.os.Build.VERSION.SDK_INT}")
+    }
+
+    /**
+     * [t0] (uptimeMillis) から画面を見回り、[probes] の各要素が最初と最後に見えた時刻と、見えている組の移り変わりを記録する。
+     * [done] (見えている要素の名前の組) が満たされたら、さらに 2 秒見てから終える (読み込みの表示が消えた後に戻らないかを見る)。
+     * 90 秒で満たされなければ、記録を出してから失敗にする
+     */
+    private fun watchLoad(case: String, t0: Long, probes: List<Pair<String, BySelector>>, extra: String = "", done: (Set<String>) -> Boolean) {
+        val conf = Configurator.getInstance()
+        val idle = conf.getWaitForIdleTimeout()
+        conf.setWaitForIdleTimeout(0)
+        val first = mutableMapOf<String, Long>()
+        val last = mutableMapOf<String, Long>()
+        val timeline = StringBuilder()
+        var prev: Set<String>? = null
+        var doneAt = -1L
+        var polls = 0
+        var pollMax = 0L
+        try {
+            while (true) {
+                val p0 = SystemClock.uptimeMillis()
+                val seen = probes.filter { (_, sel) -> device.findObject(sel) != null }.map { it.first }.toSet()
+                val now = SystemClock.uptimeMillis() - t0
+                polls++
+                pollMax = maxOf(pollMax, SystemClock.uptimeMillis() - p0)
+                seen.forEach { first.putIfAbsent(it, now); last[it] = now }
+                if (seen != prev) {
+                    if (timeline.isNotEmpty()) timeline.append('|')
+                    timeline.append(now).append(':').append(seen.joinToString(",").ifEmpty { "-" })
+                    prev = seen
+                }
+                if (doneAt < 0 && done(seen)) doneAt = now
+                if (doneAt >= 0 && now - doneAt >= 2_000) break
+                if (doneAt < 0 && now >= 90_000) break
+                SystemClock.sleep(100)
+            }
+        } finally {
+            conf.setWaitForIdleTimeout(idle)
+        }
+        val values = probes.joinToString(" ") { (name, _) -> "$name=${first[name] ?: -1}/${last[name] ?: -1}" }
+        Log.i(
+            TAG,
+            "E2E-RESULT slow_load net=$uxNet case=$case done_ms=$doneAt $values $extra polls=$polls poll_max=$pollMax " +
+                "sdk=${android.os.Build.VERSION.SDK_INT} timeline=$timeline",
+        )
+        if (doneAt < 0) {
+            shot("slow_load_$case")
+            dumpUi("極端に遅い回線の「$case」が 90 秒で終わらない")
+            fail("極端に遅い回線の「$case」が 90 秒で終わらない (timeline=$timeline)")
+        }
     }
 
     /**

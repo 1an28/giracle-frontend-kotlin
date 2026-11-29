@@ -272,3 +272,26 @@
     長いものは #137 (4 時間 25 分) と #131 (10 時間 20 分。測りながら直した)
 - 確かめていないこと: 「実装が終わってから PR を作るまで」(子セッションの手元のテスト・主のレビュー) は PR の時刻に出ないので測っていない。
   持ち主の「時間がかかる」が、どの区間 (PR の前・CI・マージの手順・リリース) を指すかは分からない
+
+## 2026-11-29
+
+### 「遅い回線」はどれくらい遅いことを指すか・良いアプリは読み込みの間に何を見せるか (P-2 の残り、D-093)
+- 入り口: e2e の遅い回線 (片道 150ms、D-046) は、DevTools の「Slow 4G」(表示上 150ms RTT) 程度でしかない。
+  「失敗ではないが長い」読み込みを測るには、もっと悪い回線が要る。どれくらいを「悪い」とするかの当たり前を疑った
+- 確かめたこと (原文を開いた。2026-11-29):
+  - Chrome DevTools (`front_end/core/sdk/NetworkManager.ts`、devtools-frontend の main): 「3G」(旧名 Slow 3G) は帯域 約 400kbps (`500 * 1000 / 8 * .8`)、
+    latency 2000 (表示上の 400ms RTT に補正 5 倍)。「Slow 4G」は 約 1.44Mbps・latency 562.5 (表示上 150ms RTT)。「Fast 4G」は latency 165 (60ms RTT)。
+    コメントは「RTT values are multiplied by adjustment factors to make DevTools' emulation more accurate」
+  - WebPageTest (`www/settings/connectivity.ini.sample`): 2G は 280/256kbps・RTT 800ms、3GSlow は 400kbps・400ms、3G は 1.6M/768k・300ms
+  - Android エミュレータ (developer.android.com の emulator-commandline): `-netdelay` の gsm は 150〜550ms、edge は 80〜400ms。`-netspeed` の edge は 473.6kbps、gprs は 28.8/57.6kbps
+  - Telegram Android (DrKLO/Telegram の master、`Components/ChatAvatarContainer.java` の `updateCurrentConnectionState`): チャットの画面では、
+    接続の状態が「Waiting for network...」「Connecting...」「Updating...」(strings.xml の `WaitingForNetwork`・`Connecting`・`Updating`) のとき、
+    題名の下の副題をその文字に置き換え、つながったら元の副題に戻す。一覧の画面 (`DialogsActivity`) は `setTitleOverlayText` で題名に重ねる (ActionBar.java)。
+    つまり「つないでいる」と「つないだ後に最新を取っている (Updating)」を分けて、題名のそばに出す
+  - Slack (slack.engineering「Service Workers at Slack」): 起動時は前回保存したものと永続化したストアで先に描き、「If you're online we'll fetch fresh data post-boot」。
+    読み込み中の具体的な見せ方 (骨組みの表示など) は、読んだ 2 つの記事には書かれていない
+- 確かめていないこと: DevTools の latency が往復かどうか・リクエストごとにどう足すか (読めた範囲には書かれていない)。Lighthouse の数値 (constants.js には無く、読み込み元は読んでいない)。
+  Signal の「接続中」の表示 (strings.xml の読めた範囲に無い)。WhatsApp・Discord (Discord のヘルプは 403 で読めなかった)。Meta の 2G Tuesdays の回線の値 (開いていない)
+- 判断 (D-093): 極端に遅い回線は、片道 1000ms (往復 2 秒)・帯域 400kbps にした。確かめた中で一番悪い、DevTools の「3G」の latency 2000ms と帯域に合わせた
+- 推測: アプリには、チャンネルの題名の下に接続の知らせ (D-073) があり、Telegram の置き方に近い。ただし Telegram の「Updating...」に当たる「つながった後に最新を取っている」表示は、
+  前回の内容があるときには無いはず (コードを読んだだけ。e2e の `slowLoad` の cold_cached で確かめる)
