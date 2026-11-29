@@ -125,6 +125,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     val muted by store.mutedChannels.collectAsStateWithLifecycle()
     val readBefore by store.readTimesBefore.collectAsStateWithLifecycle()
     val inbox by store.inbox.collectAsStateWithLifecycle()
+    val pinSupported by store.pinSupported.collectAsStateWithLifecycle()
+    val hasPins by store.hasPins.collectAsStateWithLifecycle()
     val settings by graph.prefs.settings.collectAsStateWithLifecycle()
     val connection by com.giracle.android.ui.common.rememberConnectionNotice(graph.ws)
     val loadFailedBanner = com.giracle.android.ui.common.LocalLoadFailedBannerShown.current
@@ -143,6 +145,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     var expanded by remember { mutableStateOf<Message?>(null) }
     var userSheet by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<Message?>(null) }
+    var showPins by remember { mutableStateOf(false) }
 
     // ---- 開く・離れる ----
     LaunchedEffect(channelId) {
@@ -159,6 +162,16 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         }
     }
     DisposableEffect(channelId) { onDispose { store.leaveChannel(channelId) } }
+    // ピン留めがあるかを、履歴の取得と並べて調べる (履歴の表示を待たせない)。失敗 (古いサーバー・圏外) ならアイコンを出さないだけ (D-091)
+    LaunchedEffect(channelId) {
+        try {
+            store.refreshHasPins(channelId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.i("ChannelScreen", "refreshHasPins failed: ${e.message}")
+        }
+    }
 
     // 添付を他のアプリへ共有する (#50)。取ってくる間に画面を離れても続ける
     fun shareFiles(files: List<FileAttached>) {
@@ -404,6 +417,10 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                     IconButton(onClick = { scope.launch { runCatching { store.setMuted(channelId, channelId !in muted) }.onFailure { ctx.toast(it.userMessage()) } } }) {
                         if (channelId in muted) Icon(AppIcons.NotificationsOff, "ミュート解除") else Icon(Icons.Default.Notifications, "ミュート")
                     }
+                    // ピン留めが 1 件以上あるチャンネルでだけ出す (ピンを使わないチャンネルの題名を狭めない。D-091)
+                    if (pinSupported == true && hasPins[channelId] == true) {
+                        IconButton(onClick = { showPins = true }, modifier = Modifier.testTag(TestTags.CHANNEL_PINS)) { Icon(AppIcons.Pin, "ピン留め一覧") }
+                    }
                     IconButton(onClick = { nav.push(Screen.Search(channelId = channelId)) }) { Icon(Icons.Default.Search, "このチャンネルを検索") }
                     IconButton(onClick = { nav.push(Screen.ChannelSettings(channelId)) }) { Icon(Icons.Default.Info, "チャンネル情報") }
                 },
@@ -513,6 +530,15 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                     scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("text", store.plainText(m.content)))) }
                     actionsFor = null
                 }
+                if (pinSupported == true) Action(AppIcons.Pin, if (m.pinned) "ピン留めを外す" else "ピン留めする", tag = TestTags.MESSAGE_ACTIONS_PIN) {
+                    val pin = !m.pinned
+                    actionsFor = null
+                    scope.launch {
+                        runCatching { store.setPinned(m, pin) }
+                            .onSuccess { ctx.toast(if (pin) "ピン留めしました" else "ピン留めを外しました") }
+                            .onFailure { ctx.toast(if (pin) "ピン留めできませんでした: ${it.userMessage()}" else "ピン留めを外せませんでした: ${it.userMessage()}") }
+                    }
+                }
                 if (m.files.isNotEmpty()) Action(Icons.Default.Share, if (m.files.size == 1) "添付を共有" else "添付 (${m.files.size} 件) を共有") {
                     shareFiles(m.files); actionsFor = null
                 }
@@ -567,6 +593,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         }
     }
     userSheet?.let { UserSheet(it) { userSheet = null } }
+    if (showPins) PinsSheet(channelId, onJump = { id -> showPins = false; scope.launch { jump(id) } }, onDismiss = { showPins = false })
 }
 
 @Composable
