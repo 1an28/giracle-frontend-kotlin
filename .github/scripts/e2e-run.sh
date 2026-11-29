@@ -329,6 +329,8 @@ echo "::endgroup::"
 # 極端に遅い回線での読み込みの見え方 (P-2、D-093)。測るだけなので、通らなくても警告にとどめる
 echo "::group::極端に遅い回線での読み込み (slow_load)"
 grep -oE "E2E-RESULT ux net=very_slow .*|E2E-RESULT slow_load.*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"
+# 手がかり: その間のリアルタイム接続と再同期の記録 (接続の知らせが出続けた理由を読むため)
+sed -n '/E2E-LOG start=vslow/,/E2E-LOG end=vslow/p' "$OUT/logcat.txt" | grep -E " (GiracleWs|GiracleSync) *: |GiracleE2E: 待つ" | tail -n 80
 echo "::endgroup::"
 if ! grep -q "E2E-RESULT slow_load_test=done net=very_slow" "$OUT/logcat.txt"; then
   echo "::warning::極端に遅い回線での読み込みの測定 (slowLoad、D-093) が最後まで動いていない。instrument-vslow.txt の終わり:"
