@@ -48,6 +48,9 @@ data class HistoryState(
     val fromCache: Boolean = false,
 )
 
+/** ピン留めの変化 ([ChatStore.pinEvents]) */
+data class PinEvent(val channelId: String, val messageId: String, val pinned: Boolean)
+
 /** 起動を速くするため端末に保存する状態のスナップショット */
 @kotlinx.serialization.Serializable
 data class Snapshot(
@@ -117,6 +120,24 @@ class ChatStore(
     val imageSizes = MutableStateFlow<Map<String, ImageSize>>(emptyMap())
     val notificationConfig = MutableStateFlow(NotificationConfig())
     val mutedChannels = MutableStateFlow<Set<String>>(emptySet())
+
+    /**
+     * サーバーがピン留め (backend #183) に対応しているか。null は未確認。
+     * 履歴の応答のメッセージに isPinned が付いていれば対応、付いていなければ非対応と見る (問い合わせを増やさない。D-091)
+     */
+    val pinSupported = MutableStateFlow<Boolean?>(null)
+
+    /**
+     * チャンネルごとの、ピン留めが 1 件以上あるか。チャンネルを開いたときに [refreshHasPins] で調べ、ピン留めの変化で合わせる。
+     * 上のバーのピン留め一覧のアイコンを、ピンのあるチャンネルでだけ出すのに使う (D-091)
+     */
+    val hasPins = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    /** チャンネルごとの、ピン留めの変化の回数。[refreshHasPins] が、問い合わせの間に変化があったかを見分けるのに使う */
+    private val pinGen = ConcurrentHashMap<String, Int>()
+
+    /** ピン留めの変化 (WebSocket・自分の操作)。開いているピン留め一覧が取り直しに使う */
+    private val _pinEvents = MutableSharedFlow<PinEvent>(extraBufferCapacity = 16)
+    val pinEvents: SharedFlow<PinEvent> = _pinEvents
 
     /** 現在開いているチャンネル (通知・既読の判定用) */
     @Volatile var currentChannelId: String? = null
@@ -341,6 +362,9 @@ class ChatStore(
         inbox.value = s.inbox
         imageSizes.value = s.imageSizes
         mutedChannels.value = s.muted.toSet()
+        // 保存した履歴には WebSocket の新着 (isPinned が付かない) も混ざるので、付いたものが 1 件でもあれば対応と見る。
+        // 付いたものが無くても非対応とは決めない (古い版のアプリが保存したものかもしれない)。開いて取り直せば決まる
+        if (s.histories.values.any { l -> l.any { it.isPinned != null } }) pinSupported.value = true
         for ((id, msgs) in s.histories) {
             hist(id).value = HistoryState(messages = msgs, atTop = false, atEnd = true, loaded = true, fromCache = true)
         }
@@ -409,10 +433,12 @@ class ChatStore(
                 val readTime = readTimes.value[channelId]
                 val r = api.history(channelId, messageTimeFrom = readTime?.takeIf { it.isNotEmpty() }, fetchLength = 30, direction = "older")
                 mergeSizes(r.imageDimensions)
+                notePinSupport(r.history)
                 var state = HistoryState(messages = r.history, atTop = r.atTop, atEnd = r.atEnd, loaded = true, version = flow.value.version + 1)
                 if (!r.atEnd && r.history.isNotEmpty()) {
                     val newer = api.history(channelId, messageIdFrom = r.history.first().id, fetchLength = 30, direction = "newer")
                     mergeSizes(newer.imageDimensions)
+                    notePinSupport(newer.history)
                     state = state.copy(messages = mergeNewer(state.messages, newer.history), atEnd = newer.atEnd)
                 }
                 applyFetched(channelId, flow, state)
@@ -447,6 +473,7 @@ class ChatStore(
             try {
                 val r = api.history(channelId, fetchLength = 30, direction = "older")
                 mergeSizes(r.imageDimensions)
+                notePinSupport(r.history)
                 applyFetched(channelId, flow, HistoryState(messages = r.history, atTop = r.atTop, atEnd = r.atEnd, loaded = true, version = flow.value.version + 1))
                 flow.value.messages.asSequence().map { it.userId }.distinct().forEach(::ensureUser)
             } finally {
@@ -464,6 +491,7 @@ class ChatStore(
                 val older = api.history(channelId, messageIdFrom = messageId, fetchLength = 30, direction = "older")
                 val newer = api.history(channelId, messageIdFrom = messageId, fetchLength = 30, direction = "newer")
                 mergeSizes(older.imageDimensions); mergeSizes(newer.imageDimensions)
+                notePinSupport(older.history + newer.history)
                 flow.value = HistoryState(
                     messages = mergeNewer(older.history, newer.history),
                     atTop = older.atTop, atEnd = newer.atEnd, loaded = true, version = flow.value.version + 1,
@@ -493,6 +521,7 @@ class ChatStore(
             try {
                 val r = api.history(channelId, messageIdFrom = oldest.id, fetchLength = 30, direction = "older")
                 mergeSizes(r.imageDimensions)
+                notePinSupport(r.history)
                 flow.update { cur ->
                     val merged = mergeOlder(cur.messages, r.history)
                     // メモリを抑えるため、極端に長くなったら新しい側を捨てる
@@ -522,6 +551,7 @@ class ChatStore(
             try {
                 val r = api.history(channelId, messageIdFrom = newest.id, fetchLength = 30, direction = "newer")
                 mergeSizes(r.imageDimensions)
+                notePinSupport(r.history)
                 flow.update { cur ->
                     val merged = mergeNewer(cur.messages, r.history)
                     if (merged.size > MAX_IN_MEMORY) cur.copy(messages = merged.take(KEEP_AFTER_TRIM), atEnd = r.atEnd, atTop = false, loadingNewer = false, version = cur.version + 1)
@@ -541,6 +571,13 @@ class ChatStore(
         hist(channelId).update { s ->
             if (s.atEnd && s.messages.size > KEEP_WHEN_LEFT) s.copy(messages = s.messages.take(KEEP_WHEN_LEFT), atTop = false, version = s.version + 1) else s
         }
+    }
+
+    /** 履歴の応答から、サーバーがピン留めに対応しているかを読み取る ([pinSupported]) */
+    private fun notePinSupport(list: List<Message>) {
+        val m = list.firstOrNull { !it.pending } ?: return
+        val v = m.isPinned != null
+        if (pinSupported.value != v) pinSupported.value = v
     }
 
     private fun mergeSizes(m: Map<String, ImageSize>) {
@@ -718,6 +755,41 @@ class ChatStore(
         else api.react(message.id, message.channelId, emojiCode)
     }
 
+    /**
+     * ピン留めする / 外す。成功したら WebSocket を待たずに手元の印を変える (WebSocket で届いても同じ値になるだけ)。
+     * 既に同じ状態だった (別の人が先に操作した) ときの 400 は、望んだ状態になっているので成功として扱う
+     */
+    suspend fun setPinned(m: Message, pin: Boolean) {
+        try {
+            if (pin) api.pin(m.id) else api.unpin(m.id)
+        } catch (e: ApiException) {
+            val already = e.code == 400 && (if (pin) "Already pinned" else "not pinned") in e.body
+            if (!already) throw e
+        }
+        applyPinned(m.channelId, m.id, pin)
+    }
+
+    private fun applyPinned(channelId: String, messageId: String, pin: Boolean) {
+        updateMessage(channelId, messageId) { if (it.isPinned == pin) it else it.copy(isPinned = pin) }
+        _pinEvents.tryEmit(PinEvent(channelId, messageId, pin))
+        // 付いたら「ある」。外れたときは残りがあるか分からないので、調べ直す (知っているチャンネルだけ)
+        pinGen.merge(channelId, 1, Int::plus)
+        if (pin) hasPins.update { it + (channelId to true) }
+        else if (hasPins.value[channelId] == true) scope.launch { runCatching { refreshHasPins(channelId) } }
+    }
+
+    /**
+     * チャンネルにピン留めが 1 件以上あるかを、一覧を 1 件だけ取って調べる ([hasPins])。
+     * 取れたら、サーバーがピン留めに対応している印にもする。古いサーバー (404 など) では例外のまま返し、何も変えない
+     */
+    suspend fun refreshHasPins(channelId: String) {
+        val gen = pinGen[channelId] ?: 0
+        val any = api.pinned(channelId, fetchLength = 1).isNotEmpty()
+        // 問い合わせの間にピン留めが変わっていたら、結果は古いので使わない (外した直後に別の人が付けた、など。変化の側が合わせる)
+        if ((pinGen[channelId] ?: 0) == gen) hasPins.update { it + (channelId to any) }
+        if (pinSupported.value != true) pinSupported.value = true
+    }
+
     suspend fun readInbox(messageId: String) {
         inbox.update { l -> l.filterNot { it.message.id == messageId } }
         runCatching { api.inboxRead(messageId) }
@@ -775,6 +847,7 @@ class ChatStore(
                         isEdited = if ("isEdited" in obj) patch?.isEdited ?: old.isEdited else old.isEdited,
                         urlPreviews = if ("MessageUrlPreview" in obj) patch?.urlPreviews ?: old.urlPreviews else old.urlPreviews,
                         files = if ("MessageFileAttached" in obj) patch?.files ?: old.files else old.files,
+                        isPinned = if ("isPinned" in obj) patch?.isPinned ?: old.isPinned else old.isPinned,
                     )
                 }
             }
@@ -784,6 +857,13 @@ class ChatStore(
                 arrivedWhileFetching[ch]?.removeIf { it.id == id }
                 hist(ch).update { s -> s.copy(messages = s.messages.filterNot { it.id == id }, version = s.version + 1) }
                 inbox.update { l -> l.filterNot { it.message.id == id } }
+            }
+            "message::Pinned", "message::Unpinned" -> {
+                val id = str(d, "messageId") ?: return
+                val ch = str(d, "channelId") ?: return
+                // 知らせが届くのは対応したサーバーだけ
+                pinSupported.value = true
+                applyPinned(ch, id, f.signal == "message::Pinned")
             }
             "message::AddReaction", "message::DeleteReaction" -> {
                 val r = decode(Reaction.serializer(), d) ?: return

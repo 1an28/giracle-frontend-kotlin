@@ -14,7 +14,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
@@ -222,6 +224,81 @@ class LiveServerTest {
             assertTrue(chs.none { d.api.hasNew()[it] == true })
         } finally {
             chs.forEach { runCatching { admin.api.deleteChannel(it) } }
+        }
+    }
+
+    /**
+     * ピン留め (backend #183、D-091): ピン/解除・一覧の順とカーソル・WebSocket での反映・履歴の isPinned・
+     * 重複の 400 を成功として扱うこと・サーバーが対応していると判定できること
+     */
+    @Test fun pinMessages(): Unit = runBlocking {
+        assumeTrue("GIRACLE_TEST_SERVER 未指定のためスキップ", server != null)
+        val suffix = System.currentTimeMillis().toString().takeLast(6)
+        val admin = client("pin-admin")
+        admin.api.signIn(System.getenv("GIRACLE_TEST_ADMIN_USER") ?: "admin", System.getenv("GIRACLE_TEST_ADMIN_PASS") ?: "password123")
+        admin.api.createInvite("pin$suffix", 2)
+        val a = client("pin-a"); val b = client("pin-b")
+        a.api.signUp("pina$suffix", "pass1234", "pin$suffix")
+        b.api.signUp("pinb$suffix", "pass1234", "pin$suffix")
+        val aId = a.api.signIn("pina$suffix", "pass1234").userId
+        val bId = b.api.signIn("pinb$suffix", "pass1234").userId
+        val ch = admin.api.createChannel("pin-$suffix", "ピン留めの確認").channelId
+        try {
+            a.api.joinChannel(ch); b.api.joinChannel(ch)
+            val m1 = a.api.send(ch, "一つ目", emptyList(), null)
+            val m2 = a.api.send(ch, "二つ目", emptyList(), null)
+            val m3 = a.api.send(ch, "三つ目", emptyList(), null)
+            a.store.initialLoad(aId); b.store.initialLoad(bId)
+            eventually { if (a.ws.state.value == WsClient.State.Connected && b.ws.state.value == WsClient.State.Connected) true else null }
+            assertEquals(null, a.store.pinSupported.value)
+            a.store.openChannel(ch); b.store.openChannel(ch)
+            // 履歴に isPinned が付いているので、対応したサーバーと判定する
+            assertEquals(true, a.store.pinSupported.value)
+            assertTrue(a.store.history(ch).value.messages.filter { !it.isSystemMessage }.all { it.isPinned == false })
+
+            // 開いたときの問い合わせ: まだピン留めが無い
+            a.store.refreshHasPins(ch)
+            assertEquals(false, a.store.hasPins.value[ch])
+
+            // A がピン留めすると、手元はすぐに、B には WebSocket で反映される
+            a.store.setPinned(m1, true)
+            assertTrue(a.store.history(ch).value.messages.first { it.id == m1.id }.pinned)
+            eventually { b.store.history(ch).value.messages.first { it.id == m1.id }.takeIf { it.pinned } }
+            assertEquals(true, a.store.hasPins.value[ch])
+            eventually { b.store.hasPins.value[ch]?.takeIf { it } }
+            // 既にピン留めされていても失敗にしない (サーバーは 400 Already pinned)
+            b.store.setPinned(m1.copy(isPinned = false), true)
+            a.store.setPinned(m3, true)
+            a.store.setPinned(m2, true)
+
+            // 一覧はピン留めした順 (新しい順)。カーソルはそれ自身を含まない
+            val all = a.api.pinned(ch)
+            assertEquals(listOf(m2.id, m3.id, m1.id), all.map { it.message.id })
+            assertTrue(all.all { it.message.pinned && it.pinnedBy == aId && it.pinnedAt.isNotEmpty() })
+            assertEquals("二つ目", all.first().message.content)
+            assertEquals(listOf(m1.id), a.api.pinned(ch, cursorMessageId = m3.id).map { it.message.id })
+            assertEquals(listOf(m2.id), a.api.pinned(ch, fetchLength = 1).map { it.message.id })
+            // 履歴をサーバーから取り直しても印が付いている
+            assertTrue(b.api.history(ch).history.first { it.id == m3.id }.isPinned == true)
+
+            // B が外すと、A に WebSocket で反映され、ピン留めの変化の知らせも流れる
+            val ev = async { withTimeout(8000) { a.store.pinEvents.first { it.messageId == m1.id && !it.pinned } } }
+            delay(100)
+            b.store.setPinned(m1, false)
+            ev.await()
+            eventually { a.store.history(ch).value.messages.first { it.id == m1.id }.takeIf { !it.pinned } }
+            // 既に外れていても失敗にしない (サーバーは 400 Message is not pinned)
+            a.store.setPinned(m1, false)
+            assertEquals(listOf(m2.id, m3.id), a.api.pinned(ch).map { it.message.id })
+            // ピン留めされたメッセージを消すと一覧からも消える
+            a.api.delete(m2.id)
+            assertEquals(listOf(m3.id), eventually { a.api.pinned(ch).map { it.message.id }.takeIf { it.size == 1 } })
+            // 最後の 1 件を外すと「ピン留めが無い」に戻る (アイコンが消える)
+            a.store.setPinned(m3, false)
+            eventually { a.store.hasPins.value[ch]?.takeIf { !it } }
+            eventually { b.store.hasPins.value[ch]?.takeIf { !it } }
+        } finally {
+            runCatching { admin.api.deleteChannel(ch) }
         }
     }
 
