@@ -127,6 +127,14 @@ class ChatStore(
      */
     val pinSupported = MutableStateFlow<Boolean?>(null)
 
+    /**
+     * チャンネルごとの、ピン留めが 1 件以上あるか。チャンネルを開いたときに [refreshHasPins] で調べ、ピン留めの変化で合わせる。
+     * 上のバーのピン留め一覧のアイコンを、ピンのあるチャンネルでだけ出すのに使う (D-091)
+     */
+    val hasPins = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    /** チャンネルごとの、ピン留めの変化の回数。[refreshHasPins] が、問い合わせの間に変化があったかを見分けるのに使う */
+    private val pinGen = ConcurrentHashMap<String, Int>()
+
     /** ピン留めの変化 (WebSocket・自分の操作)。開いているピン留め一覧が取り直しに使う */
     private val _pinEvents = MutableSharedFlow<PinEvent>(extraBufferCapacity = 16)
     val pinEvents: SharedFlow<PinEvent> = _pinEvents
@@ -764,6 +772,22 @@ class ChatStore(
     private fun applyPinned(channelId: String, messageId: String, pin: Boolean) {
         updateMessage(channelId, messageId) { if (it.isPinned == pin) it else it.copy(isPinned = pin) }
         _pinEvents.tryEmit(PinEvent(channelId, messageId, pin))
+        // 付いたら「ある」。外れたときは残りがあるか分からないので、調べ直す (知っているチャンネルだけ)
+        pinGen.merge(channelId, 1, Int::plus)
+        if (pin) hasPins.update { it + (channelId to true) }
+        else if (hasPins.value[channelId] == true) scope.launch { runCatching { refreshHasPins(channelId) } }
+    }
+
+    /**
+     * チャンネルにピン留めが 1 件以上あるかを、一覧を 1 件だけ取って調べる ([hasPins])。
+     * 取れたら、サーバーがピン留めに対応している印にもする。古いサーバー (404 など) では例外のまま返し、何も変えない
+     */
+    suspend fun refreshHasPins(channelId: String) {
+        val gen = pinGen[channelId] ?: 0
+        val any = api.pinned(channelId, fetchLength = 1).isNotEmpty()
+        // 問い合わせの間にピン留めが変わっていたら、結果は古いので使わない (外した直後に別の人が付けた、など。変化の側が合わせる)
+        if ((pinGen[channelId] ?: 0) == gen) hasPins.update { it + (channelId to any) }
+        if (pinSupported.value != true) pinSupported.value = true
     }
 
     suspend fun readInbox(messageId: String) {

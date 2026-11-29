@@ -231,7 +231,7 @@ class LiveServerTest {
      * ピン留め (backend #183、D-091): ピン/解除・一覧の順とカーソル・WebSocket での反映・履歴の isPinned・
      * 重複の 400 を成功として扱うこと・サーバーが対応していると判定できること
      */
-    @Test fun pinMessages() = runBlocking {
+    @Test fun pinMessages(): Unit = runBlocking {
         assumeTrue("GIRACLE_TEST_SERVER 未指定のためスキップ", server != null)
         val suffix = System.currentTimeMillis().toString().takeLast(6)
         val admin = client("pin-admin")
@@ -256,10 +256,16 @@ class LiveServerTest {
             assertEquals(true, a.store.pinSupported.value)
             assertTrue(a.store.history(ch).value.messages.filter { !it.isSystemMessage }.all { it.isPinned == false })
 
+            // 開いたときの問い合わせ: まだピン留めが無い
+            a.store.refreshHasPins(ch)
+            assertEquals(false, a.store.hasPins.value[ch])
+
             // A がピン留めすると、手元はすぐに、B には WebSocket で反映される
             a.store.setPinned(m1, true)
             assertTrue(a.store.history(ch).value.messages.first { it.id == m1.id }.pinned)
             eventually { b.store.history(ch).value.messages.first { it.id == m1.id }.takeIf { it.pinned } }
+            assertEquals(true, a.store.hasPins.value[ch])
+            eventually { b.store.hasPins.value[ch]?.takeIf { it } }
             // 既にピン留めされていても失敗にしない (サーバーは 400 Already pinned)
             b.store.setPinned(m1.copy(isPinned = false), true)
             a.store.setPinned(m3, true)
@@ -287,6 +293,10 @@ class LiveServerTest {
             // ピン留めされたメッセージを消すと一覧からも消える
             a.api.delete(m2.id)
             assertEquals(listOf(m3.id), eventually { a.api.pinned(ch).map { it.message.id }.takeIf { it.size == 1 } })
+            // 最後の 1 件を外すと「ピン留めが無い」に戻る (アイコンが消える)
+            a.store.setPinned(m3, false)
+            eventually { a.store.hasPins.value[ch]?.takeIf { !it } }
+            eventually { b.store.hasPins.value[ch]?.takeIf { !it } }
         } finally {
             runCatching { admin.api.deleteChannel(ch) }
         }

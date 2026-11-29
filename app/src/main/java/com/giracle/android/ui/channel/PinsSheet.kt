@@ -44,6 +44,7 @@ import com.giracle.android.ui.common.rememberUser
 import com.giracle.android.ui.common.userMessage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.coroutines.coroutineContext
 
 /** 1 回に取る件数 (サーバーの上限も 30) */
 private const val PAGE = 30
@@ -71,7 +72,9 @@ fun PinsSheet(channelId: String, onJump: (String) -> Unit, onDismiss: () -> Unit
         if (!reset && job?.isActive == true) return
         job?.cancel()
         val cursor = if (reset) null else items.lastOrNull()?.message?.id
-        job = scope.launch {
+        // 取り直しで前の job を止めても、その finally は後から走る。進み具合の表示を戻すのは今の job だけにするため、
+        // 自分を job に入れてから始める (LAZY)
+        val self = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             loading = true; error = null
             try {
                 val got = graph.api.pinned(channelId, cursor, PAGE)
@@ -86,9 +89,11 @@ fun PinsSheet(channelId: String, onJump: (String) -> Unit, onDismiss: () -> Unit
             } catch (e: Exception) {
                 error = e.userMessage()
             } finally {
-                loading = false
+                if (job === coroutineContext[Job]) loading = false
             }
         }
+        job = self
+        self.start()
     }
 
     LaunchedEffect(channelId) { load(true) }

@@ -124,6 +124,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     val readBefore by store.readTimesBefore.collectAsStateWithLifecycle()
     val inbox by store.inbox.collectAsStateWithLifecycle()
     val pinSupported by store.pinSupported.collectAsStateWithLifecycle()
+    val hasPins by store.hasPins.collectAsStateWithLifecycle()
     val settings by graph.prefs.settings.collectAsStateWithLifecycle()
     val connection by com.giracle.android.ui.common.rememberConnectionNotice(graph.ws)
     val loadFailedBanner = com.giracle.android.ui.common.LocalLoadFailedBannerShown.current
@@ -159,6 +160,16 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         }
     }
     DisposableEffect(channelId) { onDispose { store.leaveChannel(channelId) } }
+    // ピン留めがあるかを、履歴の取得と並べて調べる (履歴の表示を待たせない)。失敗 (古いサーバー・圏外) ならアイコンを出さないだけ (D-091)
+    LaunchedEffect(channelId) {
+        try {
+            store.refreshHasPins(channelId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.i("ChannelScreen", "refreshHasPins failed: ${e.message}")
+        }
+    }
 
     // 添付を他のアプリへ共有する (#50)。取ってくる間に画面を離れても続ける
     fun shareFiles(files: List<FileAttached>) {
@@ -404,8 +415,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                     IconButton(onClick = { scope.launch { runCatching { store.setMuted(channelId, channelId !in muted) }.onFailure { ctx.toast(it.userMessage()) } } }) {
                         if (channelId in muted) Icon(AppIcons.NotificationsOff, "ミュート解除") else Icon(Icons.Default.Notifications, "ミュート")
                     }
-                    // ピン留めに対応したサーバーのときだけ出す (D-091)
-                    if (pinSupported == true) {
+                    // ピン留めが 1 件以上あるチャンネルでだけ出す (ピンを使わないチャンネルの題名を狭めない。D-091)
+                    if (pinSupported == true && hasPins[channelId] == true) {
                         IconButton(onClick = { showPins = true }, modifier = Modifier.testTag(TestTags.CHANNEL_PINS)) { Icon(AppIcons.Pin, "ピン留め一覧") }
                     }
                     IconButton(onClick = { nav.push(Screen.Search(channelId = channelId)) }) { Icon(Icons.Default.Search, "このチャンネルを検索") }

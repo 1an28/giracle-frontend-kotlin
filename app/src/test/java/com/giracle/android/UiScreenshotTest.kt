@@ -349,13 +349,16 @@ class UiScreenshotTest {
         assumeTrue(server != null)
         val ch = newChannel("pin")
         val old = send(ch, "前にピン留めした古いメッセージ")
-        runBlocking { fixture.pin(old) }
         repeat(30) { send(ch, "つなぎのメッセージ $it") }
         val latest = send(ch, "これからピン留めするメッセージ")
 
         startApp()
         click(TestTags.homeChannel(ch))
         waitTag(TestTags.message(latest))
+        // ピン留めが無いチャンネルでは、上のバーに一覧のアイコンを出さない (題名を狭めない)
+        rule.waitUntil(5_000) { graphPinChecked(ch) }
+        rule.waitForIdle()
+        assertTrue(!exists(hasTestTag(TestTags.CHANNEL_PINS)))
         rule.onNodeWithTag(TestTags.message(latest)).performSemanticsAction(SemanticsActions.OnLongClick)
         waitTag(TestTags.MESSAGE_ACTIONS); shot("13_pin_action")
         click(TestTags.MESSAGE_ACTIONS_PIN)
@@ -363,6 +366,8 @@ class UiScreenshotTest {
         // 印は行 (押せる要素) の中にまとめられるので、まとめる前の木で探す
         waitPinMark(latest); shot("14_pin_mark")
         assertTrue(runBlocking { fixture.history(ch) }.history.first { it.id == latest }.pinned)
+        // 別の人 (別のセッション) が古いものを先にピン留めしていた形にする。一覧はピン留めした順なので、こちらが下になる
+        runBlocking { fixture.unpin(latest); fixture.pin(old); fixture.pin(latest) }
 
         click(TestTags.CHANNEL_PINS)
         waitTag(TestTags.pinnedItem(old)); waitTag(TestTags.pinnedItem(latest)); shot("15_pins_sheet")
@@ -377,6 +382,10 @@ class UiScreenshotTest {
         waitGone(TestTags.PINS_SHEET)
         waitTag(TestTags.message(old)); waitPinMark(old); shot("16_pin_jump")
     }
+
+    /** チャンネルを開いたときのピン留めの有無の問い合わせが終わったか */
+    private fun graphPinChecked(channelId: String) =
+        ApplicationProvider.getApplicationContext<GiracleApp>().graph.store.hasPins.value.containsKey(channelId)
 
     private fun waitPinMark(messageId: String) = rule.waitUntil(10_000) {
         rule.onAllNodes(hasTestTag(TestTags.pinMark(messageId)), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
