@@ -332,6 +332,10 @@ grep -oE "E2E-RESULT ux net=very_slow .*|E2E-RESULT slow_load.*" "$OUT/logcat.tx
 # 手がかり: その間のリアルタイム接続と再同期の記録 (接続の知らせが出続けた理由を読むため)
 sed -n '/E2E-LOG start=vslow/,/E2E-LOG end=vslow/p' "$OUT/logcat.txt" | grep -E " (GiracleWs|GiracleSync) *: |GiracleE2E: 待つ" | tail -n 80
 echo "::endgroup::"
+# リアルタイム接続が断られていたら、測った値は WebSocket 無しのもの (Origin が CORS_ORIGIN に無いなど。local-server の ORIGIN を見る)
+if sed -n '/E2E-LOG start=vslow/,/E2E-LOG end=vslow/p' "$OUT/logcat.txt" | grep -q "GiracleWs.*403"; then
+  echo "::warning::極端に遅い回線の測定の間、リアルタイム接続がサーバーに断られた (403)。値は WebSocket 無しのもの"
+fi
 if ! grep -q "E2E-RESULT slow_load_test=done net=very_slow" "$OUT/logcat.txt"; then
   echo "::warning::極端に遅い回線での読み込みの測定 (slowLoad、D-093) が最後まで動いていない。instrument-vslow.txt の終わり:"
   tail -n 30 "$OUT/instrument-vslow.txt"
