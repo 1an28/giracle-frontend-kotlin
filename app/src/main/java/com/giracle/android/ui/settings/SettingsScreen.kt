@@ -22,6 +22,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
+import androidx.compose.foundation.text.input.TextFieldState
+import com.giracle.android.ui.common.PasswordField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -46,7 +49,6 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.BuildConfig
@@ -139,17 +141,21 @@ private fun ColumnScope.ProfileTab() {
     HorizontalDivider()
     OutlinedButton(onClick = { pw = true }) { Text("パスワードを変更") }
     if (pw) {
-        var cur by remember { mutableStateOf("") }
-        var new by remember { mutableStateOf("") }
-        var new2 by remember { mutableStateOf("") }
+        // 古い入力欄と同じく、ダイアログを閉じれば捨てる (保存はしない)
+        val curState = remember { TextFieldState() }
+        val newState = remember { TextFieldState() }
+        val new2State = remember { TextFieldState() }
+        val cur = curState.text.toString()
+        val new = newState.text.toString()
+        val new2 = new2State.text.toString()
         AlertDialog(
             onDismissRequest = { pw = false },
             title = { Text("パスワードを変更") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(cur, { cur = it }, label = { Text("現在のパスワード") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-                    OutlinedTextField(new, { new = it }, label = { Text("新しいパスワード (4 文字以上)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-                    OutlinedTextField(new2, { new2 = it }, label = { Text("新しいパスワード (確認)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, isError = new2.isNotEmpty() && new != new2)
+                    PasswordField(curState, "現在のパスワード")
+                    PasswordField(newState, "新しいパスワード (4 文字以上)")
+                    PasswordField(new2State, "新しいパスワード (確認)", isError = new2.isNotEmpty() && new != new2)
                 }
             },
             confirmButton = { TextButton(enabled = cur.length >= 4 && new.length >= 4 && new == new2, onClick = { pw = false; act { graph.api.changePassword(cur, new) } }) { Text("変更") } },
@@ -179,12 +185,23 @@ private fun ColumnScope.DisplayTab() {
         SwitchRow("壁紙の色を使う", s.dynamicColor, "端末の壁紙から作った色 (Material You) で表示します") { v -> graph.prefs.updateSettings { it.copy(dynamicColor = v) } }
     }
     Text("メッセージの間隔: ${s.messageGapLevel}", style = MaterialTheme.typography.titleSmall)
-    Slider(s.messageGapLevel.toFloat(), { v -> graph.prefs.updateSettings { it.copy(messageGapLevel = v.toInt()) } }, valueRange = 0f..6f, steps = 5)
+    ValueSlider(s.messageGapLevel.toFloat(), { v -> graph.prefs.updateSettings { it.copy(messageGapLevel = v.toInt()) } }, valueRange = 0f..6f, steps = 5)
     Text("URL プレビューの説明文: ${s.maxUrlPreviewTextLength} 文字まで", style = MaterialTheme.typography.titleSmall)
-    Slider(s.maxUrlPreviewTextLength.toFloat(), { v -> graph.prefs.updateSettings { it.copy(maxUrlPreviewTextLength = v.toInt()) } }, valueRange = 10f..500f)
+    ValueSlider(s.maxUrlPreviewTextLength.toFloat(), { v -> graph.prefs.updateSettings { it.copy(maxUrlPreviewTextLength = v.toInt()) } }, valueRange = 10f..500f)
     Text("文字の大きさ: ${"%.0f".format(s.fontScale * 100)}%", style = MaterialTheme.typography.titleSmall)
-    Slider(s.fontScale, { v -> graph.prefs.updateSettings { it.copy(fontScale = (v * 20).toInt() / 20f) } }, valueRange = 0.8f..1.4f)
+    ValueSlider(s.fontScale, { v -> graph.prefs.updateSettings { it.copy(fontScale = (v * 20).toInt() / 20f) } }, valueRange = 0.8f..1.4f)
     SwitchRow("画像を自動で読み込む", s.autoLoadImages, "OFF にすると画像はタップしたときだけ読み込みます (通信量の節約)") { v -> graph.prefs.updateSettings { it.copy(autoLoadImages = v) } }
+}
+
+/**
+ * 値を外 (設定) に持つスライダー。Material3 1.5 で非推奨になった `Slider(value, ...)` の中身と同じ動きにする (#167、D-092):
+ * 範囲と段数が同じあいだは状態を使い回し、毎回の再コンポーズで値を入れ直す (設定が別の所で変わっても追従する)
+ */
+@Composable
+private fun ValueSlider(value: Float, onValueChange: (Float) -> Unit, valueRange: ClosedFloatingPointRange<Float>, steps: Int = 0) {
+    val state = remember(steps, valueRange) { SliderState(value, steps, valueRange) }
+    state.value = value
+    Slider(state = state, onValueChange = onValueChange)
 }
 
 @Composable
