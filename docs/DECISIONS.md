@@ -1753,6 +1753,30 @@
   7 日では、作業のまとまりごとに 1 回出すのとほぼ変わらないので、3 だけのリリースは前のリリースから 14 日あけることにした。
   「1 回の会話で出すのは 1 回まで」も足したが、持ち主「1 回の会話での制限はいらないと思う。リリースの話だと思っている」で外した (リリースの間隔で決め、会話の区切りには結び付けない)
 
+## D-092 Compose 1.13 / Material3 1.5 で非推奨になった API を、見た目と動きを変えずに移す (#167)
+
+- **洗い出し**: `./gradlew :app:compileDebugKotlin --rerun-tasks` の警告で 9 か所 (Issue のとおり)。`ListItem` の古い版 2・`PasswordVisualTransformation` 4・値を渡す `Slider` 3。テストのコードには非推奨の警告は無かった
+- **確かめ方**: 移す先は material3-android 1.5.0 と foundation-android 1.13.0 の sources jar (dl.google.com から取得) で読んで選んだ
+- **ListItem**: 新しい版 (`content` を最後のラムダで取る) は Material 3 Expressive の仕様で、古い版と次が違う (ソースの ListTokens・ListItem.kt で確かめた)
+  - 角: 古い版は角なし (`ItemContainerShape` = CornerNone)、新しい版は 4dp (`ItemContainerExpressiveShape` = CornerExtraSmall)。押すと形が変わる指定もある (クリックを部品に渡したとき)
+  - 先頭の中身と見出しの間: 古い版 16dp、新しい版 12dp (`ItemBetweenSpace`)
+  - 上下の余白は 8dp → 10dp だが、1 行の最小の高さ 56dp は同じなので、今の行の高さは変わらない
+  - 判断: 見た目を変えないため、`shapes = ListItemDefaults.shapes(shape = RectangleShape)` と、先頭の中身に 4dp の余白を足す (`ui/common/ListItems.kt`)。
+    クリックはこれまでどおり `Modifier.clickable` で受ける (部品の `onClick` に渡すと、押したときに形が変わる・波紋が形で切られるなど動きが変わるため)
+  - 代わりの案: 新しい仕様 (12dp・角 4dp) をそのまま受け入れる。見た目を Material の今の仕様に合わせたくなったら、この 2 つを外すだけでよい
+- **Slider**: 非推奨の `Slider(value, onValueChange, ...)` の中身は「`remember(steps, valueRange) { SliderState(value, steps, valueRange) }` に毎回 `state.value = value` を入れて、`SliderState` を取る版を呼ぶ」だけだった。
+  同じことを `ValueSlider` (SettingsScreen.kt) に書いた。非推奨の案内 (ReplaceWith) が勧める `rememberSliderState` は、最初の値しか使わない (設定が別の所で変わっても追従しない) ので使わない
+- **パスワード欄**: `OutlinedSecureTextField` (中身は `BasicSecureTextField`) に移した (`ui/common/PasswordField.kt`)。ソースで確かめたこと:
+  - 自動入力: `BasicSecureTextField` は `ContentType.Password` と `password()` を付け、`OnFillData` も持つ。古いログイン欄も `KeyboardType.Password` から `ContentType.Password` が付いていた (CoreTextFieldSemanticsModifier)。
+    ログイン欄に両方が付いていることを `UiScreenshotTest.login` で確かめるようにした (古いコードでも新しいコードでも通ることを確かめた)
+  - 伏せ字の記号は同じ `•`。伏せ方は `TextObfuscationMode.Hidden` (常に全部伏せる) にして古い版に合わせた。既定の `System` は端末の「パスワードを表示する」に従い、打った直後の 1 文字を少し見せる
+  - 変わること: 設定のパスワード変更の 3 つの欄は、キーボードがパスワード用 (自動修正なし) になり、自動入力からもパスワード欄に見える (古い版は普通の文字のキーボードで、`ContentType` が無かった)。
+    パスワードを IME に覚えさせない方が安全なので、これは受け入れる
+  - 表示を切り替えるボタンは、もともと無い (足していない)
+  - 状態の持ち方: ログインは `rememberSaveable` の文字列 → `rememberTextFieldState()` (どちらも保存される)。パスワード変更は `remember` の文字列 → `remember { TextFieldState() }` (どちらも保存しない)
+- **前後の比較 (UiScreenshotTest、ローカルのサーバー)**: ログイン (00・パスワードを入れた 00b)・設定の「表示」(15、スライダー)・設定 (07) は画素まで一致した。
+  ホーム (01) と操作シート (03) は、差がチャンネル名・時刻・アイコン画像だけで、`ListItem` の行は一致した (目で見た)
+- **確かめていないこと**: 実機でのパスワードマネージャの自動入力 (意味付けがあることまでは確かめた)。パスワード変更のダイアログの画面 (Robolectric ではダイアログを開くと待ち合わせが終わらず撮れなかった。同じ部品のログイン欄で見た)。e2e (UiAutomator で `login.password` に文字を入れる) は CI で確かめる
 ## D-091 メッセージのピン留め (backend #183) をアプリに入れる形
 
 - **きっかけ**: backend `b26578a` (2026-11-28、#183) にピン留めが入った。Web 版 (`93e4498`) にはまだ無い。D-072 (サーバーに新しい機能が入ったら合わせる) で入れる。

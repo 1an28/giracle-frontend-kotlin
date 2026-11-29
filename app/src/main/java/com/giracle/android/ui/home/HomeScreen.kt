@@ -29,6 +29,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import com.giracle.android.ui.common.LegacyListLeading
+import com.giracle.android.ui.common.legacyListItemShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -231,12 +233,12 @@ fun HomeScreen(loading: Boolean, showConnection: Boolean = true) {
 @Composable
 private fun NavRow(icon: ImageVector, label: String, tag: String? = null, trailing: String? = null, onClick: () -> Unit) {
     ListItem(
-        headlineContent = { Text(label) },
-        leadingContent = { Icon(icon, null) },
+        leadingContent = { LegacyListLeading { Icon(icon, null) } },
         trailingContent = trailing?.let { { Badge(it, strong = true) } },
         modifier = Modifier.then(if (tag != null) Modifier.testTag(tag) else Modifier).clickable(onClick = onClick),
+        shapes = legacyListItemShapes(),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-    )
+    ) { Text(label) }
 }
 
 @Composable
