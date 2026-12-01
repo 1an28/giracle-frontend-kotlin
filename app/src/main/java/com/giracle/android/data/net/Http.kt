@@ -64,6 +64,7 @@ fun buildOkHttp(store: TokenStore, cacheDir: java.io.File?): OkHttpClient =
         // WebSocket の死活監視は OkHttp の ping に任せる (サーバーの ping シグナルとは別)
         .pingInterval(25, TimeUnit.SECONDS)
         .addInterceptor(TokenInterceptor(store))
+        .eventListenerFactory(NetTrace.factory)
         .apply { if (cacheDir != null) cache(okhttp3.Cache(cacheDir, 64L * 1024 * 1024)) }
         .build()
 

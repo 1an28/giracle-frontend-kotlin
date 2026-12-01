@@ -213,6 +213,7 @@ class ChatStore(
 
     /** ログイン直後・起動時に呼ぶ。Web 版 InitLoad と同じものを並列に取る */
     suspend fun initialLoad(userId: String) = coroutineScope {
+        Log.i(SYNC_TAG, "initialLoad: start t=${android.os.SystemClock.uptimeMillis()}")
         val tasks = listOf(
             async { me.value = api.userInfo(userId).also { putUser(it) } },
             async { serverConfig.value = api.serverConfig() },
@@ -230,6 +231,7 @@ class ChatStore(
             async { runCatching { mutedChannels.value = api.mutedChannels().map { it.channelId }.toSet() } },
         )
         tasks.awaitAll()
+        Log.i(SYNC_TAG, "initialLoad: end t=${android.os.SystemClock.uptimeMillis()}")
         startWs()
     }
 
@@ -429,6 +431,9 @@ class ChatStore(
         lock(channelId).withLock {
             if (flow.value.loaded && !flow.value.fromCache) return
             beginFetch(channelId)
+            // 手がかり: 開いてから最新が出るまでの往復 (D-094)。e2e の slowLoad のログで読む
+            val t0 = android.os.SystemClock.uptimeMillis()
+            Log.i(SYNC_TAG, "openChannel: fetch start t=$t0 cached=${flow.value.fromCache}")
             try {
                 val readTime = readTimes.value[channelId]
                 val r = api.history(channelId, messageTimeFrom = readTime?.takeIf { it.isNotEmpty() }, fetchLength = 30, direction = "older")
@@ -442,6 +447,7 @@ class ChatStore(
                     state = state.copy(messages = mergeNewer(state.messages, newer.history), atEnd = newer.atEnd)
                 }
                 applyFetched(channelId, flow, state)
+                Log.i(SYNC_TAG, "openChannel: fetch end ms=${android.os.SystemClock.uptimeMillis() - t0} requests=${if (r.atEnd || r.history.isEmpty()) 1 else 2}")
                 flow.value.messages.asSequence().map { it.userId }.distinct().forEach(::ensureUser)
             } finally {
                 arrivedWhileFetching.remove(channelId)
