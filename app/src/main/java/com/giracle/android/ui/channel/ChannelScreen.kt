@@ -106,6 +106,7 @@ import com.giracle.android.ui.common.userMessage
 import com.giracle.android.ui.members.UserSheet
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 
@@ -129,6 +130,17 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     val hasPins by store.hasPins.collectAsStateWithLifecycle()
     val settings by graph.prefs.settings.collectAsStateWithLifecycle()
     val connection by com.giracle.android.ui.common.rememberConnectionNotice(graph.ws)
+    // 前回の内容を出したまま取り直している間 (D-094)。速い回線の取り直し (数百 ms) ではちらつかせないよう、少し続いたら出す
+    val refreshing by remember(channelId) { store.refreshing.map { channelId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(false)
+    var showUpdating by remember(channelId) { mutableStateOf(false) }
+    LaunchedEffect(channelId, refreshing) {
+        if (refreshing) {
+            kotlinx.coroutines.delay(UPDATING_GRACE_MS)
+            showUpdating = true
+            // 手がかり: 出した時刻 (D-094。e2e の slowLoad で、見えた時刻と比べる)
+            android.util.Log.i("GiracleSync", "updating shown t=${android.os.SystemClock.uptimeMillis()}")
+        } else showUpdating = false
+    }
     val loadFailedBanner = com.giracle.android.ui.common.LocalLoadFailedBannerShown.current
     val channel = channels.firstOrNull { it.id == channelId }
     val joined = me?.channelJoin?.any { it.channelId == channelId } == true
@@ -407,6 +419,12 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                             Text(
                                 notice, Modifier.testTag(TestTags.CONNECTION_NOTICE), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 color = if (connection == com.giracle.android.ui.common.ConnectionNotice.Reconnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            )
+                        } else if (showUpdating) {
+                            // Telegram の「Updating...」と同じ置き方 (RESEARCH.md 2026-11-29)。前回の内容が最新とは限らないことを知らせる。読む・書くは止めない (P-2)
+                            Text(
+                                "更新中…", Modifier.testTag(TestTags.CHANNEL_UPDATING), style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         } else if (!channel?.description.isNullOrBlank()) {
                             Text(channel.description, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -752,3 +770,9 @@ private enum class UnreadPlace { None, Visible, Above, Below }
 
 /** 既読にし直す契機 (#153): 最下部にいるか・最新のメッセージ・最新側をサーバーから読み込み済みか */
 private data class ReadKey(val atBottom: Boolean, val newestId: String?, val fresh: Boolean)
+
+/**
+ * 取り直しが始まってから「更新中…」を出すまでの時間 (D-094)。速い回線の取り直し (e2e の速い・遅い回線で数百 ms) では出さず、
+ * 往復に秒かかる回線では出す。接続の知らせの 3 秒 (D-073) より短いのは、最新でないものを見せている間を早く知らせたいため
+ */
+private const val UPDATING_GRACE_MS = 1_000L

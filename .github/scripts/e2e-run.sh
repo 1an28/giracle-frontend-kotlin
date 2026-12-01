@@ -46,6 +46,8 @@ fi
 "$ADB" shell pm list instrumentation
 # 送信を押した直後のスタックと描画の間隔を記録させる (SendTrace.profileAfterTap、#70、D-068)。利用者の端末では付かない
 "$ADB" shell setprop log.tag.GiraclePerfTrace VERBOSE
+# HTTP の 1 件ごとの待ち・接続・応答の時刻 (D-094。slow_load の手がかり)
+"$ADB" shell setprop log.tag.GiracleNet VERBOSE
 set +e
 # logcat の入れ物 (エミュレータは 2M) は、実行の間にあふれて古い行が消える (#81)。
 # 大きくしたうえで、実行の間ずっとファイルに流し続ける (終わってから -d で取り出すと、最後の数秒しか残らないことがある)
@@ -330,7 +332,9 @@ echo "::endgroup::"
 echo "::group::極端に遅い回線での読み込み (slow_load)"
 grep -oE "E2E-RESULT ux net=very_slow .*|E2E-RESULT slow_load.*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"
 # 手がかり: その間のリアルタイム接続と再同期の記録 (接続の知らせが出続けた理由を読むため)
-sed -n '/E2E-LOG start=vslow/,/E2E-LOG end=vslow/p' "$OUT/logcat.txt" | grep -E " (GiracleWs|GiracleSync) *: |GiracleE2E: 待つ" | tail -n 80
+sed -n '/E2E-LOG start=vslow/,/E2E-LOG end=vslow/p' "$OUT/logcat.txt" | grep -E " (GiracleWs|GiracleSync|GiracleNav) *: |GiracleE2E: 待つ|ActivityManager: Start proc [0-9]+:$APP_PKG" | tail -n 80
+echo "--- HTTP の 1 件ごと (GiracleNet、D-094。ms: 送り始めてから / wait: 送るまでに待った時間 / connect: 接続を作った時間)"
+sed -n '/E2E-LOG start=vslow/,/E2E-LOG end=vslow/p' "$OUT/logcat.txt" | grep -E " GiracleNet *: " | sed -E 's/^([0-9-]+ [0-9:.]+) +[0-9]+ +[0-9]+ [A-Z] GiracleNet *: /\1 /' | tail -n 300
 echo "::endgroup::"
 # リアルタイム接続が断られていたら、測った値は WebSocket 無しのもの (Origin が CORS_ORIGIN に無いなど。local-server の ORIGIN を見る)
 if sed -n '/E2E-LOG start=vslow/,/E2E-LOG end=vslow/p' "$OUT/logcat.txt" | grep -q "GiracleWs.*403"; then

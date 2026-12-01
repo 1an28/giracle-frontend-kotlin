@@ -56,6 +56,13 @@ class TokenInterceptor(private val store: TokenStore) : Interceptor {
     }
 }
 
+/**
+ * 1 つのサーバーへ同時に送る数の上限 (OkHttp の既定は 5)。起動時は読み込み (10 件) とアイコンなどが一度に出るので、
+ * 既定のままだと、開いているチャンネルの取り直しがその後ろに並び、往復 2 秒の回線では 5 秒待たされていた (D-094、e2e の slowLoad)。
+ * 起動時に一度に出る数 (15 件ほど) が並ばずに出せる数にする
+ */
+const val MAX_REQUESTS_PER_HOST = 16
+
 fun buildOkHttp(store: TokenStore, cacheDir: java.io.File?): OkHttpClient =
     OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -64,6 +71,8 @@ fun buildOkHttp(store: TokenStore, cacheDir: java.io.File?): OkHttpClient =
         // WebSocket の死活監視は OkHttp の ping に任せる (サーバーの ping シグナルとは別)
         .pingInterval(25, TimeUnit.SECONDS)
         .addInterceptor(TokenInterceptor(store))
+        .eventListenerFactory(NetTrace.factory)
+        .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = MAX_REQUESTS_PER_HOST })
         .apply { if (cacheDir != null) cache(okhttp3.Cache(cacheDir, 64L * 1024 * 1024)) }
         .build()
 

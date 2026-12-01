@@ -19,6 +19,8 @@ object TestTags {
     const val OFFLINE_RETRY = "app.offline_retry"
     /** リアルタイム接続が切れている・つなぎ直した、の知らせ (D-073) */
     const val CONNECTION_NOTICE = "app.connection_notice"
+    /** チャンネルの題名の下の「更新中…」(前回の内容を出したまま取り直している間。D-094) */
+    const val CHANNEL_UPDATING = "channel.updating"
     /** 出せる内容が何も無いときの、画面全体の読み込みの失敗 */
     const val LOAD_ERROR = "app.load_error"
     /** 幅の広い画面で、チャンネルを開いていないときの右側 (#29) */
