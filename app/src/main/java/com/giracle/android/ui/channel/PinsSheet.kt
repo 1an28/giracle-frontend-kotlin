@@ -14,6 +14,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -41,6 +44,7 @@ import com.giracle.android.ui.common.TestTags
 import com.giracle.android.ui.common.exposeTestTags
 import com.giracle.android.ui.common.friendlyTime
 import com.giracle.android.ui.common.rememberUser
+import com.giracle.android.ui.common.toast
 import com.giracle.android.ui.common.userMessage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -96,6 +100,16 @@ fun PinsSheet(channelId: String, onJump: (String) -> Unit, onDismiss: () -> Unit
         self.start()
     }
 
+    // 一覧から外す (Web 版 PR #253 と同じ。D-095)。外れたら pinEvents で一覧から消える
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    fun unpin(p: PinnedMessage) {
+        scope.launch {
+            runCatching { store.setPinned(p.message, false) }
+                .onSuccess { ctx.toast("ピン留めを外しました") }
+                .onFailure { ctx.toast("ピン留めを外せませんでした: ${it.userMessage()}") }
+        }
+    }
+
     LaunchedEffect(channelId) { load(true) }
     LaunchedEffect(channelId) {
         store.pinEvents.collect { ev ->
@@ -110,7 +124,7 @@ fun PinsSheet(channelId: String, onJump: (String) -> Unit, onDismiss: () -> Unit
             Text("ピン留め", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.titleMedium)
             LazyColumn(Modifier.fillMaxWidth()) {
                 items(items, key = { it.message.id }) { p ->
-                    PinnedRow(p) { onJump(p.message.id) }
+                    PinnedRow(p, onClick = { onJump(p.message.id) }, onUnpin = { unpin(p) })
                     HorizontalDivider()
                 }
                 item(key = "footer") {
@@ -135,7 +149,7 @@ fun PinsSheet(channelId: String, onJump: (String) -> Unit, onDismiss: () -> Unit
 }
 
 @Composable
-private fun PinnedRow(p: PinnedMessage, onClick: () -> Unit) {
+private fun PinnedRow(p: PinnedMessage, onClick: () -> Unit, onUnpin: () -> Unit) {
     val store = LocalStore.current
     val m = p.message
     val u = rememberUser(m.userId)
@@ -160,6 +174,9 @@ private fun PinnedRow(p: PinnedMessage, onClick: () -> Unit) {
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        IconButton(onClick = onUnpin, modifier = Modifier.testTag(TestTags.unpinItem(m.id))) {
+            Icon(Icons.Default.Close, "ピン留めを外す", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
