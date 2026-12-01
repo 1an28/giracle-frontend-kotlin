@@ -31,11 +31,22 @@ object NetTrace {
         private var connectMs = -1L
         private var connectStart = -1L
         private var reused = true
+        private var queueStart = -1L
+        private var queuedMs = 0L
 
         private fun now() = SystemClock.uptimeMillis()
 
         override fun callStart(call: Call) {
             Log.v(TAG, "net #$n start t=$t0 path=$path")
+        }
+
+        // 同じサーバーへの同時の上限 (MAX_REQUESTS_PER_HOST) で並んだ間 (D-099)。並ばずに出たものには呼ばれない
+        override fun dispatcherQueueStart(call: Call, dispatcher: okhttp3.Dispatcher) {
+            queueStart = now()
+        }
+
+        override fun dispatcherQueueEnd(call: Call, dispatcher: okhttp3.Dispatcher) {
+            if (queueStart >= 0) queuedMs = now() - queueStart
         }
 
         override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
@@ -59,9 +70,10 @@ object NetTrace {
         override fun callFailed(call: Call, ioe: IOException) = end("fail:${ioe.javaClass.simpleName}")
 
         private fun end(result: String) {
-            // wait: 送るまでに待った時間 (同時に送れる数の上限の待ちと、接続を作る時間を含む)。connect: 新しく接続を作った時間 (使い回したら -1)
+            // wait: 送るまでに待った時間 (同時に送れる数の上限の待ちと、接続を作る時間を含む)。queued: そのうち上限で並んだ時間。
+            // connect: 新しく接続を作った時間 (使い回したら -1)
             val waited = if (acquired >= 0) acquired - t0 else -1
-            Log.v(TAG, "net #$n end ms=${now() - t0} wait=$waited connect=$connectMs reused=$reused result=$result path=$path")
+            Log.v(TAG, "net #$n end ms=${now() - t0} wait=$waited queued=$queuedMs connect=$connectMs reused=$reused result=$result path=$path")
         }
     }
 }
