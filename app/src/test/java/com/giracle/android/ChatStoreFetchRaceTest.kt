@@ -83,4 +83,17 @@ class ChatStoreFetchRaceTest {
         open.await()
         assertEquals(listOf("3", "2", "1"), store.history("ch").value.messages.map { it.id })
     }
+
+    /** 前回の内容を出したまま取り直している間だけ「取り直し中」に入り、終われば外れる (題名の下の「更新中…」、D-094) */
+    @Test fun refreshingWhileReopeningCache() = runBlocking {
+        val store = store()
+        store.restore(Snapshot(userId = "u1", me = User(id = "u1", name = "me"), histories = mapOf("ch" to listOf(msg("1", "2026-11-14T00:00:01.000Z")))))
+        assertEquals(emptySet<String>(), store.refreshing.value)
+        val open = scope.async { store.openChannel("ch") }
+        check(requested.await(10, TimeUnit.SECONDS)) { "履歴の取得が始まらない" }
+        assertEquals(setOf("ch"), store.refreshing.value)
+        release.countDown()
+        open.await()
+        assertEquals(emptySet<String>(), store.refreshing.value)
+    }
 }

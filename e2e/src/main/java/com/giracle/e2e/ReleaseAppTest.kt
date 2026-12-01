@@ -807,6 +807,8 @@ class ReleaseAppTest {
                 "before" to By.textContains("A30-$suffix"),
                 "latest" to By.textContains("A31-$suffix"),
                 "connecting" to By.textContains("サーバーにつないでいます"),
+                // 前回の内容を出したまま取り直している間の「更新中…」(D-094)
+                "updating" to res("channel.updating"),
             ) + common,
         ) { "latest" in it && "progress" !in it }
         shot("slow_load_cold_cached")

@@ -132,6 +132,12 @@ class ChatStore(
      * 上のバーのピン留め一覧のアイコンを、ピンのあるチャンネルでだけ出すのに使う (D-091)
      */
     val hasPins = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    /**
+     * 前回の内容 (キャッシュ) を出したまま、サーバーの最新を取り直しているチャンネル。チャンネルの題名の下に「更新中…」を出すため (D-094)。
+     * 取り直しが終われば (失敗しても) 外す
+     */
+    private val _refreshing = MutableStateFlow<Set<String>>(emptySet())
+    val refreshing: StateFlow<Set<String>> = _refreshing
     /** チャンネルごとの、ピン留めの変化の回数。[refreshHasPins] が、問い合わせの間に変化があったかを見分けるのに使う */
     private val pinGen = ConcurrentHashMap<String, Int>()
 
@@ -433,7 +439,9 @@ class ChatStore(
             beginFetch(channelId)
             // 手がかり: 開いてから最新が出るまでの往復 (D-094)。e2e の slowLoad のログで読む
             val t0 = android.os.SystemClock.uptimeMillis()
-            Log.i(SYNC_TAG, "openChannel: fetch start t=$t0 cached=${flow.value.fromCache}")
+            val cached = flow.value.loaded && flow.value.fromCache
+            Log.i(SYNC_TAG, "openChannel: fetch start t=$t0 cached=$cached")
+            if (cached) _refreshing.update { it + channelId }
             try {
                 val readTime = readTimes.value[channelId]
                 val r = api.history(channelId, messageTimeFrom = readTime?.takeIf { it.isNotEmpty() }, fetchLength = 30, direction = "older")
@@ -451,6 +459,7 @@ class ChatStore(
                 flow.value.messages.asSequence().map { it.userId }.distinct().forEach(::ensureUser)
             } finally {
                 arrivedWhileFetching.remove(channelId)
+                if (cached) _refreshing.update { it - channelId }
             }
         }
     }
