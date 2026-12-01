@@ -302,6 +302,36 @@ class LiveServerTest {
         }
     }
 
+    /** 絵文字 `:<code>` (Web 版 PR #254、D-095): 送った形のまま WebSocket で届き、通知などの素の文字では絵文字になる */
+    @Test fun inlineEmoji(): Unit = runBlocking {
+        assumeTrue("GIRACLE_TEST_SERVER 未指定のためスキップ", server != null)
+        val suffix = System.currentTimeMillis().toString().takeLast(6)
+        val admin = client("emo-admin")
+        admin.api.signIn(System.getenv("GIRACLE_TEST_ADMIN_USER") ?: "admin", System.getenv("GIRACLE_TEST_ADMIN_PASS") ?: "password123")
+        admin.api.createInvite("emo$suffix", 2)
+        val a = client("emo-a"); val b = client("emo-b")
+        a.api.signUp("emoa$suffix", "pass1234", "emo$suffix")
+        b.api.signUp("emob$suffix", "pass1234", "emo$suffix")
+        val aId = a.api.signIn("emoa$suffix", "pass1234").userId
+        val bId = b.api.signIn("emob$suffix", "pass1234").userId
+        val ch = admin.api.createChannel("emo-$suffix", "絵文字の確認").channelId
+        java.io.File("src/main/assets/emoji.tsv").takeIf { it.exists() }?.bufferedReader()?.useLines { com.giracle.android.data.Emojis.install(it) { true } }
+        try {
+            a.api.joinChannel(ch); b.api.joinChannel(ch)
+            a.store.initialLoad(aId); b.store.initialLoad(bId)
+            eventually { if (a.ws.state.value == WsClient.State.Connected && b.ws.state.value == WsClient.State.Connected) true else null }
+            a.store.openChannel(ch)
+            val body = "絵文字 :<smile> :<+1> :<no_such_emoji_x>"
+            b.store.send(ch, body, emptyList(), null)
+            val got = eventually { a.store.history(ch).value.messages.firstOrNull { it.userId == bId && !it.isSystemMessage } }
+            assertEquals(body, got.content)
+            assertEquals(body, a.api.history(ch).history.first { it.id == got.id }.content)
+            assertEquals("絵文字 😄 👍️ :<no_such_emoji_x>", a.store.plainText(got.content))
+        } finally {
+            runCatching { admin.api.deleteChannel(ch) }
+        }
+    }
+
     @Test fun adminResetsPassword() = runBlocking {
         assumeTrue("GIRACLE_TEST_SERVER 未指定のためスキップ", server != null)
         val suffix = System.currentTimeMillis().toString().takeLast(6)

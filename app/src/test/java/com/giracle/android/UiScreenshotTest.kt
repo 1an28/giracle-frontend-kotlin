@@ -210,7 +210,7 @@ class UiScreenshotTest {
         back(TestTags.SCREEN_HOME)
     }
 
-    /** 入力欄で `#` はチャンネル、`:` はカスタム絵文字の候補を出す。選ぶと `#名前`・`:code:` が入る (Web 版 PR #252、D-088) */
+    /** 入力欄で `#` はチャンネル、`:` は絵文字 (カスタム・標準) の候補を出す。選ぶと `#名前`・`:code:` と見える (Web 版 PR #252・#255、D-088・D-095) */
     @Test fun composerSuggestChannelAndEmoji() {
         assumeTrue(server != null)
         val ch = newChannel("suggest")
@@ -234,14 +234,49 @@ class UiScreenshotTest {
             rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(":" + code.take(6))
             waitTag(TestTags.composerEmoji(code)); shot("08b_suggest_emoji")
             click(TestTags.composerEmoji(code))
+            // 入力欄では `:code:` と見せ、送るのは `:<code>` (Web 版 PR #254、D-095)
             rule.waitUntil(5_000) { shown() == "見て #$name :$code: " }
+            // 標準絵文字も候補に出る (Web 版 PR #255、D-095)。😄 の最初のショートコード
+            rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(":smil")
+            waitTag(TestTags.composerEmoji("grinning_face_with_closed_eyes")); shot("08b2_suggest_standard_emoji")
+            click(TestTags.composerEmoji("grinning_face_with_closed_eyes"))
+            rule.waitUntil(5_000) { shown() == "見て #$name :$code: :grinning_face_with_closed_eyes: " }
             shot("08c_suggest_done")
 
             click(TestTags.COMPOSER_SEND)
-            rule.waitUntil(10_000) { runBlocking { fixture.history(ch) }.history.any { it.content.startsWith("見て #<$ch> :$code:") } }
+            rule.waitUntil(10_000) {
+                runBlocking { fixture.history(ch) }.history.any { it.content.startsWith("見て #<$ch> :<$code> :<grinning_face_with_closed_eyes>") }
+            }
+            // 送ったものは本文の中で絵文字になる (カスタムは画像)
+            waitInlineEmoji(code)
         } finally {
             runBlocking { runCatching { fixture.deleteCustomEmoji(code) } }
         }
+    }
+
+    /** 本文の `:<code>` (D-095): カスタム絵文字は画像、標準絵文字は文字、解決できないものは素の文字 */
+    @Test fun inlineEmojiInBody() {
+        assumeTrue(server != null)
+        val ch = newChannel("emoji")
+        val code = "uie_" + System.currentTimeMillis().toString().takeLast(6)
+        val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(0, 160, 255)) }
+        val png = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        runBlocking { fixture.uploadCustomEmoji(code, UploadFile("e.png", "image/png", png.toRequestBody("image/png".toMediaType()))) }
+        try {
+            val id = send(ch, "カスタム :<$code> 標準 :<smile>:<+1> 不明 :<no_such_emoji_x> コード `:<smile>`\n2 行目も同じ高さ :<$code>")
+            startApp()
+            click(TestTags.homeChannel(ch))
+            waitTag(TestTags.message(id))
+            waitInlineEmoji(code)
+            rule.waitForIdle()
+            shot("17_inline_emoji")
+        } finally {
+            runBlocking { runCatching { fixture.deleteCustomEmoji(code) } }
+        }
+    }
+
+    private fun waitInlineEmoji(code: String) = rule.waitUntil(10_000) {
+        rule.onAllNodes(hasTestTag(TestTags.inlineEmoji(code)), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     }
 
     /** 使っている途中でリアルタイム接続が切れたら、チャンネルの題名の下に出し、つながったら消す (D-073) */
@@ -382,6 +417,14 @@ class UiScreenshotTest {
         click(TestTags.pinnedItem(old))
         waitGone(TestTags.PINS_SHEET)
         waitTag(TestTags.message(old)); waitPinMark(old); shot("16_pin_jump")
+
+        // 一覧から外せる (Web 版 PR #253、D-095)
+        click(TestTags.CHANNEL_PINS)
+        waitTag(TestTags.pinnedItem(old))
+        click(TestTags.unpinItem(old))
+        waitGone(TestTags.pinnedItem(old)); shot("16b_pin_unpinned")
+        assertTrue(exists(hasTestTag(TestTags.pinnedItem(latest))))
+        assertTrue(runBlocking { fixture.pinned(ch) }.none { it.message.id == old })
     }
 
     /** チャンネルを開いたときのピン留めの有無の問い合わせが終わったか */

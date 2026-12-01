@@ -1076,6 +1076,23 @@ class ChatStore(
         if (content.startsWith("{") && content.contains("messageTerm")) return "システムメッセージ"
         return MENTION.replace(content) { mr -> "@" + (users.value[mr.groupValues[1]]?.displayName ?: "不明なユーザー") }
             .let { CHANNEL.replace(it) { mr -> "#" + (channels.value.firstOrNull { c -> c.id == mr.groupValues[1] }?.name ?: "不明なチャンネル") } }
+            .let { emojiPlain(it) }
+    }
+
+    /**
+     * 本文の `:<code>` を素の文字にする (通知・返信元・コピーなど。D-095)。標準絵文字は Unicode の文字、
+     * カスタム絵文字は `:code:`、解決できないものは `:<code>` のまま (本文の描画と同じ)
+     */
+    private fun emojiPlain(text: String): String {
+        if (!text.contains(":<")) return text
+        val customs = Emojis.customIndex(customEmoji.value.map { it.code })
+        return MessageParser.EMOJI.replace(text) { mr ->
+            when (val e = Emojis.resolve(mr.groupValues[1], customs)) {
+                is InlineEmoji.Custom -> ":${e.code}:"
+                is InlineEmoji.Unicode -> e.char
+                null -> mr.value
+            }
+        }
     }
 
     companion object {
