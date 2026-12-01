@@ -69,4 +69,28 @@ class NotifierTest {
         Notifier.cancelRead(app, mapOf("ch1" to "2026-11-13T00:00:09Z"))
         assertEquals(0, shadowOf(nm).allNotifications.size)
     }
+
+    /** 行の時刻と通知の時刻は送信時刻。遅れて届いた古いメッセージは時刻の順の位置に入る (#192、D-101) */
+    @Test fun linesUseSentTime() = runBlocking {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val nm = app.getSystemService(NotificationManager::class.java)
+        Notifier.cancelChannel(app, "ch1")
+        Notifier.post(app, notice("t2", "2026-11-30T12:30:00Z"))
+        Notifier.post(app, notice("t1", "2026-11-30T12:29:00Z"))
+        val n = shadowOf(nm).allNotifications.single()
+        val msgs = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)!!.messages
+        assertEquals(listOf("本文 t1", "本文 t2"), msgs.map { it.text.toString() })
+        assertEquals(listOf(1796041740000L, 1796041800000L), msgs.map { it.timestamp })
+        // 通知の時刻は一番新しい行
+        assertEquals(1796041800000L, n.`when`)
+        Notifier.cancelChannel(app, "ch1")
+    }
+
+    @Test fun sentAtFallsBackToNow() {
+        assertEquals(1000L, Notifier.sentAt(null, now = 1000L))
+        assertEquals(1000L, Notifier.sentAt("壊れた時刻", now = 1000L))
+        // 未来 (時計のずれ) は今の時刻にする
+        assertEquals(1000L, Notifier.sentAt("2099-01-01T00:00:00Z", now = 1000L))
+        assertEquals(1796041740000L, Notifier.sentAt("2026-11-30T12:29:00.000Z", now = Long.MAX_VALUE))
+    }
 }
