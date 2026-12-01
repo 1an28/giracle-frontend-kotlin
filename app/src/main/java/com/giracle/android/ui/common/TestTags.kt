@@ -118,6 +118,10 @@ object TestTags {
     fun pinnedItem(messageId: String) = "pins_sheet.item:$messageId"
     /** 行に出すピン留めの印 */
     fun pinMark(messageId: String) = "channel.message.pin:$messageId"
+    /** ピン留め一覧の 1 件の「外す」(D-095) */
+    fun unpinItem(messageId: String) = "pins_sheet.unpin:$messageId"
+    /** 本文の中のカスタム絵文字の画像 (D-095) */
+    fun inlineEmoji(code: String) = "channel.message.emoji:$code"
     const val EMOJI_PICKER = "emoji_picker"
     const val EMOJI_PICKER_SEARCH = "emoji_picker.search"
     fun emojiPickerItem(emojiCode: String) = "emoji_picker.item:$emojiCode"
