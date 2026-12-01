@@ -431,11 +431,13 @@ class ReleaseAppTest {
             wait(res("screen.inbox"), 10_000, "通知の一覧に戻る")
             device.pressBack()
             wait(res("screen.home"), 10_000, "ホーム画面")
+            // 開いたら入力欄にフォーカスがあり (押さずに打てる)、打つのを止めたら検索が走る (D-098)。
+            // 時間は語を入れた時点から測る (検索を押す手が無くなった代わりに、打ち止めの待ち 300ms が入る)
             UxTask("search").run {
                 tap(wait(res("home.search"), 5_000, "検索ボタン"))
-                tap(wait(res("search.input"), 5_000, "検索の入力欄"))
-                wait(res("search.input"), 5_000, "検索の入力欄").text = findWord
-                tap(wait(res("search.submit"), 5_000, "検索の実行ボタン"))
+                val input = wait(res("search.input"), 5_000, "検索の入力欄")
+                waitFor("検索の入力欄にフォーカスがある", 5_000) { device.findObject(res("search.input"))?.isFocused == true }
+                type(input, findWord)
                 part("search_results", res("search.result:$bFirst"))
                 tap(wait(res("search.result:$bFirst"), 5_000, "検索の結果"))
                 done(res("channel.message:$bFirst"))
@@ -535,6 +537,8 @@ class ReleaseAppTest {
             lastClickMs = SystemClock.uptimeMillis() - last
         }
         fun back() { mark(); device.pressBack() }
+        /** 文字を入れる。手数には数えないが、時間はここから測る (入力の後に操作が無い作業のため) */
+        fun type(o: UiObject2, text: String) { o.text = text; last = SystemClock.uptimeMillis() }
 
         /** 左端の「戻る」の操作と取り合わないよう、要素の 3 割の位置から右へすべらせる */
         fun swipeRight(o: UiObject2) {

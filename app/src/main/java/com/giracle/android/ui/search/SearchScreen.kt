@@ -31,11 +31,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,7 +53,22 @@ import com.giracle.android.ui.common.TestTags
 import com.giracle.android.ui.common.friendlyTime
 import com.giracle.android.ui.common.rememberUser
 import com.giracle.android.ui.common.userMessage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+
+/** 打つのを止めてから検索を走らせるまでの待ち (D-098)。打つたびにサーバーへ問い合わせない */
+internal const val SEARCH_DEBOUNCE_MS = 300L
+
+/**
+ * 条件から自動で検索してよいか (D-098)。語も送信者・チャンネルの指定も無い検索は、全件を新しい順に取るだけなので自動では走らせない。
+ * 変換中 (IME の下線が付いた未確定の文字) がある間も走らせない (打ちかけの読みで検索しないため)
+ */
+internal fun shouldAutoSearch(text: String, composing: Boolean, channelId: String?, userId: String?): Boolean =
+    !composing && (text.isNotBlank() || channelId != null || userId != null)
 
 /** メッセージ検索 (Web 版 routes/search.tsx)。本文・チャンネル・送信者・URL 有無・添付有無・並び順 */
 @Composable
@@ -59,7 +78,7 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val channels by store.channels.collectAsStateWithLifecycle()
-    var content by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf(TextFieldValue("")) }
     var channelId by remember { mutableStateOf(initialChannel) }
     var userId by remember { mutableStateOf(initialUser) }
     var hasUrl by remember { mutableStateOf(false) }
@@ -71,30 +90,62 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var chMenu by remember { mutableStateOf(false) }
+    /** 走っている検索。新しい条件で検索し直すときは、古いものを止めて結果が混ざらないようにする (D-098) */
+    var job by remember { mutableStateOf<Job?>(null) }
+    /** 最後に (1 ページ目から) 検索した条件。同じ条件で検索し直さないため */
+    var lastQuery by remember { mutableStateOf<SearchQuery?>(null) }
+    val focus = remember { FocusRequester() }
+
+    fun query() = SearchQuery(input.text, channelId, userId, hasUrl, hasFile, asc)
 
     fun run(reset: Boolean) {
-        if (busy) return
+        // 続きの読み込みは、走っている検索があれば重ねない。検索し直しは、走っているものを止めて新しい条件で始める
+        if (!reset && busy) return
+        job?.cancel()
         busy = true; error = null
         val p = if (reset) 1 else page + 1
-        scope.launch {
+        // 続きは、最初のページを取った条件で取る (その後に変えた条件を混ぜない)
+        val q = if (reset) query() else lastQuery ?: query()
+        if (reset) lastQuery = q
+        job = scope.launch {
             try {
-                val r = graph.api.search(content, channelId, userId, hasUrl.takeIf { it }, hasFile.takeIf { it }, p, if (asc) "asc" else "desc")
+                val r = graph.api.search(q.content, q.channelId, q.userId, q.hasUrl.takeIf { it }, q.hasFile.takeIf { it }, p, if (q.asc) "asc" else "desc")
                 if (reset) results.clear()
                 results.addAll(r)
                 page = p
                 end = r.isEmpty()
                 r.forEach { store.ensureUser(it.userId) }
-            } catch (e: Exception) { error = e.userMessage() } finally { busy = false }
+                busy = false
+            } catch (e: CancellationException) {
+                throw e // 止めたのは次の検索なので、busy はそちらに任せる
+            } catch (e: Exception) { error = e.userMessage(); busy = false }
         }
     }
+    // ホームから開いたときは、すぐ打てるように入力欄にフォーカスを置く (キーボードが出る)。
+    // チャンネル・送信者を指定して開いたときは、結果を先に見せたいので、キーボードで隠さない (D-098)
+    var wantsFocus by remember { mutableStateOf(initialChannel == null && initialUser == null) }
     LaunchedEffect(Unit) { if (initialChannel != null || initialUser != null) run(true) }
+    // 語・条件が変わったら、打つのを止めて SEARCH_DEBOUNCE_MS たってから検索し直す (D-098)。最初の値 (開いたとき) では走らせない
+    LaunchedEffect(Unit) {
+        snapshotFlow { query() to (input.composition != null) }
+            .drop(1)
+            .collectLatest { (q, composing) ->
+                if (!shouldAutoSearch(q.content, composing, q.channelId, q.userId)) return@collectLatest
+                delay(SEARCH_DEBOUNCE_MS)
+                // 検索キー・検索ボタンで既にこの条件を検索していれば、もう一度は送らない
+                if (q != lastQuery) run(true)
+            }
+    }
 
     SubScreen("検索") { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
             item {
                 Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(content, { content = it }, placeholder = { Text("キーワード") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag(TestTags.SEARCH_INPUT),
+                    OutlinedTextField(input, { input = it }, placeholder = { Text("キーワード") }, singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag(TestTags.SEARCH_INPUT),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { run(true) }))
+                    // 入力欄と同じ組み立ての中で求める (LazyColumn の行は画面の効果より後に組み立てられ、先に求めると入力欄がまだ無い)。
+                    // 行が画面外から戻って組み立て直されても、もう一度は求めない
+                    if (wantsFocus) LaunchedEffect(Unit) { focus.requestFocus(); wantsFocus = false }
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Column {
                             FilterChip(selected = channelId != null, onClick = { chMenu = true }, label = { Text(channelId?.let { id -> "#" + (channels.firstOrNull { it.id == id }?.name ?: "?") } ?: "全チャンネル") })
@@ -111,7 +162,7 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
                         FilterChip(selected = hasFile, onClick = { hasFile = !hasFile }, label = { Text("添付あり") })
                         FilterChip(selected = asc, onClick = { asc = !asc }, label = { Text(if (asc) "古い順" else "新しい順") })
                     }
-                    Button(onClick = { run(true) }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag(TestTags.SEARCH_SUBMIT)) { Text("検索") }
+                    Button(onClick = { run(true) }, modifier = Modifier.fillMaxWidth().testTag(TestTags.SEARCH_SUBMIT)) { Text("検索") }
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }
@@ -127,6 +178,9 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
         }
     }
 }
+
+/** 検索の条件 (同じ条件か比べるため) */
+private data class SearchQuery(val content: String, val channelId: String?, val userId: String?, val hasUrl: Boolean, val hasFile: Boolean, val asc: Boolean)
 
 @Composable
 private fun ResultRow(m: Message, channelName: String?, onClick: () -> Unit) {
