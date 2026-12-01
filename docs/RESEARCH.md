@@ -333,3 +333,21 @@
   各アプリが実際に開いたときにキーボードを出すか (ヘルプに書かれておらず、実機も無い)
 - 判断 (D-098): OS の指針の両方が「開いたらフォーカス」「打つと検索」を勧める・許すので、その形にした。打ちかけの語で走らないよう、手が止まってから・変換中は走らせない
 
+
+## 2026-12-02
+
+### 待機中の端末に、急ぎ度 (Urgency) の違う Web Push はいつ届くか (#192、S-9、D-102)
+
+入り口: 持ち主の報告 (#192) で、21:29 の通知が 23:15 に届いた。「プッシュはすぐ届くもの」と思っていたが、サーバーは Urgency を指定せずに送っている。
+公式の説明では、Web Push の Urgency が Android の優先度にどう写るかが分からない (S-9) ので、説明を探すのをやめて、エミュレータで実際に送って比べた。
+
+- 確かめたこと (CI の `push-urgency.yml`、[実行](https://github.com/1an28/giracle-frontend-kotlin/actions/runs/46694175022)。Android 15 のエミュレータ、配布版、組み込みの FCM 配信):
+  - 待機 (deep IDLE) のとき: `Urgency: high` は 3 回とも待機のまま 0.1〜1.6 秒で届いた。`normal` (3 回) とヘッダー無し (2 回) は、120 秒待っても 1 回も届かず、待機を解くと 1 秒以内に届いた
+  - 待機でないとき: normal 3.2 秒・high 0.9 秒
+  - サーバーが使う web-push は、指定しなければ `Urgency: normal` を付ける (web-push 3.6.7 のソース)。今の送り方は normal にあたる
+  - FCM の公式の説明 (「Set the priority of a message」「Android message priority」、2026-12-02 に開いた) は、normal は Doze が明けるまで遅れうる・high は Doze 中でもすぐ届けようとする、と書く。
+    Web Push の Urgency との対応は書いていない。新しい `AndroidConfigV2` では、利用者に見える通知 (`RemoteNotification`) は Doze を越えて遅れずに届けるとあるが、
+    これは Firebase の送信 API の話で、VAPID の Web Push で送る今の形には当たらない見込み (推測)
+- 推測: FCM は Web Push の Urgency を Android の優先度に写している (high だけが待機を越えた)。本番の #192 の遅れは、待機の間 normal が持たれていたことで説明がつく。
+  ただし実機の待機は、保守の時間 (maintenance window) で間隔をあけて一時的に明けるので、エミュレータのように「明けるまでずっと」ではない
+- 確かめていないこと: 実機・浅い待機 (light idle)・保守の時間での届き方。#192 の遅れの原因が本当にこれか
