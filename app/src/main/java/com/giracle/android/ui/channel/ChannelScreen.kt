@@ -134,7 +134,12 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     val refreshing by remember(channelId) { store.refreshing.map { channelId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(false)
     var showUpdating by remember(channelId) { mutableStateOf(false) }
     LaunchedEffect(refreshing) {
-        if (refreshing) { kotlinx.coroutines.delay(UPDATING_GRACE_MS); showUpdating = true } else showUpdating = false
+        if (refreshing) {
+            kotlinx.coroutines.delay(UPDATING_GRACE_MS)
+            showUpdating = true
+            // 手がかり: 出した時刻 (D-094。e2e の slowLoad で、見えた時刻と比べる)
+            android.util.Log.i("GiracleSync", "updating shown t=${android.os.SystemClock.uptimeMillis()}")
+        } else showUpdating = false
     }
     val loadFailedBanner = com.giracle.android.ui.common.LocalLoadFailedBannerShown.current
     val channel = channels.firstOrNull { it.id == channelId }

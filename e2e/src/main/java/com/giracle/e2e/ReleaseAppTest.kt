@@ -810,6 +810,8 @@ class ReleaseAppTest {
                 // 前回の内容を出したまま取り直している間の「更新中…」(D-094)
                 "updating" to res("channel.updating"),
             ) + common,
+            // 起動した時刻 (uptimeMillis)。アプリの記録 (GiracleSync・GiracleNet の t=) と引き算するため (D-094)
+            extra = "t0=$coldAt",
         ) { "latest" in it && "progress" !in it }
         shot("slow_load_cold_cached")
         assertAlive("極端に遅い回線で起動した後")
