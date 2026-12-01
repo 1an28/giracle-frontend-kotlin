@@ -39,6 +39,7 @@ import java.util.regex.Pattern
  *   upgradePhase  上書き更新の確認 (upgradeBefore / upgradeAfter、D-075 の 3) の段階 (before / after)。無ければその 2 つを飛ばす
  *   prevVersion  上書きする前の版の名前 (ログに付けるだけ)
  *   updateVersion  新しい版の確認 (#147) の偽の応答が返す版。指定したときだけ、ホームに知らせが出ることを確かめる
+ *   pushUrgency  setup のときだけ、待機中のプッシュの遅れを測る準備 (pushUrgencySetup、D-101) をする
  *
  * 1 つの流れにしてあるのは、ログイン → チャンネル → 背面 → 設定 と、前の段階の状態を引き継ぐため。
  * 各段階の画面を [shots] に保存する (CI が取り出して成果物にする)。
@@ -285,6 +286,33 @@ class ReleaseAppTest {
             fail("プッシュ通知が届かない (プロセスを終わらせた: $killed、今のプロセス: ${shell("pidof $pkg").trim()})")
         }
         device.pressBack()
+    }
+
+    /**
+     * 待機 (Doze) 中のプッシュの遅れを急ぎ度ごとに測る準備 (#192、D-101、push-urgency.yml)。
+     * ログインしてプッシュ通知を有効にし、ホームに戻る。送ることと測ることは push-urgency.sh (ランナー) がする。
+     * pushUrgency=setup のときだけ動く
+     */
+    @Test fun pushUrgencySetup() {
+        assumeTrue("pushUrgency=setup ではない", args.getString("pushUrgency") == "setup")
+        freshLogin()
+        wait(res("home.settings"), 5_000, "設定ボタン").click()
+        wait(res("screen.settings"), 10_000, "設定画面")
+        wait(By.text("通知"), 5_000, "通知タブ").click()
+        val status = res("settings.push_status")
+        findScrolling(status, "プッシュ通知の状態")
+        var via = "auto"
+        if (!pushEnabled(status, 60_000)) {
+            via = "button"
+            findScrolling(res("settings.push_enable"), "プッシュ通知の有効化ボタン").click()
+            if (!pushEnabled(status, 90_000)) {
+                shot("push_status")
+                Log.i(TAG, "E2E-RESULT push_urgency_setup enabled=false failures=${pushFailures()}")
+                fail("プッシュ通知が有効にならない: " + device.findObject(status)?.text)
+            }
+        }
+        Log.i(TAG, "E2E-RESULT push_urgency_setup enabled=true via=$via failures=${pushFailures()}")
+        device.pressHome()
     }
 
     /**
