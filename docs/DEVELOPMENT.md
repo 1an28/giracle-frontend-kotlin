@@ -121,14 +121,14 @@ python3 devtools/push-e2e.py          # 登録 → メンション → 受信 �
 
 ### 待機中のプッシュの遅れの測定 (D-102)
 
-`push-urgency.yml` (測定のファイルを変えた push と手動実行) が、エミュレータを待機 (Doze) に入れて、急ぎ度 (Urgency) を変えた Web Push を送り、
+`push-urgency.yml` (手動実行 workflow_dispatch だけ。#198) が、エミュレータを待機 (Doze) に入れて、急ぎ度 (Urgency) を変えた Web Push を送り、
 アプリが受け取るまでの秒を CI のログの `URG-RESULT` の行に出す。手動実行の `rounds` で回の並びを変えられる (例 `idle:normal idle:high`)。
 
 ## PR を作る前に (D-087)
 
 レビュー (子セッションの作業も含む) は、ブランチに push した後、PR を作る前にする。指摘を直してから PR を作り、本文に「レビューの指摘と対応」を書く。
 前提: CI は PR のあるブランチと main への push でだけ走り、PR の無いブランチへの push では走らない (2026-11-28 に workflow の `on:` で確かめた。push のトリガーを足すと崩れる)。
-例外: `push-urgency.yml` (待機中のプッシュの遅れの測定、D-102) は、その測定のファイルを変えたときだけ PR の無いブランチでも走る。
+`push-urgency.yml` (待機中のプッシュの遅れの測定、D-102) は手動実行だけ。PR の無いブランチでも workflow_dispatch で走らせられる。
 
 ## PR をマージまで進める (D-052)
 

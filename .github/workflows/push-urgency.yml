@@ -2,14 +2,9 @@ name: push-urgency
 
 # 待機 (Doze) 中のエミュレータに、急ぎ度 (Urgency) を変えた Web Push がいつ届くかを測る (#192、S-9、D-102)。
 # 測るだけで、届かなくても失敗にしない。結果は「URG-RESULT」の行 (CI のログ)。
-# 30 分ほどかかるので e2e には入れず、測る仕組みを変えたときと手動でだけ走らせる。
-# push のトリガーは、PR の無いブランチでも、この測定のファイルを変えたときに走る (DEVELOPMENT.md の「PR を作る前に」の例外。D-102)
+# 30 分ほどかかるので e2e には入れず、手動でだけ走らせる (PR の無いブランチでも、Actions の画面か API の workflow_dispatch で走らせられる)。
+# push のトリガー (測定のファイルを変えたとき) は、main を取り込んだだけのブランチでも走ったので外した (#198、D-102 の追記)
 on:
-  push:
-    paths:
-      - ".github/workflows/push-urgency.yml"
-      - ".github/scripts/push-urgency.sh"
-      - ".github/scripts/push-urgency-send.ts"
   workflow_dispatch:
     inputs:
       rounds:
