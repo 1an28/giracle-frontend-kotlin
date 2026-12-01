@@ -54,6 +54,7 @@ import com.giracle.android.ui.common.friendlyTime
 import com.giracle.android.ui.common.rememberUser
 import com.giracle.android.ui.common.userMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -107,19 +108,28 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
         // 続きは、最初のページを取った条件で取る (その後に変えた条件を混ぜない)
         val q = if (reset) query() else lastQuery ?: query()
         if (reset) lastQuery = q
-        job = scope.launch {
+        // 自分を job に入れてから始める (LAZY)。止めた前の検索が、通信の取り消しで CancellationException ではなく
+        // IOException で終わることがあるので、結果・error・busy を書くのは、今の job のときだけにする (PinsSheet と同じ形)
+        val self = scope.launch(start = CoroutineStart.LAZY) {
+            val current = { job === coroutineContext[Job] }
             try {
                 val r = graph.api.search(q.content, q.channelId, q.userId, q.hasUrl.takeIf { it }, q.hasFile.takeIf { it }, p, if (q.asc) "asc" else "desc")
+                if (!current()) return@launch
                 if (reset) results.clear()
                 results.addAll(r)
                 page = p
                 end = r.isEmpty()
                 r.forEach { store.ensureUser(it.userId) }
-                busy = false
             } catch (e: CancellationException) {
-                throw e // 止めたのは次の検索なので、busy はそちらに任せる
-            } catch (e: Exception) { error = e.userMessage(); busy = false }
+                throw e
+            } catch (e: Exception) {
+                if (current()) error = e.userMessage()
+            } finally {
+                if (current()) busy = false
+            }
         }
+        job = self
+        self.start()
     }
     // ホームから開いたときは、すぐ打てるように入力欄にフォーカスを置く (キーボードが出る)。
     // チャンネル・送信者を指定して開いたときは、結果を先に見せたいので、キーボードで隠さない (D-098)
