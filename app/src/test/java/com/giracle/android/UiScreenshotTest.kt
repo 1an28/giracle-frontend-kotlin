@@ -14,6 +14,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -579,5 +580,23 @@ class UiScreenshotTest {
         app.graph.prefs.serverUrl = server
         rule.setContent { Root(app.graph, mutableStateOf(null)) }
         waitTag(TestTags.LOGIN_SUBMIT); shot("00_login")
+        // パスワードは伏せ字で出る (#167 で入力欄の作りを替えた。伏せ方が変わっていないかを画面で見る)
+        rule.onNodeWithTag(TestTags.LOGIN_PASSWORD).performTextInput("secret")
+        rule.waitUntil(5_000) { rule.onNodeWithTag(TestTags.LOGIN_PASSWORD).fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text?.length == 6 }
+        // パスワードマネージャの自動入力が、この欄をパスワードとして扱えるか
+        val pw = rule.onNodeWithTag(TestTags.LOGIN_PASSWORD).fetchSemanticsNode().config
+        assertTrue("Password の意味付けが無い", SemanticsProperties.Password in pw)
+        assertTrue("ContentType が Password でない: ${pw.getOrNull(SemanticsProperties.ContentType)}", pw.getOrNull(SemanticsProperties.ContentType) == androidx.compose.ui.autofill.ContentType.Password)
+        shot("00b_login_password")
+    }
+
+    /** 設定の「表示」のスライダー (#167 で非推奨の API から移した所) */
+    @Test fun settingsDisplaySliders() {
+        assumeTrue(server != null)
+        startApp()
+        click(TestTags.HOME_SETTINGS); waitTag(TestTags.SCREEN_SETTINGS)
+        rule.onNode(hasText("表示") and hasClickAction()).performClick()
+        waitFor(hasText("メッセージの間隔", substring = true)); shot("15_settings_display")
+        // パスワード変更のダイアログは、Robolectric では開くと待ち合わせが終わらず撮れない (#167 で試した)。同じ部品はログイン画面 (00b) で見る
     }
 }

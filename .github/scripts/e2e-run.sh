@@ -168,6 +168,26 @@ echo "e2e (遅い回線の ux): $(( $(date +%s) - t1 ))s"
 kill $PROXY_PID 2>/dev/null || true
 logcat_stop "$OUT/logcat.txt" slow
 "$ADB" logcat -b crash -d >> "$OUT/crash.txt" 2>&1
+
+# 極端に遅い回線で、読み込みの間に何が見えるかを測る (P-2 の残り、D-093)。片道 1000ms (往復 2 秒)・帯域 400kbps。
+# 値の根拠は D-093 (Chrome DevTools の「3G」の遅延 2000ms・約 400kbps に合わせた)。測るだけなので、失敗しても警告にとどめる
+VSLOW_PORT=3336
+VSLOW_DELAY_MS=1000
+VSLOW_KBPS=400
+python3 .github/scripts/latency-proxy.py $VSLOW_PORT 127.0.0.1 3333 $VSLOW_DELAY_MS $VSLOW_KBPS > "$OUT/latency-proxy-vslow.log" 2>&1 &
+VSLOW_PID=$!
+sleep 1
+"$ADB" reverse tcp:$VSLOW_PORT tcp:$VSLOW_PORT
+echo "極端に遅い回線の中継を通した問い合わせ (ランナーから。状態と秒): $(curl -s --noproxy '*' -o /dev/null -w "%{http_code} %{time_total}" http://localhost:$VSLOW_PORT/api/server/config)"
+logcat_start "$OUT/logcat.txt" vslow
+t2=$(date +%s)
+"$ADB" shell am instrument -w -e appPackage "$APP_PKG" -e server http://localhost:3333 \
+  -e class com.giracle.e2e.ReleaseAppTest#slowLoad -e uxServer "http://localhost:$VSLOW_PORT" -e uxNet very_slow \
+  "$TEST_PKG/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$OUT/instrument-vslow.txt"
+echo "e2e (極端に遅い回線の読み込み): $(( $(date +%s) - t2 ))s"
+kill $VSLOW_PID 2>/dev/null || true
+logcat_stop "$OUT/logcat.txt" vslow
+"$ADB" logcat -b crash -d >> "$OUT/crash.txt" 2>&1
 "$ADB" pull "/sdcard/Android/data/$TEST_PKG/files/screenshots" "$OUT/" > /dev/null 2>&1 || true
 
 status=0
@@ -306,6 +326,20 @@ fi
 echo "::group::上書き更新 (upgrade)"
 grep -oE "E2E-RESULT upgrade.*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"
 echo "::endgroup::"
+# 極端に遅い回線での読み込みの見え方 (P-2、D-093)。測るだけなので、通らなくても警告にとどめる
+echo "::group::極端に遅い回線での読み込み (slow_load)"
+grep -oE "E2E-RESULT ux net=very_slow .*|E2E-RESULT slow_load.*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"
+# 手がかり: その間のリアルタイム接続と再同期の記録 (接続の知らせが出続けた理由を読むため)
+sed -n '/E2E-LOG start=vslow/,/E2E-LOG end=vslow/p' "$OUT/logcat.txt" | grep -E " (GiracleWs|GiracleSync) *: |GiracleE2E: 待つ" | tail -n 80
+echo "::endgroup::"
+# リアルタイム接続が断られていたら、測った値は WebSocket 無しのもの (Origin が CORS_ORIGIN に無いなど。local-server の ORIGIN を見る)
+if sed -n '/E2E-LOG start=vslow/,/E2E-LOG end=vslow/p' "$OUT/logcat.txt" | grep -q "GiracleWs.*403"; then
+  echo "::warning::極端に遅い回線の測定の間、リアルタイム接続がサーバーに断られた (403)。値は WebSocket 無しのもの"
+fi
+if ! grep -q "E2E-RESULT slow_load_test=done net=very_slow" "$OUT/logcat.txt"; then
+  echo "::warning::極端に遅い回線での読み込みの測定 (slowLoad、D-093) が最後まで動いていない。instrument-vslow.txt の終わり:"
+  tail -n 30 "$OUT/instrument-vslow.txt"
+fi
 # 電波が無いときの起動 (#82、P-2)。前回の内容が見え続けるか・電波が戻ったら操作なしで最新になるか
 echo "::group::電波が無いときの起動 (offline_start)"
 grep -oE "E2E-RESULT offline_start .*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"

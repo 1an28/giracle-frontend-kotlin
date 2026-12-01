@@ -9,10 +9,10 @@ runs:
     - uses: oven-sh/setup-bun@v2
     - name: Start local server
       shell: bash
-      # エミュレータから LAN のアドレス (10.0.2.2) でつなぐ確認 (#37、#42) と、遅延の中継 (3334) を通す測定 (D-046) のため、
+      # エミュレータから LAN のアドレス (10.0.2.2) でつなぐ確認 (#37、#42) と、遅延の中継 (3334、D-046) と極端に遅い回線の中継 (3336、D-093) を通す測定のため、
       # それらの Origin も WebSocket に許可する
       env:
-        ORIGIN: http://localhost:3333,http://10.0.2.2:3333,http://localhost:3334
+        ORIGIN: http://localhost:3333,http://10.0.2.2:3333,http://localhost:3334,http://localhost:3336
       run: devtools/start-local-stack.sh
     - name: Create admin user
       shell: bash

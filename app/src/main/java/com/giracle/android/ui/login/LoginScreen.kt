@@ -37,7 +37,8 @@ import com.giracle.android.ui.common.TestTags
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import com.giracle.android.ui.common.PasswordField
 import androidx.compose.ui.unit.dp
 import com.giracle.android.data.model.ServerConfig
 import com.giracle.android.ui.common.LocalGraph
@@ -60,7 +61,9 @@ fun LoginScreen() {
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var tab by rememberSaveable { mutableStateOf(0) }
     var username by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
+    // 古い入力欄と同じく、画面の回転などでは残す (rememberTextFieldState は rememberSaveable で持つ)
+    val passwordState = rememberTextFieldState()
+    val password = passwordState.text.toString()
     var invite by rememberSaveable { mutableStateOf("") }
     var needLocalPermission by rememberSaveable { mutableStateOf(false) }
     val gate = rememberLocalNetworkGate()
@@ -130,11 +133,7 @@ fun LoginScreen() {
                     Text("このサーバーは新規登録を受け付けていません", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     OutlinedTextField(username, { username = it }, label = { Text("ユーザー名") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag(TestTags.LOGIN_USERNAME))
-                    OutlinedTextField(
-                        password, { password = it }, label = { Text("パスワード (4 文字以上)") }, singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().testTag(TestTags.LOGIN_PASSWORD),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    )
+                    PasswordField(passwordState, "パスワード (4 文字以上)", Modifier.fillMaxWidth().testTag(TestTags.LOGIN_PASSWORD))
                     val needInvite = tab == 1 && s.registerInviteOnly && !s.isFirstUser
                     if (needInvite) OutlinedTextField(invite, { invite = it }, label = { Text("招待コード") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     if (tab == 1 && s.isFirstUser) Text("最初のユーザーはサーバー管理者になります", style = MaterialTheme.typography.bodySmall)
