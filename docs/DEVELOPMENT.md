@@ -121,7 +121,7 @@ python3 devtools/push-e2e.py          # 登録 → メンション → 受信 �
 
 ### 待機中のプッシュの遅れの測定 (D-102)
 
-`push-urgency.yml` (測定のファイルを変えた push と手動実行) が、エミュレータを待機 (Doze) に入れて、急ぎ度 (Urgency) を変えた Web Push を送り、
+`push-urgency.yml` (手動実行 workflow_dispatch だけ。#198) が、エミュレータを待機 (Doze) に入れて、急ぎ度 (Urgency) を変えた Web Push を送り、
 アプリが受け取るまでの秒を CI のログの `URG-RESULT` の行に出す。手動実行の `rounds` で回の並びを変えられる (例 `idle:normal idle:high`)。
 
 ## PR を作る前に (D-087)
