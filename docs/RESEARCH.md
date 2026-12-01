@@ -308,3 +308,28 @@
 - Discord (ヘルプ記事 221421867): 自動の取得は 403 で読めず、ブラウザで開く試みは開発環境の自動の判定で止められた。未確認
 - 見立て (確かめていない): 上の 2 つはどちらも「チャンネルの上から一覧に行ける」形。スマホで上の帯を常に出すと読める行が減るので、
   このアプリでは一覧を別に開く形 (題名の近くから) が無難。帯にするかは、ピンが多く使われると分かってから考える
+
+## 2026-12-01
+
+### 検索は、開いたらすぐ打てるか・打つと結果が出るか (探すの手数、D-098)
+
+入り口: 9 章の「探す」が 3 手・4 手で、P-3 (2 手以内) を超えている。当たり前と思っていた「検索は語を入れて検索を押すもの」を疑い、
+まずチャットアプリのヘルプ、次に OS の設計の指針を読んだ。
+
+- 確かめたこと (原文を開いた。2026-12-01):
+  - Slack (ヘルプ https://slack.com/help/articles/202528808): iOS は「Tap the Search bar at the top of your screen」、Android は「Tap the Search icon at the bottom of your screen」。
+    打つ途中で候補の一覧 (suggested results) が出て、iOS は候補か Search を押す、Android は候補を選ぶか Enter で結果の画面へ。
+    開いたときにフォーカスがあるかは書かれていない (手順は「Tap the search field and type」)
+  - LINE (ヘルプ https://help.line.me/line/smartphone/?contentId=20005810&lang=ja): 「トーク」>画面上部の「検索」をタップ → 入力欄に文字を入力。
+    「キーワードを2文字以上入力することでより正確な検索結果を得ることができます」。フォーカス・打つ途中の結果は書かれていない
+  - Telegram (公式ブログ 2020-09-30・FAQ): 種類のタブ・日付・送り主で絞れる。開き方・打つ途中の結果は書かれていない
+  - Apple HIG (Search fields、https://developer.apple.com/design/human-interface-guidelines/search-fields。ブラウザで描かせて読んだ):
+    「If possible, start search immediately when a person types」。専用の場所の検索欄は「consider immediately focusing the field when a person navigates to the area」
+    (iPad で仮想キーボードだけのときは、画面を隠さないよう例外)。検索タブのボタン型は「Tapping the search tab brings focus to the search field and displays the keyboard」
+  - Material 3 (Search の guidelines、https://m3.material.io/components/search/guidelines。ブラウザで描かせて読んだ): 検索の入り口を選ぶと「focused search」が開く。
+    フォーカスした検索は「Show historical suggestions before typing」「Show suggestions or results as someone is typing」「Wait to show suggestions or results until a search is queried」のどれもできる
+  - Web 版 (`giracle-frontend-solid` の `5ef9fb5`、`src/routes/search.tsx`): 入力欄の横の検索ボタンを押すと検索する。自動のフォーカス・打つ途中の検索は無い
+- 確かめていないこと: Discord のヘルプ (115000468588) は 403 で読めなかった。WhatsApp のヘルプは中身が取れなかった。
+  各アプリが実際に開いたときにキーボードを出すか (ヘルプに書かれておらず、実機も無い)
+- 判断 (D-098): OS の指針の両方が「開いたらフォーカス」「打つと検索」を勧める・許すので、その形にした。打ちかけの語で走らないよう、手が止まってから・変換中は走らせない
+

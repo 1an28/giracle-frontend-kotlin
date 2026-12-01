@@ -427,7 +427,7 @@ class ChatStore(
 
     /**
      * チャンネルを開く。未読み込みなら既読位置の周りを取得する。
-     * 既読位置より古い側を取り、未読があれば新しい側も続けて取る。
+     * 既読位置より古い側と新しい側を並べて取る (1 往復、D-096)。
      */
     suspend fun openChannel(channelId: String) {
         currentChannelId = channelId
@@ -443,19 +443,27 @@ class ChatStore(
             Log.i(SYNC_TAG, "openChannel: fetch start t=$t0 cached=$cached")
             if (cached) _refreshing.update { it + channelId }
             try {
-                val readTime = readTimes.value[channelId]
-                val r = api.history(channelId, messageTimeFrom = readTime?.takeIf { it.isNotEmpty() }, fetchLength = 30, direction = "older")
+                val readTime = readTimes.value[channelId]?.takeIf { it.isNotEmpty() }
+                // 既読の時刻から古い側と新しい側を並べて取り、1 往復にする (D-096)。サーバーは古い側を「時刻以前」、
+                // 新しい側を「時刻以後」で取るので、既読の時刻ちょうどのものは両方に入る (id で重ねない)。
+                // 既読の時刻が無ければ最新から古い側だけを取る (最新まで入るので新しい側は要らない)
+                val (r, newer) = coroutineScope {
+                    val older = async { api.history(channelId, messageTimeFrom = readTime, fetchLength = 30, direction = "older") }
+                    val newer = readTime?.let { async { api.history(channelId, messageTimeFrom = it, fetchLength = 30, direction = "newer") } }
+                    older.await() to newer?.await()
+                }
                 mergeSizes(r.imageDimensions)
                 notePinSupport(r.history)
                 var state = HistoryState(messages = r.history, atTop = r.atTop, atEnd = r.atEnd, loaded = true, version = flow.value.version + 1)
-                if (!r.atEnd && r.history.isNotEmpty()) {
-                    val newer = api.history(channelId, messageIdFrom = r.history.first().id, fetchLength = 30, direction = "newer")
+                // 最新まで届いたかは新しい側で決める (2 つの問い合わせの間に届いたものも新しい側に入る)。
+                // 古い側が空 (既読の時刻より前に何も無い) でも、新しい側を出す (直す前は古い側が空だと新しい側を取らなかった)
+                if (newer != null) {
                     mergeSizes(newer.imageDimensions)
                     notePinSupport(newer.history)
                     state = state.copy(messages = mergeNewer(state.messages, newer.history), atEnd = newer.atEnd)
                 }
                 applyFetched(channelId, flow, state)
-                Log.i(SYNC_TAG, "openChannel: fetch end ms=${android.os.SystemClock.uptimeMillis() - t0} requests=${if (r.atEnd || r.history.isEmpty()) 1 else 2}")
+                Log.i(SYNC_TAG, "openChannel: fetch end ms=${android.os.SystemClock.uptimeMillis() - t0} requests=${if (newer == null) 1 else 2} parallel=true")
                 flow.value.messages.asSequence().map { it.userId }.distinct().forEach(::ensureUser)
             } finally {
                 arrivedWhileFetching.remove(channelId)
@@ -1068,6 +1076,23 @@ class ChatStore(
         if (content.startsWith("{") && content.contains("messageTerm")) return "システムメッセージ"
         return MENTION.replace(content) { mr -> "@" + (users.value[mr.groupValues[1]]?.displayName ?: "不明なユーザー") }
             .let { CHANNEL.replace(it) { mr -> "#" + (channels.value.firstOrNull { c -> c.id == mr.groupValues[1] }?.name ?: "不明なチャンネル") } }
+            .let { emojiPlain(it) }
+    }
+
+    /**
+     * 本文の `:<code>` を素の文字にする (通知・返信元・コピーなど。D-095)。標準絵文字は Unicode の文字、
+     * カスタム絵文字は `:code:`、解決できないものは `:<code>` のまま (本文の描画と同じ)
+     */
+    private fun emojiPlain(text: String): String {
+        if (!text.contains(":<")) return text
+        val customs = Emojis.customIndex(customEmoji.value.map { it.code })
+        return MessageParser.EMOJI.replace(text) { mr ->
+            when (val e = Emojis.resolve(mr.groupValues[1], customs)) {
+                is InlineEmoji.Custom -> ":${e.code}:"
+                is InlineEmoji.Unicode -> e.char
+                null -> mr.value
+            }
+        }
     }
 
     companion object {
