@@ -133,7 +133,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     // 前回の内容を出したまま取り直している間 (D-094)。速い回線の取り直し (数百 ms) ではちらつかせないよう、少し続いたら出す
     val refreshing by remember(channelId) { store.refreshing.map { channelId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(false)
     var showUpdating by remember(channelId) { mutableStateOf(false) }
-    LaunchedEffect(refreshing) {
+    LaunchedEffect(channelId, refreshing) {
         if (refreshing) {
             kotlinx.coroutines.delay(UPDATING_GRACE_MS)
             showUpdating = true
