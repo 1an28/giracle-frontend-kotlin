@@ -7,7 +7,7 @@
 
 - 参照するリポジトリ (giracle-backend / giracle-frontend-solid / giracle-frontend-flutter) は **読むだけで変更しない**。
   API の正確な仕様は backend の `src/components/*/*.module.ts` を見る。
-- 本番サーバー (chat.girak.moe) には開発環境からつながらない。動作確認はローカルに立てたサーバーで行う
+- 本番サーバー (chat.girak.moe) には開発環境から HTTP で届く (2026-12-02 に確かめた。前段は Cloudflare、HTTP/2)。ただし動作確認はローカルに立てたサーバーで行う
   (`devtools/start-local-stack.sh`、手順は docs/DEVELOPMENT.md)。
 - 開発環境には実機もエミュレータも無い。確認は JVM 上のテスト (`LiveServerTest` / `UiScreenshotTest`) と、
   CI のエミュレータで配布版 (R8 適用後) を外から操作する確認 (`e2e.yml`、D-018) で行う。実機での操作感は未確認。
