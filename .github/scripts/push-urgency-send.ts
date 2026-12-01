@@ -1,4 +1,4 @@
-// CI 用 (push-urgency.sh から呼ぶ): アプリが登録した宛先へ、急ぎ度 (Urgency) を指定して Web Push を 1 通送る (#192、S-9、D-101)。
+// CI 用 (push-urgency.sh から呼ぶ): アプリが登録した宛先へ、急ぎ度 (Urgency) を指定して Web Push を 1 通送る (#192、S-9、D-102)。
 // サーバー (giracle-backend) は変えずに、サーバーと同じ鍵・同じ宛先・同じライブラリ (web-push) で送る。
 // ローカルのサーバーの作業用コピー (BACKEND_DIR) に置いて、そこで `bun run` する (web-push と .env の VAPID 鍵・DB をそのまま使うため)。
 //

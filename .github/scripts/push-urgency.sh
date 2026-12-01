@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CI 用 (push-urgency.yml): 待機 (Doze) 中の端末に、急ぎ度 (Urgency) を変えた Web Push がいつ届くかを測る (#192、S-9、D-101)。
+# CI 用 (push-urgency.yml): 待機 (Doze) 中の端末に、急ぎ度 (Urgency) を変えた Web Push がいつ届くかを測る (#192、S-9、D-102)。
 # 前提: emulator-start.sh で起動済み、localhost:3333 にサーバー (local-server)、配布版と確認用の APK はビルド済み。
 #   ROUNDS     : 測る回の並び。「状態:急ぎ度」を空白で区切る。
 #                状態は awake (画面を点けたまま・充電中) / idle (充電を外し・画面を切り・待機に入れる)。

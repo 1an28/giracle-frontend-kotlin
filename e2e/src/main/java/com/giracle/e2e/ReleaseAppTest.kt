@@ -39,7 +39,7 @@ import java.util.regex.Pattern
  *   upgradePhase  上書き更新の確認 (upgradeBefore / upgradeAfter、D-075 の 3) の段階 (before / after)。無ければその 2 つを飛ばす
  *   prevVersion  上書きする前の版の名前 (ログに付けるだけ)
  *   updateVersion  新しい版の確認 (#147) の偽の応答が返す版。指定したときだけ、ホームに知らせが出ることを確かめる
- *   pushUrgency  setup のときだけ、待機中のプッシュの遅れを測る準備 (pushUrgencySetup、D-101) をする
+ *   pushUrgency  setup のときだけ、待機中のプッシュの遅れを測る準備 (pushUrgencySetup、D-102) をする
  *
  * 1 つの流れにしてあるのは、ログイン → チャンネル → 背面 → 設定 と、前の段階の状態を引き継ぐため。
  * 各段階の画面を [shots] に保存する (CI が取り出して成果物にする)。
@@ -289,7 +289,7 @@ class ReleaseAppTest {
     }
 
     /**
-     * 待機 (Doze) 中のプッシュの遅れを急ぎ度ごとに測る準備 (#192、D-101、push-urgency.yml)。
+     * 待機 (Doze) 中のプッシュの遅れを急ぎ度ごとに測る準備 (#192、D-102、push-urgency.yml)。
      * ログインしてプッシュ通知を有効にし、ホームに戻る。送ることと測ることは push-urgency.sh (ランナー) がする。
      * pushUrgency=setup のときだけ動く
      */
