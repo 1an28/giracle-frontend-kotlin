@@ -33,6 +33,8 @@ object NetTrace {
         private var reused = true
         private var queueStart = -1L
         private var queuedMs = 0L
+        private var firstAcquired = -1L
+        private var retries = ""
 
         private fun now() = SystemClock.uptimeMillis()
 
@@ -59,6 +61,12 @@ object NetTrace {
 
         override fun connectionAcquired(call: Call, connection: Connection) {
             acquired = now()
+            if (firstAcquired < 0) firstAcquired = acquired
+        }
+
+        // 使い回した接続が切れていたなどで、OkHttp が黙ってやり直したとき (D-099)。いつ・何で失敗したかを残す
+        override fun retryDecision(call: Call, exception: IOException, retry: Boolean) {
+            retries += "${if (retries.isEmpty()) "" else ","}${now() - t0}:${exception.javaClass.simpleName}:$retry"
         }
 
         override fun responseHeadersEnd(call: Call, response: Response) {
@@ -71,9 +79,12 @@ object NetTrace {
 
         private fun end(result: String) {
             // wait: 送るまでに待った時間 (同時に送れる数の上限の待ちと、接続を作る時間を含む)。queued: そのうち上限で並んだ時間。
-            // connect: 新しく接続を作った時間 (使い回したら -1)
+            // connect: 新しく接続を作った時間 (使い回したら -1)。first: 最初に接続を得るまで (やり直したときだけ wait と違う)。
+            // retry: やり直しの判断 (送り始めてからの ms:例外:やり直したか)
             val waited = if (acquired >= 0) acquired - t0 else -1
-            Log.v(TAG, "net #$n end ms=${now() - t0} wait=$waited queued=$queuedMs connect=$connectMs reused=$reused result=$result path=$path")
+            val first = if (firstAcquired >= 0) firstAcquired - t0 else -1
+            val retry = if (retries.isEmpty()) "" else " first=$first retry=$retries"
+            Log.v(TAG, "net #$n end ms=${now() - t0} wait=$waited queued=$queuedMs connect=$connectMs reused=$reused$retry result=$result path=$path")
         }
     }
 }
