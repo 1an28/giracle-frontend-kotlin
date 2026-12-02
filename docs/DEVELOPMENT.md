@@ -148,7 +148,7 @@ PR の無いブランチで CI を走らせたいときは、手動実行 (workf
    - 最初の確認は、走る中で一番長いものの目安 + 2 分ほど後
    - 「check suite が終わった」という知らせは、ワークフローごとに来る。先に終わった docs-check だけで来ることがあるので、
      知らせを受けても check runs をすべて見て、全部が終わったかを確かめる (2026-11-13 に #63 で確かめた)
-3. **マージの直前に main を取り込む**。`git fetch origin main` して、main が PR の元から進んでいれば
+3. **マージの直前に main を取り込む** (merge。rebase や上書きの push はしない。上書きの push は自動の判定に止められる。2026-12-02)。`git fetch origin main` して、main が PR の元から進んでいれば
    `git merge origin/main` する (GitHub が競合と言っていなくても。番号の重なりは競合として出ないため)。
    - DECISIONS.md・RESEARCH.md は、`.gitattributes` の設定で両方の追記が自動で残る。ただし既存の行を両方が書き換えていても、
      競合にならず新旧が並んで残る。取り込んだ後 `git diff ORIG_HEAD -- docs/DECISIONS.md docs/RESEARCH.md` で、追記以外が無いか見る
