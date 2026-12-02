@@ -15,6 +15,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -509,6 +510,82 @@ class UiScreenshotTest {
         rule.waitForIdle(); shot("12_reorder_drag")
         val order = ApplicationProvider.getApplicationContext<GiracleApp>().graph.prefs.channelOrder
         assertTrue("b が a より上に来る: $order", order.indexOf(b) in 0 until order.indexOf(a))
+    }
+
+    /**
+     * ホームの行に、最後の発言 (送信者・本文 1 行) と時刻を出す (H-2、D-105)。開いたときの履歴・WebSocket の新着・編集・削除で変わり、
+     * 手元に何も無いチャンネルは 2 段目が空 (行の高さは同じ)。WebSocket の新着 1 件で、その行だけが組み直される
+     */
+    @Test fun homeLastMessage() {
+        assumeTrue(server != null)
+        // 名前で並ぶとき先頭に来るよう、数字で始める
+        val a = newChannel("0last-a")
+        val b = newChannel("0last-b")
+        val c = newChannel("0last-c")
+        val suffix = System.currentTimeMillis().toString().takeLast(6)
+        val otherName = "hl$suffix"
+        val other = runBlocking {
+            fixture.createInvite(otherName, 1)
+            val prefs = Prefs(ApplicationProvider.getApplicationContext(), "ui-other").apply { clearSession() }
+            GiracleApi(buildOkHttp(prefs, null), Endpoint.parse(server!!)!!).also { api ->
+                api.signUp(otherName, "pass1234", otherName)
+                api.signIn(otherName, "pass1234")
+                listOf(a, b, c).forEach { api.joinChannel(it) }
+            }
+        }
+        // 参加するとシステムメッセージが入るので、自分の発言はその後に送る
+        send(a, "自分の発言です")
+        val admin = runBlocking { fixture.userList(length = 5, username = adminUser) }.first { it.name == adminUser }
+        startApp()
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        fun lastText(ch: String) = rule.onAllNodes(hasTestTag(TestTags.homeChannelLast(ch)), useUnmergedTree = true).fetchSemanticsNodes()
+            .firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
+        // a は一度開いて履歴を取る (取った履歴の最新が、最後の発言になる)
+        click(TestTags.homeChannel(a))
+        waitTag(TestTags.SCREEN_CHANNEL)
+        rule.waitUntil(10_000) { graph.store.history(a).value.loaded }
+        rule.waitUntil(10_000) { graph.ws.state.value == com.giracle.android.data.net.WsClient.State.Connected }
+        back(TestTags.SCREEN_HOME)
+        awaitAdvancing(diag = { "a: ${lastText(a)} / ${graph.store.lastMessage(a).value}" }) { lastText(a) == "あなた: 自分の発言です" }
+
+        // ホームにいる間に、別の人が b に送る (b は開いていないので履歴を持たない。WebSocket の新着で出る)。
+        // 新着 1 件で組み直されるのは b の行だけ (b は未読になり、ホーム全体は組み直されるが、ほかの行は飛ばされる)
+        rule.waitForIdle()
+        val composed = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        com.giracle.android.ui.home.HomeRowProbe.onCompose = { id -> composed.merge(id, 1, Int::plus) }
+        try {
+            val first = runBlocking { other.send(b, "@<${admin.id}> さん、明日の資料です :<smile>\n2 行目は出ない", emptyList(), null).id }
+            awaitAdvancing { lastText(b) == "$otherName: @${admin.name} さん、明日の資料です 😄 2 行目は出ない" && graph.store.hasNew.value[b] == true }
+            rule.waitForIdle()
+            println("HOME-RECOMPOSE 新着 1 件: $composed")
+            assertTrue("b の行は組み直される: $composed", (composed[b] ?: 0) >= 1)
+            assertTrue("a・c の行は組み直されない: $composed", composed[a] == null && composed[c] == null)
+            com.giracle.android.ui.home.HomeRowProbe.onCompose = null
+            // ミュートの印は名前の後ろに出る (見た目の確認用)
+            runBlocking { graph.store.setMuted(c, true) }
+            waitFor(hasContentDescription("ミュート中"))
+            shot("13_home_last_message")
+
+            // 行の高さは、手元に何も無い c も同じ (1dp 未満の差は許す。日本語の字形の行の高さが、空の行とわずかに違う。
+            // 2026-12-02 に手元で 121px / 120px (xhdpi) だった)
+            val ha = rule.onNodeWithTag(TestTags.homeChannel(a)).fetchSemanticsNode().size.height
+            val hc = rule.onNodeWithTag(TestTags.homeChannel(c)).fetchSemanticsNode().size.height
+            assertTrue("a と c の行の高さが同じ: $ha / $hc", kotlin.math.abs(ha - hc) < rule.density.density)
+            assertTrue("c は 2 段目が空: ${lastText(c)}", lastText(c).isNullOrEmpty())
+
+            // 編集で変わり、削除で 1 つ前に戻る (b は履歴を持たないので、1 つ前が分からず空になる)
+            runBlocking { other.edit(first, "直した本文") }
+            awaitAdvancing { lastText(b) == "$otherName: 直した本文" }
+            runBlocking { other.delete(first) }
+            awaitAdvancing { lastText(b).isNullOrEmpty() }
+            // a (履歴を持つ) に別の人が送ってから消すと、1 つ前 (自分の発言) に戻る
+            val tmp = runBlocking { other.send(a, "すぐ消す", emptyList(), null).id }
+            awaitAdvancing { lastText(a) == "$otherName: すぐ消す" }
+            runBlocking { other.delete(tmp) }
+            awaitAdvancing { lastText(a) == "あなた: 自分の発言です" }
+        } finally {
+            com.giracle.android.ui.home.HomeRowProbe.onCompose = null
+        }
     }
 
     @Test fun longText() {

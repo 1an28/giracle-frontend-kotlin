@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -74,6 +75,7 @@ import com.giracle.android.ui.common.Badge
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.TestTags
+import com.giracle.android.ui.common.shortTime
 
 /**
  * ホーム = Web 版のサイドバー。参加チャンネルと各機能への入り口。
@@ -241,31 +243,69 @@ private fun NavRow(icon: ImageVector, label: String, tag: String? = null, traili
     ) { Text(label) }
 }
 
+/**
+ * テストが、ホームのチャンネルの行が組み直された回数を数えるための口 (D-105)。ふだんは null で、何もしない。
+ * WebSocket の新着 1 件で、その行だけが組み直されることを `UiScreenshotTest.homeLastMessage` で確かめる
+ */
+internal object HomeRowProbe {
+    @JvmField @Volatile var onCompose: ((channelId: String) -> Unit)? = null
+}
+
 @Composable
 private fun ChannelRow(c: Channel, unread: Boolean, muted: Boolean, reorder: Boolean, selected: Boolean, onClick: () -> Unit, onMove: (Int) -> Boolean) {
     // 並べ替え中は、右端のつまみを上下に引いて動かせる (D-044)。1 行分動かすごとに入れ替え、指の下に行が付いてくる
     var rowHeight by remember { mutableStateOf(1) }
     var drag by remember { mutableStateOf(0f) }
     val move by androidx.compose.runtime.rememberUpdatedState(onMove)
+    HomeRowProbe.onCompose?.invoke(c.id)
+    // 2 段目の最後の発言は、行ごとに購読する (新着 1 件で、その行だけが組み直される。D-105)
+    val store = LocalStore.current
+    val previewFlow = remember(store, c.id) { store.lastPreview(c.id) }
+    val preview by previewFlow.collectAsStateWithLifecycle(remember(store, c.id) { store.lastPreviewNow(c.id) })
+    val strong = unread && !muted
     Row(
         Modifier.fillMaxWidth().testTag(TestTags.homeChannel(c.id))
             .onSizeChanged { rowHeight = it.height.coerceAtLeast(1) }
             .graphicsLayer { translationY = drag }
             .then(if (drag != 0f) Modifier.zIndex(1f).background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier)
             .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
-            .clickable(enabled = !reorder, onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+            .clickable(enabled = !reorder, onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Icon(if (c.viewableRole.isNotEmpty()) Icons.Default.Lock else AppIcons.Tag, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(
-            c.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            fontWeight = if (unread && !muted) FontWeight.Bold else FontWeight.Normal,
-            color = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-        )
-        if (c.isArchived) Badge("アーカイブ")
-        if (muted) Icon(AppIcons.NotificationsOff, "ミュート中", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (unread && !reorder) Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+        // 1 段目: 名前・アーカイブ・ミュート・時刻 (右端)。2 段目: 最後の発言・未読の印 (右端)。時刻と未読の印の位置を行どうしで揃える
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 名前が長いときは名前だけを切り、印は名前のすぐ後ろに残す
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        c.name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (strong) FontWeight.Bold else FontWeight.Normal,
+                        color = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (c.isArchived) Badge("アーカイブ")
+                    if (muted) Icon(AppIcons.NotificationsOff, "ミュート中", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                preview?.let { p ->
+                    Text(
+                        shortTime(p.createdAt), Modifier.padding(start = 8.dp).testTag(TestTags.homeChannelTime(c.id)),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (strong) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 手元に何も無いチャンネルも、空の 1 行を置いて行の高さを揃える
+                Text(
+                    preview?.let { p -> if (p.sender != null) "${p.sender}: ${p.text}" else p.text } ?: "",
+                    Modifier.weight(1f).testTag(TestTags.homeChannelLast(c.id)), minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (strong) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (unread && !reorder) Box(Modifier.padding(start = 8.dp).size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+            }
+        }
         if (reorder) {
             IconButton(onClick = { onMove(-1) }) { Icon(Icons.Default.KeyboardArrowUp, "上へ") }
             IconButton(onClick = { onMove(1) }) { Icon(Icons.Default.KeyboardArrowDown, "下へ") }

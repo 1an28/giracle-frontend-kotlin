@@ -268,7 +268,17 @@ data class ChannelIdResult(val channelId: String)
 
 /** システムメッセージ本文 (JSON 文字列) */
 @Serializable
-data class SystemMessageBody(val targetUserId: String = "", val messageTerm: String = "")
+data class SystemMessageBody(val targetUserId: String = "", val messageTerm: String = "") {
+    /** 対象の人の名前の後ろに続ける文 (チャンネルの画面とホームの最後の発言で同じ文を使う。D-105) */
+    val suffix: String get() = when (messageTerm) {
+        "WELCOME" -> "さんが参加しました！ようこそ"
+        "CHANNEL_JOIN" -> "さんがチャンネルへ参加しました！"
+        "CHANNEL_LEFT" -> "さんがチャンネルを退出しました。"
+        "CHANNEL_INVITED" -> "さんが招待されました！"
+        "CHANNEL_KICKED" -> "さんがチャンネルからキックされました。"
+        else -> " (システムメッセージ)"
+    }
+}
 
 /** WebSocket の受信フレーム */
 @Serializable
