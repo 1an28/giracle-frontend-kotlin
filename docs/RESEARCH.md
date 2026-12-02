@@ -308,3 +308,19 @@
 - Discord (ヘルプ記事 221421867): 自動の取得は 403 で読めず、ブラウザで開く試みは開発環境の自動の判定で止められた。未確認
 - 見立て (確かめていない): 上の 2 つはどちらも「チャンネルの上から一覧に行ける」形。スマホで上の帯を常に出すと読める行が減るので、
   このアプリでは一覧を別に開く形 (題名の近くから) が無難。帯にするかは、ピンが多く使われると分かってから考える
+
+### 端末の文字を大きくしている人に、アプリの文字はどう見えるか (#202)
+
+入り口: 「文字の大きさは設定でいくらでも合わせられる」と思っていたが、アクセシビリティ (TalkBack・大きい文字) は RESEARCH.md にも DECISIONS.md にも一度も出てこない。
+使う人の側の設定 (端末の文字の大きさ) が、アプリの中でどう効いているかを見ていなかった。
+
+- 確かめたこと (Compose 1.13 の `ui-unit-android` の中身を `javap` で見た・換算表を JVM で実行した):
+  - アプリの `GiracleTheme` は `LocalDensity` を `Density(Float, Float)` で置き換えている。これは線形の `DensityImpl` を返す。
+    画面が元々持つ `Density(context)` は `DensityWithConverter` で、`FontScaleConverterFactory` の表で大きい文字ほど控えめに拡大する (Android 14 の非線形の拡大と同じ考え方)
+  - 端末の倍率 2.0 で、22sp は本来 35dp・このアプリでは 44dp。28sp は本来 37.3dp・このアプリでは 56dp。本文の 14sp は本来 26dp・このアプリでは 28dp (Issue #202 に表)
+  - `FontScaleConverterFactory` は `@RestrictTo(LIBRARY_GROUP)` で、アプリから直接は使えない
+- アクセシビリティの自動の確かめ: Compose 1.8 から `enableAccessibilityChecks()` (ラベルの欠け・色の対比・押せる範囲の小ささ・読み上げの順) がある。
+  公式の説明 (`ui-test-junit4-accessibility` の package-summary、2026-12-02 に開いた) に「This requires API 34+ (Android U), and currently does not work on Robolectric.」とある。
+  このアプリの画面のテスト (`UiScreenshotTest`) は Robolectric なので入れられない。使うなら CI のエミュレータで動く計測器のテスト (androidTest) を新しく作ることになる。押せる範囲は既に `TouchTargetCheckTest` で見ている
+- 推測: 大きい文字の利用者には、見出しがほかのアプリより大きく出ていて、題名の行や一覧で切れ・折り返しが起きている見込み。画面ではまだ見ていない (#202 の作業で 1 枚描いて見る)
+- 確かめていないこと: TalkBack で、メッセージの行・リアクション・すべらせて返す動きが読み上げ・操作できるか (アイコンボタンの多くにはラベルがあることをコードで見た)
