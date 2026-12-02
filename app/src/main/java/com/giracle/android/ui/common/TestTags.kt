@@ -56,6 +56,8 @@ object TestTags {
     /** ホームの行の 2 段目 (最後の発言) と、1 段目の時刻 (D-105) */
     fun homeChannelLast(channelId: String) = "home.channel_last:$channelId"
     fun homeChannelTime(channelId: String) = "home.channel_time:$channelId"
+    /** ホームの行の、自分宛ての数のバッジ (D-107) */
+    fun homeChannelMention(channelId: String) = "home.channel_mention:$channelId"
     const val HOME_REORDER = "home.reorder"
     const val HOME_SEARCH = "home.search"
     /** 新しい版の知らせ (#147)。押すとリリースのページを開く */

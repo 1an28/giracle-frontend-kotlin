@@ -56,6 +56,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -262,6 +263,9 @@ private fun ChannelRow(c: Channel, unread: Boolean, muted: Boolean, reorder: Boo
     val store = LocalStore.current
     val previewFlow = remember(store, c.id) { store.lastPreview(c.id) }
     val preview by previewFlow.collectAsStateWithLifecycle(remember(store, c.id) { store.lastPreviewNow(c.id) })
+    // 自分宛て (受信箱) の数も、行ごとに購読する。数の変わった行だけが組み直される (D-107)
+    val mentionFlow = remember(store, c.id) { store.mentionCount(c.id) }
+    val mentions by mentionFlow.collectAsStateWithLifecycle(remember(store, c.id) { store.mentionCountNow(c.id) })
     val strong = unread && !muted
     Row(
         Modifier.fillMaxWidth().testTag(TestTags.homeChannel(c.id))
@@ -303,7 +307,15 @@ private fun ChannelRow(c: Channel, unread: Boolean, muted: Boolean, reorder: Boo
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (strong) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (unread && !reorder) Box(Modifier.padding(start = 8.dp).size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                // 自分宛てがあれば数のバッジ、無くて未読なら点 (2 つは並べない)。ミュート中でも数は出す (Slack と同じ) が、控えめな色にする (D-107)
+                if (mentions > 0 && !reorder) {
+                    Badge(
+                        if (mentions > 99) "99+" else mentions.toString(),
+                        Modifier.padding(start = 8.dp).testTag(TestTags.homeChannelMention(c.id))
+                            .semantics { contentDescription = "自分宛て $mentions 件" },
+                        strong = !muted,
+                    )
+                } else if (unread && !reorder) Box(Modifier.padding(start = 8.dp).size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
             }
         }
         if (reorder) {
