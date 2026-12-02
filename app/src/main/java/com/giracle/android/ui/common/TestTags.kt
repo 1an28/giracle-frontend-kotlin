@@ -53,6 +53,9 @@ object TestTags {
     const val HOME_SHARE_BANNER = "home.share_banner"
     fun homeChannel(channelId: String) = "home.channel:$channelId"
     fun homeChannelDrag(channelId: String) = "home.channel_drag:$channelId"
+    /** ホームの行の 2 段目 (最後の発言) と、1 段目の時刻 (D-105) */
+    fun homeChannelLast(channelId: String) = "home.channel_last:$channelId"
+    fun homeChannelTime(channelId: String) = "home.channel_time:$channelId"
     const val HOME_REORDER = "home.reorder"
     const val HOME_SEARCH = "home.search"
     /** 新しい版の知らせ (#147)。押すとリリースのページを開く */

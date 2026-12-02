@@ -347,14 +347,7 @@ private fun SystemMessage(m: Message, cb: MessageCallbacks) {
     val body = remember(m.content) { runCatching { AppJson.decodeFromString(SystemMessageBody.serializer(), m.content) }.getOrNull() }
     val u = body?.targetUserId?.let { rememberUser(it) }
     val name = u?.name ?: "誰か"
-    val text = when (body?.messageTerm) {
-        "WELCOME" -> "さんが参加しました！ようこそ"
-        "CHANNEL_JOIN" -> "さんがチャンネルへ参加しました！"
-        "CHANNEL_LEFT" -> "さんがチャンネルを退出しました。"
-        "CHANNEL_INVITED" -> "さんが招待されました！"
-        "CHANNEL_KICKED" -> "さんがチャンネルからキックされました。"
-        else -> " (システムメッセージ)"
-    }
+    val text = body?.suffix ?: " (システムメッセージ)"
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 12.dp, vertical = 8.dp),
