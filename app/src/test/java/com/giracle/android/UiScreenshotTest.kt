@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
@@ -599,6 +600,26 @@ class UiScreenshotTest {
         click(TestTags.expandLongText(long))
         waitTag(TestTags.LONG_TEXT_DIALOG); shot("09_long_text_open")
     }
+
+    /** 入室の知らせ (システムメッセージ) の行。名前と本文が 1 つの流れで読めること。端末の文字が 1.0 と 2.0 の両方で描く (D-106) */
+    private fun systemMessageShot(fontScale: Float, name: String) {
+        assumeTrue(server != null)
+        org.robolectric.RuntimeEnvironment.setFontScale(fontScale)
+        val ch = newChannel("sysmsg")
+        val m = send(ch, "入室の知らせの下の本文です")
+
+        startApp()
+        click(TestTags.homeChannel(ch))
+        waitTag(TestTags.message(m)); shot(name)
+        // 名前のリンクを押すと、その利用者のシートが開く (onUserClick が対象の id で呼ばれる)
+        val sys = runBlocking { fixture.history(ch) }.history.first { it.isSystemMessage }
+        waitTag(TestTags.systemMessage(sys.id))
+        rule.onNodeWithTag(TestTags.systemMessage(sys.id)).performFirstLinkClick()
+        waitTag(TestTags.USER_SHEET)
+    }
+
+    @Test fun systemMessageFont1() = systemMessageShot(1f, "12_sysmsg_font1")
+    @Test fun systemMessageFont2() = systemMessageShot(2f, "13_sysmsg_font2")
 
     /** 端末の文字の大きさを 2.0 にしても、アプリの設定が 100% なら端末と同じ (非線形の) 拡大で、はみ出し・切れが無いか (#202、D-104) */
     @Test fun deviceFontScale() {

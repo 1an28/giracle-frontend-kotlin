@@ -74,6 +74,8 @@ object TestTags {
     const val CHANNEL_JUMP_LATEST = "channel.jump_latest"
     const val CHANNEL_JUMP_UNREAD = "channel.jump_unread"
     fun message(messageId: String) = "channel.message:$messageId"
+    /** 入室などの知らせ (システムメッセージ) の本文。名前の部分はリンクになっている */
+    fun systemMessage(messageId: String) = "channel.system_message:$messageId"
     fun reaction(messageId: String, emojiCode: String) = "channel.reaction:$messageId:$emojiCode"
     /** 添付画像。読み込みが済むと「channel.image_loaded:」に変わる */
     fun image(fileId: String, loaded: Boolean) = (if (loaded) "channel.image_loaded:" else "channel.image:") + fileId
@@ -130,6 +132,8 @@ object TestTags {
     fun emojiPickerItem(emojiCode: String) = "emoji_picker.item:$emojiCode"
 
     // プロフィール (管理者の操作。#43)
+    /** 利用者の情報のシート (名前などを押すと開く) */
+    const val USER_SHEET = "profile.user_sheet"
     const val PROFILE_DELETE_USER = "profile.delete_user"
     const val PROFILE_DELETE_USER_CONFIRM = "profile.delete_user_confirm"
 }
