@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -204,6 +205,23 @@ class ChatStore(
     private val emojiReady: Flow<Unit> = kotlinx.coroutines.flow.flow {
         emit(Unit)
         if (Emojis.now() == null) { Emojis.await(); emit(Unit) }
+    }
+
+    /**
+     * チャンネル [channelId] の、受信箱 ([inbox]) にある自分宛て (メンション・返信) の数。ホームの行のバッジ用 (D-107)。
+     * 受信箱の変化のたびに数え直すが、数が同じなら流さない (数の変わった行だけが組み直される)。
+     * 問い合わせは足さない。ミュート・未読とは関係なく数える (受信箱の「通知」の行の合計と一致させるため)
+     */
+    fun mentionCount(channelId: String): Flow<Int> =
+        inbox.map { l -> countInbox(l, channelId) }.distinctUntilChanged()
+
+    /** [mentionCount] の今の値 (画面に初めて出すときに、空の 1 こまを挟まないため) */
+    fun mentionCountNow(channelId: String): Int = countInbox(inbox.value, channelId)
+
+    private fun countInbox(l: List<InboxItem>, channelId: String): Int {
+        var n = 0
+        for (i in l) if (i.message.channelId == channelId) n++
+        return n
     }
 
     /** [lastPreview] の今の値 (画面に初めて出すときに、空の 1 こまを挟まないため) */

@@ -2179,3 +2179,57 @@
   ここで 429 が出れば、やり直しになる (今回も、枝の上の最初の live-test が同じ形で落ちた)。次の実行からは、build が保存した完全なキャッシュを使う
 - **確かめていないこと**: baseline-profile・release・device-benchmark・push-urgency での実行 (書き換えは e2e・live-test と同じ形。release は署名・公開があり、枝からは走らせていない)。
   main にマージした後の最初の実行でキャッシュが作られる流れ
+## D-107 ホームのチャンネルの行に、自分宛ての数のバッジを出す (H-2 の残り、#212)
+
+- **きっかけ**: D-105 で「しなかったこと」にした、行ごとの自分宛ての数 (UI_PRINCIPLES.md の P-7・7 章の 2)。
+- **出典 (2026-12-02 に自分で開いて読んだもの)**:
+  - Slack「Mute channels and direct messages」(slack.com/help/articles/204411433): 「While muted conversations are typically hidden from your sidebar, you'll still see these sidebar notifications:
+    Numbered badges will appear next to conversations if you're mentioned or receive a DM.」(ミュート中でも、メンション・DM は数のバッジが出る)
+  - Slack「Guide to Slack notifications」(slack.com/help/articles/360025446073): 「When there's unread activity in a conversation, the conversation name will appear bold in your sidebar.
+    You'll also see a numbered badge if someone mentions you.」(未読は名前が太字、メンションは数のバッジ。両方が並ぶ)
+  - Element「Notification Settings」(docs.element.io): 部屋ごとの設定の「Mute: You won't be notified, even if your name or a keyword is mentioned.」(ミュートはメンションも通知しない。Slack と逆)。
+    「Mentions only」「All messages」では、名前の言及は「red badge」で区別される
+- **確かめられなかったこと**: Discord の公式の説明 (support.discord.com の mute / notification の記事 3 本) は、ブラウザで開いても Cloudflare に止められて読めなかった (本文 267 文字)。
+  検索の要約には「サーバーをミュートしても、自分へのメンション (@username・@role・@everyone) の通知は止まらない」とあったが、原文を読んでいないので根拠にしない。
+  各アプリの実機での見え方も確かめていない
+- **判断 (数え方)**: `ChatStore.inbox` の項目を `message.channelId` で数える (`ChatStore.mentionCount`)。メンションも返信も数える (受信箱の種類を区別しない)。問い合わせは足さない。
+  ミュート・未読とは関係なく数える。ホーム上の「通知」の行の合計と一致する (画面で 3 = 2 + 1 を確かめた)。受信箱は WebSocket の `inbox::Added`・`Deleted`・`Clear`・自分の既読に追従する
+- **判断 (ミュートとの関係)**: ミュート中のチャンネルでも数を出す (Slack に合わせる。自分宛ては、ミュートしていても受信箱に入り (アプリのコードは、ミュートを見ずに受信箱へ足す。手元のサーバーで、ミュート中の b への自分宛てが受信箱に入ることを確かめた。
+  本番のサーバーも同じかは確かめていない)、「通知」の行の合計にも入っているため、行だけ出さないと合計と食い違う)。ただし色は控えめ (灰色の地) にして、ミュートしていない行の濃い地のバッジと区別する。控えめにするのは Slack の説明にない、このアプリの判断 (見立て)。
+  Element はミュートでメンションも通知しない作りだが、このアプリのミュートは「受信箱には残す」ものなので Slack の作りに寄せた
+- **判断 (未読の点との関係)**: 数のバッジがあるときは点を出さない (同じ場所に置く。バッジは未読を含意するため、2 つ並べない)。バッジが無く未読なら、今までどおり点。
+  名前・2 段目の太字・時刻の強調 (未読でミュートでない行) は、バッジの有無と関係なく今までどおり (Slack が太字とバッジを両方出すのと同じ)。
+  受信箱の項目はチャンネルを既読にしても残る (受信箱の画面で消すまで) ので、バッジが出ていて点が無い行がありうる (見立て。この組み合わせの画面は撮っていない)
+- **判断 (見せ方)**: 2 段目の右端 (点があった場所) に `Badge`。100 以上は「99+」。読み上げは「自分宛て N 件」。並べ替え中は点と同じく出さない
+- **性能**: 行ごとに購読する (`mentionCount(channelId)`。受信箱の変化のたびに数えなおすが、数が同じなら流さない)。ホーム全体で受信箱を読むと、受信箱 1 件で全部の行が組み直されうるため
+  (D-105 の最後の発言と同じ形)。数える作業は受信箱の長さ (最大でも数十件) の分だけで、チャンネルの数だけ繰り返す (見立て。計っていない)
+- **確かめたこと**:
+  - `ChatStoreMentionCountTest` (3 件): チャンネルごとに数える (メンション・返信・合計が受信箱と一致)・ミュート中でも数える・受信箱の増減 (WebSocket の追加・削除・全消し) に追従し、
+    変わらないチャンネルには何も流れない
+  - `UiScreenshotTest.homeMentionBadge` (手元のサーバー): a に自分宛て 2 件・ミュート中の b に 1 件・c に無し。**a に 2 件目を足したとき、組み直された行は a だけ** (`HomeRowProbe`。b・c は 0 回)。
+    c にバッジが出ない・読み上げが「自分宛て 2 件」・受信箱で 1 件を既読にすると 1 に減る・全部消すと両方消える。画面 `19_home_mention_badge.png` を見て確かめた
+    (a: 太字の名前・時刻・濃いバッジ「2」で点は無い。b: 灰色の名前・ミュートの印・灰色の地のバッジ「1」。時刻とバッジは右端で揃っている)
+- **しなかったこと**: 数の上限の見直し (サーバーが受信箱をどこまで返すかは確かめていない。`inbox` の起動時の保存は 50 件まで)。バッジを押して受信箱をそのチャンネルに絞ること
+- **確かめていないこと**: 実機での見え方 (文字の大きさを上げたとき・狭い画面)。ミュート中のバッジの灰色が、実機の明るさで読めるか (画面では読めたが、対比の数値は測っていない)
+
+## D-108 メッセージの行の読み上げ (TalkBack) の操作を整える: 何もしない「押す」を出さず、長押しに名前を付け、返信・リアクションを操作一覧に出す (#213)
+
+- **確かめたこと (直す前)**: Robolectric で行の semantics を出力した (`MessageA11yTest`)。行には `OnClick` (何もしない) と `OnLongClick` (名前なし) があり、`CustomActions` は無かった。
+  Issue の見立て (何もしない「押す」・長押しの説明が無い) は当たっていた。TalkBack での読み上げそのものは確かめていない (実機が無い)
+- **判断**
+  1. 行の `combinedClickable(onClick = {}, onLongClick = …)` を、長押しだけを受ける `Modifier.longPressOnly` (`ui/common/LongPress.kt`) に替える。
+     `combinedClickable` は押す処理を必ず `OnClick` として出し、後から `semantics` で消せない (同じ項目は併合され、null で上書きできない) ため、semantics を直すには受け方を替えるしかなかった。
+     見た目と指での操作は同じにした: 押した波紋 (LocalIndication、一覧をすべらせ始めた指で光らないよう 100ms 遅らせる)・長押しの振動・すべらせ始めたら取り消し。子の文を 1 つに束ねるのも同じ (`mergeDescendants`)
+  2. 長押しに「メッセージの操作を開く」の名前を付ける (読み上げの操作一覧に出る)
+  3. 操作一覧 (custom actions) に「返信」と「リアクションを付ける」を出す。公式の説明 (developer.android.com/develop/ui/compose/accessibility/semantics の「Custom actions」) は、
+     スワイプで消すなど複雑なタッチ操作を読み上げから使えるようにするために customActions を使うよう書いている (確かめた)。すべらせる返信 (D-043) がこれにあたる。
+     リアクションは、長押しのメニューの 1 行目 (絵文字を選ぶ) と同じ操作。リンクのコピー・ピン留め・編集・削除などは、長押しの名前で開くメニューから行ける。
+     個数や選び方の推奨は、同じページにも api-defaults のページにも書かれていない (確かめた)。項目が多いほど探しにくいと考えて 2 つに絞ったのは、こちらの判断。
+     「返信」は参加しているチャンネルだけ (すべらせて返信できるときだけ)。送信中の仮のもの (D-071) は、長押しも操作一覧も出さない。
+     長押しの名前は、同じ説明にある `onLongClickLabel` (TalkBack が「ダブルタップして長押し、」の後に読む) と同じ働きを、semantics の `onLongClick(label)` で付けた
+  4. 性能: 操作一覧は `remember(m, cb)` で行ごとに 1 回だけ作る。行が再コンポーズされるのは引数が変わったときだけ (従来どおり) で、増えるのは行ごとの `CustomAccessibilityAction` 2 つ分と semantics のノード 1 つ程度
+- **退けた案**: `onClickLabel` だけ付ける (何もしない「押す」が残る)。長押しの受け皿を行の裏に別の要素として置く (リンクなど子が先に触りを受け取るため、本文の上の長押しが届かなくなる見込み)
+- **確かめたこと**: `MessageA11yTest` (Robolectric): `OnClick` が無い・`OnLongClick` の名前・本文が 1 項目に束ねられる・操作一覧の中身と実行・参加していないときは「返信」が出ない・送信中は何も出ない・タッチで押しても何も起きず長押しでメニューが開く。`TouchTargetCheckTest` を含む単体テスト 180 件が通る
+- **変更前との比べ**: 主セッションのレビューで、`MessageGestureTest` (本文のリンクの上の長押し・リンクでない文字の上の長押し・すべらせる返信の途中で長押しの時間がたつ) を main (変更前の `app/src/main`) とこのブランチの両方で走らせた。結果は同じ:
+  リンクの上の長押しはメニューが開かない (0 回。リンクの処理が先に受ける)・リンクでない文字の上は開く (1 回)・すべらせて 800ms 待っても開かず、離すと返信 1 回。Robolectric 上で、押した位置がリンクに当たっているかは座標で決めたもの (リンクの上だけ 0 になることから当たっていると見ている)
+- **確かめていないこと**: TalkBack での実際の読み上げと操作 (実機・エミュレータが無い)。長押しの波紋と振動が従来と同じか (コードの上でそろえただけ。e2e の長押しのテストは CI で確かめる)
