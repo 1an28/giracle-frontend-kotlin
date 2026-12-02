@@ -155,5 +155,8 @@ tasks.withType<Test>().configureEach {
     listOf("GIRACLE_TEST_SERVER", "GIRACLE_TEST_ADMIN_USER", "GIRACLE_TEST_ADMIN_PASS").forEach { k ->
         System.getenv(k)?.let { environment(k, it) }
     }
+    // environment() は Gradle のビルドキャッシュの入力に入らない。サーバー無しで走って 8 件を飛ばした結果が、
+    // サーバー有りの live-test に FROM-CACHE で使われ、「スキップされたテストがある」で落ちた (#214、D-109)。サーバーの有無だけを入力にする
+    inputs.property("liveServerConfigured", System.getenv("GIRACLE_TEST_SERVER") != null)
     testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
