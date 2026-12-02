@@ -34,7 +34,10 @@ import com.giracle.android.data.net.UploadFile
 import com.giracle.android.data.net.buildOkHttp
 import com.giracle.android.ui.Root
 import com.giracle.android.ui.common.TestTags
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.contentOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.After
@@ -78,7 +81,10 @@ class UiScreenshotTest {
         }
     }
 
+    private val recorders = mutableListOf<WsRecorder>()
+
     @After fun tearDown() {
+        recorders.forEach { it.close() }
         if (createdChannels.isEmpty()) return
         runBlocking {
             // 未読の通知が残っているとチャンネル削除がサーバー側で失敗するため先に消す (docs/SERVER_CHANGES.md)
@@ -211,7 +217,7 @@ class UiScreenshotTest {
         back(TestTags.SCREEN_HOME)
     }
 
-    /** 入力欄で `#` はチャンネル、`:` はカスタム絵文字の候補を出す。選ぶと `#名前`・`:code:` が入る (Web 版 PR #252、D-088) */
+    /** 入力欄で `#` はチャンネル、`:` は絵文字 (カスタム・標準) の候補を出す。選ぶと `#名前`・`:code:` と見える (Web 版 PR #252・#255、D-088・D-095) */
     @Test fun composerSuggestChannelAndEmoji() {
         assumeTrue(server != null)
         val ch = newChannel("suggest")
@@ -235,14 +241,49 @@ class UiScreenshotTest {
             rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(":" + code.take(6))
             waitTag(TestTags.composerEmoji(code)); shot("08b_suggest_emoji")
             click(TestTags.composerEmoji(code))
+            // 入力欄では `:code:` と見せ、送るのは `:<code>` (Web 版 PR #254、D-095)
             rule.waitUntil(5_000) { shown() == "見て #$name :$code: " }
+            // 標準絵文字も候補に出る (Web 版 PR #255、D-095)。😄 の最初のショートコード
+            rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(":smil")
+            waitTag(TestTags.composerEmoji("grinning_face_with_closed_eyes")); shot("08b2_suggest_standard_emoji")
+            click(TestTags.composerEmoji("grinning_face_with_closed_eyes"))
+            rule.waitUntil(5_000) { shown() == "見て #$name :$code: :grinning_face_with_closed_eyes: " }
             shot("08c_suggest_done")
 
             click(TestTags.COMPOSER_SEND)
-            rule.waitUntil(10_000) { runBlocking { fixture.history(ch) }.history.any { it.content.startsWith("見て #<$ch> :$code:") } }
+            rule.waitUntil(10_000) {
+                runBlocking { fixture.history(ch) }.history.any { it.content.startsWith("見て #<$ch> :<$code> :<grinning_face_with_closed_eyes>") }
+            }
+            // 送ったものは本文の中で絵文字になる (カスタムは画像)
+            waitInlineEmoji(code)
         } finally {
             runBlocking { runCatching { fixture.deleteCustomEmoji(code) } }
         }
+    }
+
+    /** 本文の `:<code>` (D-095): カスタム絵文字は画像、標準絵文字は文字、解決できないものは素の文字 */
+    @Test fun inlineEmojiInBody() {
+        assumeTrue(server != null)
+        val ch = newChannel("emoji")
+        val code = "uie_" + System.currentTimeMillis().toString().takeLast(6)
+        val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(0, 160, 255)) }
+        val png = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        runBlocking { fixture.uploadCustomEmoji(code, UploadFile("e.png", "image/png", png.toRequestBody("image/png".toMediaType()))) }
+        try {
+            val id = send(ch, "カスタム :<$code> 標準 :<smile>:<+1> 不明 :<no_such_emoji_x> コード `:<smile>`\n2 行目も同じ高さ :<$code>")
+            startApp()
+            click(TestTags.homeChannel(ch))
+            waitTag(TestTags.message(id))
+            waitInlineEmoji(code)
+            rule.waitForIdle()
+            shot("17_inline_emoji")
+        } finally {
+            runBlocking { runCatching { fixture.deleteCustomEmoji(code) } }
+        }
+    }
+
+    private fun waitInlineEmoji(code: String) = rule.waitUntil(10_000) {
+        rule.onAllNodes(hasTestTag(TestTags.inlineEmoji(code)), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     }
 
     /** 使っている途中でリアルタイム接続が切れたら、チャンネルの題名の下に出し、つながったら消す (D-073) */
@@ -271,16 +312,59 @@ class UiScreenshotTest {
      * 画面の時計を進めながら待つ。画面側の待ち (delay) は画面の時計で進むので、`waitUntil` だけでは進まない
      * (ComposerDraftTest の await と同じ)
      */
-    private fun awaitAdvancing(ms: Long = 15_000, cond: () -> Boolean) {
+    private fun awaitAdvancing(ms: Long = 15_000, diag: (() -> String)? = null, cond: () -> Boolean) {
         val end = System.currentTimeMillis() + ms
         while (!cond()) {
-            check(System.currentTimeMillis() < end) { "${ms}ms 待っても条件が満たされない" }
+            check(System.currentTimeMillis() < end) {
+                // 手がかり (#183): 失敗のメッセージに載せる。CI の live-test のログには失敗のメッセージが全文出る (testLogging の FULL)
+                val extra = diag?.let { d -> runCatching { d() }.getOrElse { "手がかりの取得に失敗: $it" } }
+                "${ms}ms 待っても条件が満たされない" + (extra?.let { "\n$it" } ?: "")
+            }
             advance(100)
             Thread.sleep(20)
         }
     }
 
     private fun advance(ms: Long) { rule.mainClock.advanceTimeBy(ms); rule.waitForIdle() }
+
+    /**
+     * テストの間に WebSocket で受けたシグナルと、接続の状態の移り変わりを、時刻つきで控える (#183)。
+     * 1 回だけ起きて再現しない失敗の手がかりにする。失敗したときに [dump] を失敗のメッセージに載せる
+     */
+    private class WsRecorder(private val graph: AppGraph) {
+        private val t0 = System.currentTimeMillis()
+        private val log = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+
+        init {
+            // UNDISPATCHED: launch から戻る時点で購読が始まっている (この後に送った分を取りこぼさない)
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                graph.ws.frames.collect { f -> note("signal ${f.signal} ${summary(f.data)}") }
+            }
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                graph.ws.state.collect { note("ws.state=$it") }
+            }
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                graph.ws.reconnects.collect { note("ws.reconnects=$it") }
+            }
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                graph.storeFlow.collect { note("store=${System.identityHashCode(it)}") }
+            }
+        }
+
+        fun note(s: String) { log += "+${System.currentTimeMillis() - t0}ms $s" }
+
+        private fun summary(d: kotlinx.serialization.json.JsonElement?): String {
+            val o = d as? kotlinx.serialization.json.JsonObject ?: return d?.toString()?.take(80) ?: ""
+            return listOf("id", "channelId", "userId", "messageId").mapNotNull { k ->
+                (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.let { "$k=$it" }
+            }.joinToString(" ")
+        }
+
+        fun dump(): String = log.joinToString("\n", prefix = "--- 受けたシグナルと接続の状態 (テストの始めから) ---\n")
+
+        fun close() = scope.cancel()
+    }
 
     @Test fun imageViewer() {
         assumeTrue(server != null)
@@ -383,6 +467,14 @@ class UiScreenshotTest {
         click(TestTags.pinnedItem(old))
         waitGone(TestTags.PINS_SHEET)
         waitTag(TestTags.message(old)); waitPinMark(old); shot("16_pin_jump")
+
+        // 一覧から外せる (Web 版 PR #253、D-095)
+        click(TestTags.CHANNEL_PINS)
+        waitTag(TestTags.pinnedItem(old))
+        click(TestTags.unpinItem(old))
+        waitGone(TestTags.pinnedItem(old)); shot("16b_pin_unpinned")
+        assertTrue(exists(hasTestTag(TestTags.pinnedItem(latest))))
+        assertTrue(runBlocking { fixture.pinned(ch) }.none { it.message.id == old })
     }
 
     /** チャンネルを開いたときのピン留めの有無の問い合わせが終わったか */
@@ -530,6 +622,7 @@ class UiScreenshotTest {
         }
         startApp()
         val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        val rec = WsRecorder(graph).also { recorders += it }
         // 一度開いて履歴を読み込み、ホームへ戻る
         click(TestTags.homeChannel(ch))
         waitTag(TestTags.SCREEN_CHANNEL)
@@ -540,7 +633,10 @@ class UiScreenshotTest {
         back(TestTags.SCREEN_HOME)
         // ホームにいる間に、別の人が送る (WebSocket で届き、履歴にも入り、未読になる)
         val latest = runBlocking { other.send(ch, "ホームにいる間の新着", emptyList(), null).id }
-        awaitAdvancing { graph.store.hasNew.value[ch] == true && graph.store.history(ch).value.messages.any { it.id == latest } }
+        rec.note("other が送った id=$latest ch=$ch")
+        awaitAdvancing(diag = { unreadDiag(graph, rec, other, ch, latest) }) {
+            graph.store.hasNew.value[ch] == true && graph.store.history(ch).value.messages.any { it.id == latest }
+        }
         // つなぎ直す (背面から戻ったときなど)。開いていないチャンネルの履歴は「キャッシュから」になる
         runBlocking { graph.store.resync() }
         assertTrue(graph.store.history(ch).value.fromCache)
@@ -553,6 +649,24 @@ class UiScreenshotTest {
         back(TestTags.SCREEN_HOME)
         // サーバーでも既読になっている (次につなぎ直したときに丸が戻らない)
         awaitAdvancing { runBlocking { graph.api.hasNew()[ch] } != true }
+    }
+
+    /** [unreadClearsAfterReconnect] が新着を待ちきれなかったときの手がかり (#183) */
+    private fun unreadDiag(graph: AppGraph, rec: WsRecorder, other: GiracleApi, ch: String, latest: String): String {
+        val store = graph.store
+        val h = store.history(ch).value
+        val onServer = runCatching {
+            runBlocking { other.history(ch, fetchLength = 5, direction = "older") }.history.map { it.id }
+        }.getOrElse { "取得に失敗: $it" }
+        return listOf(
+            "待っていた id=$latest ch=$ch",
+            "ws.state=${graph.ws.state.value} reconnects=${graph.ws.reconnects.value} store=${System.identityHashCode(store)}",
+            "currentChannelId=${store.currentChannelId} appInForeground=${store.appInForeground}",
+            "hasNew[ch]=${store.hasNew.value[ch]} hasNew=${store.hasNew.value}",
+            "history: loaded=${h.loaded} atEnd=${h.atEnd} fromCache=${h.fromCache} version=${h.version} ids(新しい順 10 件)=${h.messages.take(10).map { it.id }}",
+            "サーバーの履歴 (other から、新しい順 5 件)=$onServer",
+            rec.dump(),
+        ).joinToString("\n")
     }
 
     /**

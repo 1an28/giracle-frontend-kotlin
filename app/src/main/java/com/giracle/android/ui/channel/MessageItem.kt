@@ -76,6 +76,12 @@ import com.giracle.android.data.ChatStore
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.giracle.android.data.Emojis
+import com.giracle.android.data.InlineEmoji
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.unit.em
 import com.giracle.android.data.MessageParser
 import com.giracle.android.data.Segment
 import com.giracle.android.data.model.FileAttached
@@ -237,9 +243,26 @@ fun MessageText(content: String, myId: String?, cb: MessageCallbacks, maxLines: 
     val hasChannelRef = remember(segments) { segments.any { it is Segment.ChannelRef || it is Segment.MessageLink } }
     val channelsFlow = remember(store, hasChannelRef) { if (hasChannelRef) store.channels else kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }
     val channels by channelsFlow.collectAsStateWithLifecycle()
+    // `:<code>` (D-095) がある本文だけ、カスタム絵文字の一覧と標準絵文字の表の読み込みを購読する
+    val emojiCodes = remember(segments) { segments.filterIsInstance<Segment.Emoji>().map { it.code }.distinct() }
+    val emojiFlow = remember(store, emojiCodes) {
+        if (emojiCodes.isEmpty()) kotlinx.coroutines.flow.MutableStateFlow(emptyMap())
+        else kotlinx.coroutines.flow.combine(store.customEmoji, Emojis.loaded) { list, _ ->
+            val customs = Emojis.customIndex(list.map { it.code })
+            emojiCodes.associateWith { Emojis.resolve(it, customs) }
+        }.distinctUntilChanged()
+    }
+    val emojis by emojiFlow.collectAsStateWithLifecycle(
+        remember(emojiCodes) {
+            val customs = Emojis.customIndex(store.customEmoji.value.map { it.code })
+            emojiCodes.associateWith { Emojis.resolve(it, customs) }
+        },
+    )
+    val graph = LocalGraph.current
+    val inlineContent = remember(emojis) { inlineEmojiContent(emojis) { graph.api.customEmojiUrl(it) } }
     val colors = MaterialTheme.colorScheme
 
-    val text: AnnotatedString = remember(segments, names, channels, myId, colors) {
+    val text: AnnotatedString = remember(segments, names, channels, myId, colors, emojis) {
         buildAnnotatedString {
             for (s in segments) when (s) {
                 is Segment.Text -> append(s.text)
@@ -264,10 +287,41 @@ fun MessageText(content: String, myId: String?, cb: MessageCallbacks, maxLines: 
                     }
                 }
                 is Segment.Code -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = colors.surfaceVariant)) { append(s.code) }
+                is Segment.Emoji -> when (val e = emojis[s.code]) {
+                    // 画像は行の中に置く。選択・コピーでは `:<code>` になる
+                    is InlineEmoji.Custom -> appendInlineContent(inlineEmojiId(e.code), ":<${s.code}>")
+                    is InlineEmoji.Unicode -> append(if (e.drawable) e.char else ":${s.code}:")
+                    null -> append(":<${s.code}>")
+                }
             }
         }
     }
-    Text(text, style = MaterialTheme.typography.bodyMedium, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+    Text(
+        text, style = MaterialTheme.typography.bodyMedium, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+        inlineContent = inlineContent,
+    )
+}
+
+private fun inlineEmojiId(code: String) = "emoji:$code"
+
+/**
+ * 本文のカスタム絵文字の画像 (D-095)。大きさは 1.4em (本文の bodyMedium では 14sp × 1.4 ≒ 20sp で、行の高さ 20sp に収まり、行が高くならない)。
+ * Web 版も本文より少し大きい 20px で出している
+ */
+private fun inlineEmojiContent(emojis: Map<String, InlineEmoji?>, urlOf: (String) -> String): Map<String, InlineTextContent> {
+    val out = HashMap<String, InlineTextContent>()
+    for (e in emojis.values) {
+        if (e !is InlineEmoji.Custom) continue
+        val id = inlineEmojiId(e.code)
+        if (id in out) continue
+        out[id] = InlineTextContent(Placeholder(1.4.em, 1.4.em, PlaceholderVerticalAlign.TextCenter)) {
+            AsyncImage(
+                model = urlOf(e.code), contentDescription = e.code,
+                modifier = Modifier.fillMaxSize().testTag(TestTags.inlineEmoji(e.code)),
+            )
+        }
+    }
+    return out
 }
 
 @Composable

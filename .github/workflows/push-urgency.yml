@@ -1,0 +1,51 @@
+name: push-urgency
+
+# 待機 (Doze) 中のエミュレータに、急ぎ度 (Urgency) を変えた Web Push がいつ届くかを測る (#192、S-9、D-102)。
+# 測るだけで、届かなくても失敗にしない。結果は「URG-RESULT」の行 (CI のログ)。
+# 30 分ほどかかるので e2e には入れず、手動でだけ走らせる (PR の無いブランチでも、Actions の画面か API の workflow_dispatch で走らせられる)。
+# push のトリガー (測定のファイルを変えたとき) は、main を取り込んだだけのブランチでも走ったので外した (#198、D-102 の追記)
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "測る回の並び (状態:急ぎ度 を空白で区切る。空なら push-urgency.sh の既定)"
+        required: false
+        default: ""
+
+concurrency:
+  group: push-urgency-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: push-urgency (API 35)
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Install SDK packages
+        run: .github/scripts/sdk-install.sh
+      # 新しい版の確認は、どこも待ち受けていない localhost に向ける (GitHub に問い合わせない)
+      - name: Build release APK and e2e APK
+        run: ./gradlew :app:assembleRelease :e2e:assembleDebug -Pgiracle.updateCheckUrl=http://localhost:3335/latest.json
+      - uses: ./.github/actions/local-server
+      - name: Start emulator
+        timeout-minutes: 15
+        env:
+          API: "35"
+        run: .github/scripts/emulator-start.sh
+      - name: Measure
+        timeout-minutes: 50
+        env:
+          ROUNDS: ${{ github.event.inputs.rounds }}
+        run: |
+          [ -n "$ROUNDS" ] || unset ROUNDS
+          .github/scripts/push-urgency.sh
+      - name: Logs
+        if: failure()
+        run: tail -n 60 ~/backend.log ~/web.log ~/emulator.log || true

@@ -90,6 +90,8 @@ import com.giracle.android.data.ImageShrinker
 import com.giracle.android.data.Outbox
 import com.giracle.android.data.SendLog
 import kotlinx.coroutines.Dispatchers
+import com.giracle.android.data.Emojis
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -261,8 +263,15 @@ fun Composer(
     val channelCandidates by remember(channelsState) {
         derivedStateOf(structuralEqualityPolicy()) { suggest?.takeIf { it.kind == SuggestKind.CHANNEL }?.let { filterChannels(channelsState.value, it.query) }.orEmpty() }
     }
-    val emojiCandidates by remember(emojiState) {
-        derivedStateOf(structuralEqualityPolicy()) { suggest?.takeIf { it.kind == SuggestKind.EMOJI }?.let { filterEmojiCodes(emojiState.value, it.query) }.orEmpty() }
+    // 絵文字はカスタム絵文字と標準絵文字 (D-095)。標準絵文字は約 1900 件を見るので、打つたびに主スレッドで回さないよう別のスレッドで絞る
+    val emojiTableState = Emojis.loaded.collectAsStateWithLifecycle()
+    var emojiCandidates by remember { mutableStateOf<List<EmojiCandidate>>(emptyList()) }
+    val emojiQuery = suggest?.takeIf { it.kind == SuggestKind.EMOJI }?.query
+    LaunchedEffect(emojiQuery, emojiState.value, emojiTableState.value) {
+        val q = emojiQuery
+        if (q == null) { emojiCandidates = emptyList(); return@LaunchedEffect }
+        val customs = emojiState.value
+        emojiCandidates = withContext(Dispatchers.Default) { findEmojiCandidates(customs, q, Emojis::suggest) }
     }
 
     // 入力欄では `@<id>` を `@名前` で見せる (#143、D-081)。状態は `@<id>` のまま (送る本文・下書き・編集と同じ)。
@@ -273,14 +282,23 @@ fun Composer(
     val nameOf = remember(usersState) { { id: String -> usersState.value[id]?.name } }
     // `#<id>` も `#名前` で見せる (D-088)。チャンネルの表も変換の中でだけ読む
     val channelNameOf = remember(channelsState) { { id: String -> channelsState.value.firstOrNull { it.id == id }?.name } }
-    val mentionTransform = remember(nameOf, channelNameOf, scheme.surfaceVariant, scheme.onSurface) {
+    // 絵文字 `:<code>` は `:code:` と見せる (D-095)。知らないコードは `:<code>` のまま (受け取ったメッセージの描画と同じ)。
+    // 一覧と表は変換の中でだけ読む
+    val customIndex = remember(emojiState) { derivedStateOf { Emojis.customIndex(emojiState.value.map { it.code }) } }
+    val emojiLabelOf = remember(customIndex, emojiTableState) {
+        { code: String ->
+            emojiTableState.value // 表が読み込まれたら作り直すため
+            if (Emojis.resolve(code, customIndex.value) != null) "$code:" else null
+        }
+    }
+    val mentionTransform = remember(nameOf, channelNameOf, emojiLabelOf, scheme.surfaceVariant, scheme.onSurface) {
         val style = androidx.compose.ui.text.SpanStyle(background = scheme.surfaceVariant, color = scheme.onSurface, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
-        MentionTransformations(nameOf, style, channelNameOf)
+        MentionTransformations(nameOf, style, channelNameOf, emojiLabelOf)
     }
     // 名前が後から届いて表示が変わったら、入力中の IME に読み直させる (IME が古い表示の位置で編集しないように)
     val view = androidx.compose.ui.platform.LocalView.current
     val inputFocused = remember { booleanArrayOf(false) }
-    OnMentionNamesChanged(state, nameOf, channelNameOf) {
+    OnMentionNamesChanged(state, nameOf, channelNameOf, emojiLabelOf) {
         if (inputFocused[0]) view.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.restartInput(view)
     }
     // 下書き・編集の本文にある人の名前を取りに行く (名前が届くまでは `@<id>` のまま見える)
@@ -486,10 +504,14 @@ fun Composer(
                             Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    items(emojiCandidates, key = { "e:$it" }) { code ->
-                        SuggestRow(TestTags.composerEmoji(code), { insertSuggestion(SuggestKind.EMOJI, code) }) {
-                            coil3.compose.AsyncImage(model = graph.api.customEmojiUrl(code), contentDescription = null, modifier = Modifier.size(28.dp))
-                            Text(":$code:", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    items(emojiCandidates, key = { "e:" + it.code }) { e ->
+                        SuggestRow(TestTags.composerEmoji(e.code), { insertSuggestion(SuggestKind.EMOJI, e.code) }) {
+                            if (e.unicode != null) {
+                                Text(e.unicode, Modifier.widthIn(min = 28.dp), fontSize = 22.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            } else {
+                                coil3.compose.AsyncImage(model = graph.api.customEmojiUrl(e.code), contentDescription = null, modifier = Modifier.size(28.dp))
+                            }
+                            Text(":${e.code}:", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
