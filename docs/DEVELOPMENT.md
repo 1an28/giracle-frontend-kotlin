@@ -130,7 +130,9 @@ python3 devtools/push-e2e.py          # 登録 → メンション → 受信 �
 前提: CI は PR のあるブランチと main への push でだけ走り、PR の無いブランチへの push では走らない (2026-11-28 に workflow の `on:` で確かめた。push のトリガーを足すと崩れる)。
 `push-urgency.yml` (待機中のプッシュの遅れの測定、D-102) は手動実行だけ。PR の無いブランチでも workflow_dispatch で走らせられる。
 PR の無いブランチで CI を走らせたいときは、手動実行 (workflow_dispatch、`--ref` でブランチを選ぶ) を使う。ただし、新しく作るワークフローは main に入るまで手動実行できない
-(GitHub Docs「Manually running a workflow」: "your workflow must be in the default branch"。2026-12-02 に原文で確かめた)。新しいワークフローを作る子セッションは、レビューの前でも下書きの PR を作ってよい (振り返り 13 回目)。
+(GitHub Docs「Manually running a workflow」: "your workflow must be in the default branch"。2026-12-02 に原文で確かめた)。そのため、新しいワークフローを作る子セッションは、手動実行 (workflow_dispatch) だけのワークフローのファイルを先に main に入れるよう、主セッションに頼む。
+主セッションはそのファイルだけを見て先にマージし、子は `--ref` で自分のブランチを選んで走らせる (D-103)。
+下書きの PR を先に作る案は採らない (PR で走るのは `pull_request` のトリガーがあるときだけで、重い測定に付けると push のたびに走る。#198 と同じ形)。
 
 ## PR をマージまで進める (D-052)
 
