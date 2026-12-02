@@ -28,12 +28,7 @@ jobs:
     steps:
       # タグの push ならそのタグを、手動実行なら実行したブランチの最新を使う
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 21
-          # 依存ライブラリと Gradle の取得を前回の実行から使い回し、待ち時間を減らす (#31)
-          cache: gradle
+      - uses: ./.github/actions/setup-java-gradle
       - name: Install SDK packages
         run: .github/scripts/sdk-install.sh
 

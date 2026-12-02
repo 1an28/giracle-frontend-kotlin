@@ -40,11 +40,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 21
-          cache: gradle
+      - uses: ./.github/actions/setup-java-gradle
       - name: Install SDK packages
         run: .github/scripts/sdk-install.sh
       # 配布版は debug 鍵で署名する (R8 の処理は本物の配布版と同じ)。Baseline Profile は main に入っているものが同梱される
