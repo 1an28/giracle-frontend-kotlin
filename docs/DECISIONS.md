@@ -2146,3 +2146,36 @@
 - **名前のタップ**: `systemMessageFont1`・`systemMessageFont2` で、名前のリンクを `performFirstLinkClick` で押し、利用者のシート (`TestTags.USER_SHEET`) が開くことを確かめた。
   リンクの処理を空にすると、同じテストが 10 秒の待ちで失敗することも確かめた。`remember` のキーに `cb` を入れ、古い `cb` を呼ばないようにした
 - **確かめていないこと**: 実機での見た目・タップ
+
+## D-109 Gradle のキャッシュは build だけが保存し、その中に他のワークフローの部品も入れる (#214)
+
+- **きっかけ**: 2026-12-02 に 2 回 (e2e の API 35・#210 の build)、配布版だけで使う `org.jetbrains.kotlin:compose-group-mapping:2.4.21` を Maven Central に取りに行って 429 で落ちた。
+  setup-java のキャッシュは復元できていたのに、この部品はネットワークに取りに行っていた
+- **確かめたこと (2026-12-02、CI のログと公式の説明)**:
+  - 失敗した e2e (run 46793239257) は、key `setup-java-Linux-x64-gradle-07d4…` を復元できていた
+  - その key を保存したのは、a591201 (main) の **live-test** (run 46143995704。`Cache saved with the key: …07d4…`)。同じコミットの build・e2e・baseline-profile・release は
+    「Cache hit occurred on the primary key, not saving cache」で、e2e の API 35 は「Failed to save: Unable to reserve cache」だった。live-test は `:app:testDebugUnitTest` だけで配布版を作らない
+  - 公式 (actions/setup-java の docs/advanced-usage.md): 「the cache stores only what the creating run downloaded, and is not re-saved on a hit」。`cache: gradle` にも当てはまると書いてある。
+    key の元は `**/*.gradle*`・`gradle/*.versions.toml` などのファイルの中身で、7 つのワークフローが同じ key を使う。`cache-read-only` の入力で、保存しないジョブを作れる (action.yml)
+  - 枝の上で確かめた (`workflow_dispatch`): 新しい key で、build が保存 (compose-group-mapping あり) → live-test・e2e (API 35・37) がそれを復元して、`compose-group-mapping: あり` と記録し、e2e は両方通った
+    (live-test の run 46825453403 = 最後のコミット b0faece で、キャッシュを復元して `LiveServerTest` 8 件・`UiScreenshotTest` 20 件がスキップ 0 で通った。
+    e2e は、テストの入力を直す前の 1 つ前のコミットで通った)
+- **見立ては当たった**: 配布版を作らないジョブが最初に保存した key では、配布版だけの部品がキャッシュに入らない。ただし「入っていないから取りに行く」は、ログに部品の有無を足す前の実行からは確かめていない
+  (復元直後の中身を記録するのは今回から。Gradle は、キャッシュに有る部品は取りに行かないと読んでいる)
+- **判断**:
+  1. `.github/actions/setup-java-gradle` (組み合わせの部品) に、setup-java の呼び出しを 1 か所にまとめた。保存するのは `save-cache: true` の build だけ。ほかの 6 つは `cache-read-only: true` (読むだけ)
+  2. build は、キャッシュが無いとき (key が変わった最初の実行) だけ、ほかのワークフローが使う作業 (`:app:assembleNonMinifiedRelease :baselineprofile:assembleDebug :e2e:assembleDebug`) も走らせて、部品をキャッシュに入れる
+  3. key に `.github/gradle-cache-salt` を足した。保存済みのキャッシュは変えられず、今の key (07d4…) のキャッシュは足りないまま。key を変えて作り直させるため。
+     今後、キャッシュの中身が足りないと分かったときは、この数を 1 つ上げる
+  4. 復元した直後に、キャッシュの key・同じ key で復元できたか・compose-group-mapping の有無をログに出す (失敗しても残る)
+- **起きた副作用と直し**: キャッシュの中身が逆になったことで、build のテスト結果 (実サーバー無しで 8 件を飛ばしたもの) が、Gradle のビルドキャッシュ (`~/.gradle/caches/build-cache-1`。`org.gradle.caching=true`) 経由で live-test に `FROM-CACHE` で使われ、
+  「LiveServerTest にスキップされたテストがある」で落ちた (枝の上で確かめた)。`Test` の `environment()` はキャッシュの入力に入らないため。`app/build.gradle.kts` で、サーバーの有無を入力にした
+  (これまでは live-test が先に保存していたので、逆に build のテストが live-test の結果で飛ばされていたと読めるが、確かめていない)
+- **退けた案**:
+  - `gradle/actions/setup-gradle` に替える: setup-java の docs が勧めている。7 つのワークフローの書き方を変えるうえ、書き込みの扱い・キャッシュの置き場が違い、確かめる量が大きい。今の直しで足りなければ次に試す
+  - 何もしない (やり直しで通る): 3 回目 (2026-11-28 の plugin も同じ形) で、やり直しの手間が続く
+  - 毎回、全部の部品を解決する専用の task を足す: 解決する設定の列挙は壊れやすく、Gradle の更新で外れる。実際に作る作業を走らせるほうが確か
+- **残る弱み**: key が変わった最初の実行 (main へのマージ直後など) は、build と同時に他のジョブも動くため、他のジョブは空のキャッシュで走り、Maven Central に取りに行く。
+  ここで 429 が出れば、やり直しになる (今回も、枝の上の最初の live-test が同じ形で落ちた)。次の実行からは、build が保存した完全なキャッシュを使う
+- **確かめていないこと**: baseline-profile・release・device-benchmark・push-urgency での実行 (書き換えは e2e・live-test と同じ形。release は署名・公開があり、枝からは走らせていない)。
+  main にマージした後の最初の実行でキャッシュが作られる流れ
