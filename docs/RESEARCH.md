@@ -367,14 +367,14 @@ CLAUDE.md には「本番には開発環境からつながらない」とあっ�
 入り口: 「文字の大きさは設定でいくらでも合わせられる」と思っていたが、アクセシビリティ (TalkBack・大きい文字) は RESEARCH.md にも DECISIONS.md にも一度も出てこない。
 使う人の側の設定 (端末の文字の大きさ) が、アプリの中でどう効いているかを見ていなかった。
 
-- 確かめたこと (Compose 1.13 の `ui-unit-android` の中身を `javap` で見た・換算表を JVM で実行した):
-  - アプリの `GiracleTheme` は `LocalDensity` を `Density(Float, Float)` で置き換えている。これは線形の `DensityImpl` を返す。
-    画面が元々持つ `Density(context)` は `DensityWithConverter` で、`FontScaleConverterFactory` の表で大きい文字ほど控えめに拡大する (Android 14 の非線形の拡大と同じ考え方)
-  - 端末の倍率 2.0 で、22sp は本来 35dp・このアプリでは 44dp。28sp は本来 37.3dp・このアプリでは 56dp。本文の 14sp は本来 26dp・このアプリでは 28dp (Issue #202 に表)
-  - `FontScaleConverterFactory` は `@RestrictTo(LIBRARY_GROUP)` で、アプリから直接は使えない
+- 最初の見立て (誤りだった): `GiracleTheme` は `LocalDensity` を `Density(Float, Float)` (線形の `DensityImpl`) で置き換えているので、端末の非線形の拡大 (`Density(context)` の `DensityWithConverter`) を外している、と考えて #202 にした。
+  端末 2.0 で 22sp が 44dp (本来 35dp) になると書いたが、これは線形と仮定して計算した値だった
+- 確かめたこと (子セッションが Robolectric sdk 35 で、主セッションが `javap` で): `DensityImpl` でも、`Density` の既定の `toDp(TextUnit)` (`FontScaling`) が `isNonLinearFontScalingActive` を通って換算表を引くので、
+  非線形の拡大は保たれている (端末 2.0 で 22sp = 35.0dp)。アプリのコードは変えず、保たれることをテストで固定した (D-104)。
+  学んだこと: クラスの名前 (`DensityImpl` = 線形) から振る舞いを決めつけず、実際の値を出して確かめてから Issue にする
+- 端末 2.0 で画面を描くと、システムメッセージの名前と本文が重なって読めなかった (#205)
 - アクセシビリティの自動の確かめ: Compose 1.8 から `enableAccessibilityChecks()` (ラベルの欠け・色の対比・押せる範囲の小ささ・読み上げの順) がある。
   公式の説明 (`ui-test-junit4-accessibility` の package-summary、2026-12-02 に開いた) に「This requires API 34+ (Android U), and currently does not work on Robolectric.」とある。
   このアプリの画面のテスト (`UiScreenshotTest`) は Robolectric なので入れられない。使うなら CI のエミュレータで動く計測器のテスト (androidTest) を新しく作ることになる。押せる範囲は既に `TouchTargetCheckTest` で見ている
-- 推測: 大きい文字の利用者には、見出しがほかのアプリより大きく出ていて、題名の行や一覧で切れ・折り返しが起きている見込み。画面ではまだ見ていない (#202 の作業で 1 枚描いて見る)
 - コードで見たこと: アイコンボタンの多くにはラベルがある。メッセージの行は `combinedClickable(onClick = {}, onLongClick = …)` で、押しても何もしない「押す」が付き、長押しで何が起きるかの説明 (`onLongClickLabel`) が無い
 - 確かめていないこと: TalkBack で、メッセージの行・リアクション・すべらせて返す動きが読み上げ・操作できるか
