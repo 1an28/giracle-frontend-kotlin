@@ -634,10 +634,11 @@ class ReleaseAppTest {
         wait(res("login.connect"), 5_000, "接続ボタン").click()
         if (android.os.Build.VERSION.SDK_INT >= 37) {
             // 1 回目は拒否する: 理由と設定を開くボタンが出る
-            val deny = device.wait(Until.findObject(By.res(Pattern.compile(".*:id/permission_deny_button"))), 20_000)
+            val deny = device.wait(Until.findObject(DENY_BUTTON), 20_000)
             shot("lan_permission")
             if (deny == null) fail("LAN のサーバーなのに、ローカルネットワークの権限の確認画面が出ない (Android 17)")
-            deny!!.click()
+            // 「許可」と同じく、落ち着いてから押し、閉じたことを確かめる (すぐ押すと閉じない回があった。2026-12-02 の main の e2e、#126)
+            if (!clickAllowSettled(DENY_BUTTON)) fail("ローカルネットワークの権限の確認画面を「許可しない」で閉じられない")
             wait(By.textContains("付近のデバイス"), 10_000, "権限が無いときの理由の表示")
             shot("lan_denied")
             // 設定で許可したのと同じ状態にして、つなぎ直す
@@ -1132,11 +1133,11 @@ class ReleaseAppTest {
     }
 
     /**
-     * 権限の確認の「許可」を押す。確認画面が出てすぐ (表示の動きの途中) に押すと、タップが下のアプリの画面に届き、
+     * 権限の確認の「許可」([button] を変えれば「許可しない」) を押す。確認画面が出てすぐ (表示の動きの途中) に押すと、タップが下のアプリの画面に届き、
      * ホームのチャンネルの行を押してしまうことがあった (LAN の確認で、ログイン後にチャンネル画面が開いて失敗した)。
      * 落ち着くのを待ってから押し、閉じたことを確かめる。閉じられたら true
      */
-    private fun clickAllowSettled(): Boolean {
+    private fun clickAllowSettled(button: BySelector = ALLOW_BUTTON): Boolean {
         // #126: 押しても閉じない回の原因を確かめるため、logcat に始まりと終わりの印を書く (PERM-CLUE)。
         // e2e-run.sh が、押し直した回・閉じられなかった回だけ、印の間のシステムの記録 (権限の画面のプロセス・
         // ActivityTaskManager・WindowManager・InputDispatcher など) を CI のログに出す
@@ -1149,30 +1150,30 @@ class ReleaseAppTest {
             repeat(3) { i ->
                 device.waitForIdle()
                 SystemClock.sleep(800)
-                val b = device.findObject(ALLOW_BUTTON) ?: return@run true
+                val b = device.findObject(button) ?: return@run true
                 attempts = i + 1
                 // 押す前の状態。押すのは b.click() (visibleBounds の中心)
                 val before = runCatching {
                     "bounds=${b.visibleBounds} enabled=${b.isEnabled} clickable=${b.isClickable} pkg=${b.applicationPackage} " +
-                        "matches=${device.findObjects(ALLOW_BUTTON).size}"
+                        "matches=${device.findObjects(button).size}"
                 }.getOrElse { "error=${it.javaClass.simpleName}" }
                 val tapAt = clock()
                 b.click()
                 val goneStart = SystemClock.uptimeMillis()
-                if (device.wait(Until.gone(ALLOW_BUTTON), 5_000)) return@run true
+                if (device.wait(Until.gone(button), 5_000)) return@run true
                 // 5 秒たっても残っている。同じ確認画面か (文言)・押せる状態か・何が前面か を残す
-                val after = device.findObject(ALLOW_BUTTON)
+                val after = device.findObject(button)
                 val afterDesc = runCatching { "bounds=${after?.visibleBounds} enabled=${after?.isEnabled}" }.getOrElse { "gone_now" }
                 val msg = device.findObject(By.res(Pattern.compile(".*:id/permission_message")))?.text?.visible()
                 Log.w(
                     TAG,
-                    "E2E-RESULT permission_tap_stuck id=$id attempt=${i + 1} tap_at=$tapAt waited_ms=${SystemClock.uptimeMillis() - goneStart} " +
+                    "E2E-RESULT permission_tap_stuck id=$id button=${if (button == ALLOW_BUTTON) "allow" else "deny"} attempt=${i + 1} tap_at=$tapAt waited_ms=${SystemClock.uptimeMillis() - goneStart} " +
                         "before=[$before] after=[$afterDesc] message=$msg",
                 )
                 logWindows(id)
                 dumpUi("権限の確認画面が押しても閉じない (id=$id attempt=${i + 1})")
             }
-            device.findObject(ALLOW_BUTTON) == null
+            device.findObject(button) == null
         }
         if (!ok) shot("permission_stuck")
         Log.i(TAG, "PERM-CLUE end id=$id at=${clock()} ok=$ok attempts=$attempts")
@@ -1334,6 +1335,7 @@ class ReleaseAppTest {
         /** アプリの SendTrace のタグ (#70) */
         private const val PERF_TAG = "GiraclePerf"
         private val ALLOW_BUTTON: BySelector = By.res(Pattern.compile(".*:id/permission_allow_button"))
+        private val DENY_BUTTON: BySelector = By.res(Pattern.compile(".*:id/permission_deny_button"))
         /** 読み込みに失敗したときの画面全体の表示 (ui/Root.kt の LoadError) */
         private const val LOAD_ERROR_TEXT = "サーバーから読み込めませんでした"
         /** 上書き更新の確認で変える設定 (設定のチャットのタブの最初の行) */
