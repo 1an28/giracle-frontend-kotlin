@@ -324,3 +324,55 @@
   このアプリの画面のテスト (`UiScreenshotTest`) は Robolectric なので入れられない。使うなら CI のエミュレータで動く計測器のテスト (androidTest) を新しく作ることになる。押せる範囲は既に `TouchTargetCheckTest` で見ている
 - 推測: 大きい文字の利用者には、見出しがほかのアプリより大きく出ていて、題名の行や一覧で切れ・折り返しが起きている見込み。画面ではまだ見ていない (#202 の作業で 1 枚描いて見る)
 - 確かめていないこと: TalkBack で、メッセージの行・リアクション・すべらせて返す動きが読み上げ・操作できるか (アイコンボタンの多くにはラベルがあることをコードで見た)
+## 2026-12-01
+
+### 検索は、開いたらすぐ打てるか・打つと結果が出るか (探すの手数、D-098)
+
+入り口: 9 章の「探す」が 3 手・4 手で、P-3 (2 手以内) を超えている。当たり前と思っていた「検索は語を入れて検索を押すもの」を疑い、
+まずチャットアプリのヘルプ、次に OS の設計の指針を読んだ。
+
+- 確かめたこと (原文を開いた。2026-12-01):
+  - Slack (ヘルプ https://slack.com/help/articles/202528808): iOS は「Tap the Search bar at the top of your screen」、Android は「Tap the Search icon at the bottom of your screen」。
+    打つ途中で候補の一覧 (suggested results) が出て、iOS は候補か Search を押す、Android は候補を選ぶか Enter で結果の画面へ。
+    開いたときにフォーカスがあるかは書かれていない (手順は「Tap the search field and type」)
+  - LINE (ヘルプ https://help.line.me/line/smartphone/?contentId=20005810&lang=ja): 「トーク」>画面上部の「検索」をタップ → 入力欄に文字を入力。
+    「キーワードを2文字以上入力することでより正確な検索結果を得ることができます」。フォーカス・打つ途中の結果は書かれていない
+  - Telegram (公式ブログ 2020-09-30・FAQ): 種類のタブ・日付・送り主で絞れる。開き方・打つ途中の結果は書かれていない
+  - Apple HIG (Search fields、https://developer.apple.com/design/human-interface-guidelines/search-fields。ブラウザで描かせて読んだ):
+    「If possible, start search immediately when a person types」。専用の場所の検索欄は「consider immediately focusing the field when a person navigates to the area」
+    (iPad で仮想キーボードだけのときは、画面を隠さないよう例外)。検索タブのボタン型は「Tapping the search tab brings focus to the search field and displays the keyboard」
+  - Material 3 (Search の guidelines、https://m3.material.io/components/search/guidelines。ブラウザで描かせて読んだ): 検索の入り口を選ぶと「focused search」が開く。
+    フォーカスした検索は「Show historical suggestions before typing」「Show suggestions or results as someone is typing」「Wait to show suggestions or results until a search is queried」のどれもできる
+  - Web 版 (`giracle-frontend-solid` の `5ef9fb5`、`src/routes/search.tsx`): 入力欄の横の検索ボタンを押すと検索する。自動のフォーカス・打つ途中の検索は無い
+- 確かめていないこと: Discord のヘルプ (115000468588) は 403 で読めなかった。WhatsApp のヘルプは中身が取れなかった。
+  各アプリが実際に開いたときにキーボードを出すか (ヘルプに書かれておらず、実機も無い)
+- 判断 (D-098): OS の指針の両方が「開いたらフォーカス」「打つと検索」を勧める・許すので、その形にした。打ちかけの語で走らないよう、手が止まってから・変換中は走らせない
+
+
+## 2026-12-02
+
+### 待機中の端末に、急ぎ度 (Urgency) の違う Web Push はいつ届くか (#192、S-9、D-102)
+
+入り口: 持ち主の報告 (#192) で、21:29 の通知が 23:15 に届いた。「プッシュはすぐ届くもの」と思っていたが、サーバーは Urgency を指定せずに送っている。
+公式の説明では、Web Push の Urgency が Android の優先度にどう写るかが分からない (S-9) ので、説明を探すのをやめて、エミュレータで実際に送って比べた。
+
+- 確かめたこと (CI の `push-urgency.yml`、[実行](https://github.com/1an28/giracle-frontend-kotlin/actions/runs/46694175022)。Android 15 のエミュレータ、配布版、組み込みの FCM 配信):
+  - 待機 (deep IDLE) のとき: `Urgency: high` は 3 回とも待機のまま 0.1〜1.6 秒で届いた。`normal` (3 回) とヘッダー無し (2 回) は、120 秒待っても 1 回も届かず、待機を解くと 1 秒以内に届いた
+  - 待機でないとき: normal 3.2 秒・high 0.9 秒
+  - サーバーが使う web-push は、指定しなければ `Urgency: normal` を付ける (web-push 3.6.7 のソース)。今の送り方は normal にあたる
+  - FCM の公式の説明 (「Set the priority of a message」「Android message priority」、2026-12-02 に開いた) は、normal は Doze が明けるまで遅れうる・high は Doze 中でもすぐ届けようとする、と書く。
+    Web Push の Urgency との対応は書いていない。新しい `AndroidConfigV2` では、利用者に見える通知 (`RemoteNotification`) は Doze を越えて遅れずに届けるとあるが、
+    これは Firebase の送信 API の話で、VAPID の Web Push で送る今の形には当たらない見込み (推測)
+- 推測: FCM は Web Push の Urgency を Android の優先度に写している (high だけが待機を越えた)。本番の #192 の遅れは、待機の間 normal が持たれていたことで説明がつく。
+  ただし実機の待機は、保守の時間 (maintenance window) で間隔をあけて一時的に明けるので、エミュレータのように「明けるまでずっと」ではない
+- 確かめていないこと: 実機・浅い待機 (light idle)・保守の時間での届き方。#192 の遅れの原因が本当にこれか
+
+### 本番の前段は何か (#189 の手がかり)
+
+入り口: #189 (空いた接続が使えなくなっていて、1 往復近く失ってからやり直す) は e2e のローカルのサーバーで見つけた。「本番も同じ作りだろう」と思っていたが、本番の前に何があるかを見ていなかった。
+CLAUDE.md には「本番には開発環境からつながらない」とあったが、ネットワークを制限なしにした (D-053) 後は確かめていなかった。
+
+- 確かめたこと (2026-12-02): この開発環境から `https://chat.girak.moe/` と `/api/server/config` に HTTP/2 で届き、200 が返る。応答に `server: cloudflare`・`cf-ray`・`alt-svc: h3` があり、前段は Cloudflare
+- backend は `Elysia` の `.listen(3000)` で、`serve` に `idleTimeout` を指定していない (`src/index.ts`)
+- 推測: 本番のアプリの接続の相手は Cloudflare (HTTP/2) で、空いた接続を閉じるまでの時間は Cloudflare の値になる。ローカルのサーバー (Bun に直接、HTTP/1.1) で見えた #189 は、本番では同じ形では起きない見込み。
+  Bun の `idleTimeout` の既定 (10 秒と記憶しているが、原文を開いていない) と、Cloudflare が空いた HTTP/2 の接続を閉じるまでの時間は確かめていない
