@@ -15,12 +15,14 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
@@ -33,7 +35,10 @@ import com.giracle.android.data.net.UploadFile
 import com.giracle.android.data.net.buildOkHttp
 import com.giracle.android.ui.Root
 import com.giracle.android.ui.common.TestTags
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.contentOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.After
@@ -77,7 +82,10 @@ class UiScreenshotTest {
         }
     }
 
+    private val recorders = mutableListOf<WsRecorder>()
+
     @After fun tearDown() {
+        recorders.forEach { it.close() }
         if (createdChannels.isEmpty()) return
         runBlocking {
             // 未読の通知が残っているとチャンネル削除がサーバー側で失敗するため先に消す (docs/SERVER_CHANGES.md)
@@ -210,7 +218,7 @@ class UiScreenshotTest {
         back(TestTags.SCREEN_HOME)
     }
 
-    /** 入力欄で `#` はチャンネル、`:` はカスタム絵文字の候補を出す。選ぶと `#名前`・`:code:` が入る (Web 版 PR #252、D-088) */
+    /** 入力欄で `#` はチャンネル、`:` は絵文字 (カスタム・標準) の候補を出す。選ぶと `#名前`・`:code:` と見える (Web 版 PR #252・#255、D-088・D-095) */
     @Test fun composerSuggestChannelAndEmoji() {
         assumeTrue(server != null)
         val ch = newChannel("suggest")
@@ -234,14 +242,49 @@ class UiScreenshotTest {
             rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(":" + code.take(6))
             waitTag(TestTags.composerEmoji(code)); shot("08b_suggest_emoji")
             click(TestTags.composerEmoji(code))
+            // 入力欄では `:code:` と見せ、送るのは `:<code>` (Web 版 PR #254、D-095)
             rule.waitUntil(5_000) { shown() == "見て #$name :$code: " }
+            // 標準絵文字も候補に出る (Web 版 PR #255、D-095)。😄 の最初のショートコード
+            rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(":smil")
+            waitTag(TestTags.composerEmoji("grinning_face_with_closed_eyes")); shot("08b2_suggest_standard_emoji")
+            click(TestTags.composerEmoji("grinning_face_with_closed_eyes"))
+            rule.waitUntil(5_000) { shown() == "見て #$name :$code: :grinning_face_with_closed_eyes: " }
             shot("08c_suggest_done")
 
             click(TestTags.COMPOSER_SEND)
-            rule.waitUntil(10_000) { runBlocking { fixture.history(ch) }.history.any { it.content.startsWith("見て #<$ch> :$code:") } }
+            rule.waitUntil(10_000) {
+                runBlocking { fixture.history(ch) }.history.any { it.content.startsWith("見て #<$ch> :<$code> :<grinning_face_with_closed_eyes>") }
+            }
+            // 送ったものは本文の中で絵文字になる (カスタムは画像)
+            waitInlineEmoji(code)
         } finally {
             runBlocking { runCatching { fixture.deleteCustomEmoji(code) } }
         }
+    }
+
+    /** 本文の `:<code>` (D-095): カスタム絵文字は画像、標準絵文字は文字、解決できないものは素の文字 */
+    @Test fun inlineEmojiInBody() {
+        assumeTrue(server != null)
+        val ch = newChannel("emoji")
+        val code = "uie_" + System.currentTimeMillis().toString().takeLast(6)
+        val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(0, 160, 255)) }
+        val png = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        runBlocking { fixture.uploadCustomEmoji(code, UploadFile("e.png", "image/png", png.toRequestBody("image/png".toMediaType()))) }
+        try {
+            val id = send(ch, "カスタム :<$code> 標準 :<smile>:<+1> 不明 :<no_such_emoji_x> コード `:<smile>`\n2 行目も同じ高さ :<$code>")
+            startApp()
+            click(TestTags.homeChannel(ch))
+            waitTag(TestTags.message(id))
+            waitInlineEmoji(code)
+            rule.waitForIdle()
+            shot("17_inline_emoji")
+        } finally {
+            runBlocking { runCatching { fixture.deleteCustomEmoji(code) } }
+        }
+    }
+
+    private fun waitInlineEmoji(code: String) = rule.waitUntil(10_000) {
+        rule.onAllNodes(hasTestTag(TestTags.inlineEmoji(code)), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     }
 
     /** 使っている途中でリアルタイム接続が切れたら、チャンネルの題名の下に出し、つながったら消す (D-073) */
@@ -270,16 +313,59 @@ class UiScreenshotTest {
      * 画面の時計を進めながら待つ。画面側の待ち (delay) は画面の時計で進むので、`waitUntil` だけでは進まない
      * (ComposerDraftTest の await と同じ)
      */
-    private fun awaitAdvancing(ms: Long = 15_000, cond: () -> Boolean) {
+    private fun awaitAdvancing(ms: Long = 15_000, diag: (() -> String)? = null, cond: () -> Boolean) {
         val end = System.currentTimeMillis() + ms
         while (!cond()) {
-            check(System.currentTimeMillis() < end) { "${ms}ms 待っても条件が満たされない" }
+            check(System.currentTimeMillis() < end) {
+                // 手がかり (#183): 失敗のメッセージに載せる。CI の live-test のログには失敗のメッセージが全文出る (testLogging の FULL)
+                val extra = diag?.let { d -> runCatching { d() }.getOrElse { "手がかりの取得に失敗: $it" } }
+                "${ms}ms 待っても条件が満たされない" + (extra?.let { "\n$it" } ?: "")
+            }
             advance(100)
             Thread.sleep(20)
         }
     }
 
     private fun advance(ms: Long) { rule.mainClock.advanceTimeBy(ms); rule.waitForIdle() }
+
+    /**
+     * テストの間に WebSocket で受けたシグナルと、接続の状態の移り変わりを、時刻つきで控える (#183)。
+     * 1 回だけ起きて再現しない失敗の手がかりにする。失敗したときに [dump] を失敗のメッセージに載せる
+     */
+    private class WsRecorder(private val graph: AppGraph) {
+        private val t0 = System.currentTimeMillis()
+        private val log = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+
+        init {
+            // UNDISPATCHED: launch から戻る時点で購読が始まっている (この後に送った分を取りこぼさない)
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                graph.ws.frames.collect { f -> note("signal ${f.signal} ${summary(f.data)}") }
+            }
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                graph.ws.state.collect { note("ws.state=$it") }
+            }
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                graph.ws.reconnects.collect { note("ws.reconnects=$it") }
+            }
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                graph.storeFlow.collect { note("store=${System.identityHashCode(it)}") }
+            }
+        }
+
+        fun note(s: String) { log += "+${System.currentTimeMillis() - t0}ms $s" }
+
+        private fun summary(d: kotlinx.serialization.json.JsonElement?): String {
+            val o = d as? kotlinx.serialization.json.JsonObject ?: return d?.toString()?.take(80) ?: ""
+            return listOf("id", "channelId", "userId", "messageId").mapNotNull { k ->
+                (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.let { "$k=$it" }
+            }.joinToString(" ")
+        }
+
+        fun dump(): String = log.joinToString("\n", prefix = "--- 受けたシグナルと接続の状態 (テストの始めから) ---\n")
+
+        fun close() = scope.cancel()
+    }
 
     @Test fun imageViewer() {
         assumeTrue(server != null)
@@ -382,6 +468,14 @@ class UiScreenshotTest {
         click(TestTags.pinnedItem(old))
         waitGone(TestTags.PINS_SHEET)
         waitTag(TestTags.message(old)); waitPinMark(old); shot("16_pin_jump")
+
+        // 一覧から外せる (Web 版 PR #253、D-095)
+        click(TestTags.CHANNEL_PINS)
+        waitTag(TestTags.pinnedItem(old))
+        click(TestTags.unpinItem(old))
+        waitGone(TestTags.pinnedItem(old)); shot("16b_pin_unpinned")
+        assertTrue(exists(hasTestTag(TestTags.pinnedItem(latest))))
+        assertTrue(runBlocking { fixture.pinned(ch) }.none { it.message.id == old })
     }
 
     /** チャンネルを開いたときのピン留めの有無の問い合わせが終わったか */
@@ -419,6 +513,82 @@ class UiScreenshotTest {
         assertTrue("b が a より上に来る: $order", order.indexOf(b) in 0 until order.indexOf(a))
     }
 
+    /**
+     * ホームの行に、最後の発言 (送信者・本文 1 行) と時刻を出す (H-2、D-105)。開いたときの履歴・WebSocket の新着・編集・削除で変わり、
+     * 手元に何も無いチャンネルは 2 段目が空 (行の高さは同じ)。WebSocket の新着 1 件で、その行だけが組み直される
+     */
+    @Test fun homeLastMessage() {
+        assumeTrue(server != null)
+        // 名前で並ぶとき先頭に来るよう、数字で始める
+        val a = newChannel("0last-a")
+        val b = newChannel("0last-b")
+        val c = newChannel("0last-c")
+        val suffix = System.currentTimeMillis().toString().takeLast(6)
+        val otherName = "hl$suffix"
+        val other = runBlocking {
+            fixture.createInvite(otherName, 1)
+            val prefs = Prefs(ApplicationProvider.getApplicationContext(), "ui-other").apply { clearSession() }
+            GiracleApi(buildOkHttp(prefs, null), Endpoint.parse(server!!)!!).also { api ->
+                api.signUp(otherName, "pass1234", otherName)
+                api.signIn(otherName, "pass1234")
+                listOf(a, b, c).forEach { api.joinChannel(it) }
+            }
+        }
+        // 参加するとシステムメッセージが入るので、自分の発言はその後に送る
+        send(a, "自分の発言です")
+        val admin = runBlocking { fixture.userList(length = 5, username = adminUser) }.first { it.name == adminUser }
+        startApp()
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        fun lastText(ch: String) = rule.onAllNodes(hasTestTag(TestTags.homeChannelLast(ch)), useUnmergedTree = true).fetchSemanticsNodes()
+            .firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
+        // a は一度開いて履歴を取る (取った履歴の最新が、最後の発言になる)
+        click(TestTags.homeChannel(a))
+        waitTag(TestTags.SCREEN_CHANNEL)
+        rule.waitUntil(10_000) { graph.store.history(a).value.loaded }
+        rule.waitUntil(10_000) { graph.ws.state.value == com.giracle.android.data.net.WsClient.State.Connected }
+        back(TestTags.SCREEN_HOME)
+        awaitAdvancing(diag = { "a: ${lastText(a)} / ${graph.store.lastMessage(a).value}" }) { lastText(a) == "あなた: 自分の発言です" }
+
+        // ホームにいる間に、別の人が b に送る (b は開いていないので履歴を持たない。WebSocket の新着で出る)。
+        // 新着 1 件で組み直されるのは b の行だけ (b は未読になり、ホーム全体は組み直されるが、ほかの行は飛ばされる)
+        rule.waitForIdle()
+        val composed = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        com.giracle.android.ui.home.HomeRowProbe.onCompose = { id -> composed.merge(id, 1, Int::plus) }
+        try {
+            val first = runBlocking { other.send(b, "@<${admin.id}> さん、明日の資料です :<smile>\n2 行目は出ない", emptyList(), null).id }
+            awaitAdvancing { lastText(b) == "$otherName: @${admin.name} さん、明日の資料です 😄 2 行目は出ない" && graph.store.hasNew.value[b] == true }
+            rule.waitForIdle()
+            println("HOME-RECOMPOSE 新着 1 件: $composed")
+            assertTrue("b の行は組み直される: $composed", (composed[b] ?: 0) >= 1)
+            assertTrue("a・c の行は組み直されない: $composed", composed[a] == null && composed[c] == null)
+            com.giracle.android.ui.home.HomeRowProbe.onCompose = null
+            // ミュートの印は名前の後ろに出る (見た目の確認用)
+            runBlocking { graph.store.setMuted(c, true) }
+            waitFor(hasContentDescription("ミュート中"))
+            shot("18_home_last_message")
+
+            // 行の高さは、手元に何も無い c も同じ (1dp 未満の差は許す。日本語の字形の行の高さが、空の行とわずかに違う。
+            // 2026-12-02 に手元で 121px / 120px (xhdpi) だった)
+            val ha = rule.onNodeWithTag(TestTags.homeChannel(a)).fetchSemanticsNode().size.height
+            val hc = rule.onNodeWithTag(TestTags.homeChannel(c)).fetchSemanticsNode().size.height
+            assertTrue("a と c の行の高さが同じ: $ha / $hc", kotlin.math.abs(ha - hc) < rule.density.density)
+            assertTrue("c は 2 段目が空: ${lastText(c)}", lastText(c).isNullOrEmpty())
+
+            // 編集で変わり、削除で 1 つ前に戻る (b は履歴を持たないので、1 つ前が分からず空になる)
+            runBlocking { other.edit(first, "直した本文") }
+            awaitAdvancing { lastText(b) == "$otherName: 直した本文" }
+            runBlocking { other.delete(first) }
+            awaitAdvancing { lastText(b).isNullOrEmpty() }
+            // a (履歴を持つ) に別の人が送ってから消すと、1 つ前 (自分の発言) に戻る
+            val tmp = runBlocking { other.send(a, "すぐ消す", emptyList(), null).id }
+            awaitAdvancing { lastText(a) == "$otherName: すぐ消す" }
+            runBlocking { other.delete(tmp) }
+            awaitAdvancing { lastText(a) == "あなた: 自分の発言です" }
+        } finally {
+            com.giracle.android.ui.home.HomeRowProbe.onCompose = null
+        }
+    }
+
     @Test fun longText() {
         assumeTrue(server != null)
         val ch = newChannel("long")
@@ -429,6 +599,40 @@ class UiScreenshotTest {
         waitTag(TestTags.expandLongText(long)); shot("08_long_text")
         click(TestTags.expandLongText(long))
         waitTag(TestTags.LONG_TEXT_DIALOG); shot("09_long_text_open")
+    }
+
+    /** 入室の知らせ (システムメッセージ) の行。名前と本文が 1 つの流れで読めること。端末の文字が 1.0 と 2.0 の両方で描く (D-106) */
+    private fun systemMessageShot(fontScale: Float, name: String) {
+        assumeTrue(server != null)
+        org.robolectric.RuntimeEnvironment.setFontScale(fontScale)
+        val ch = newChannel("sysmsg")
+        val m = send(ch, "入室の知らせの下の本文です")
+
+        startApp()
+        click(TestTags.homeChannel(ch))
+        waitTag(TestTags.message(m)); shot(name)
+        // 名前のリンクを押すと、その利用者のシートが開く (onUserClick が対象の id で呼ばれる)
+        val sys = runBlocking { fixture.history(ch) }.history.first { it.isSystemMessage }
+        waitTag(TestTags.systemMessage(sys.id))
+        rule.onNodeWithTag(TestTags.systemMessage(sys.id)).performFirstLinkClick()
+        waitTag(TestTags.USER_SHEET)
+    }
+
+    @Test fun systemMessageFont1() = systemMessageShot(1f, "12_sysmsg_font1")
+    @Test fun systemMessageFont2() = systemMessageShot(2f, "13_sysmsg_font2")
+
+    /** 端末の文字の大きさを 2.0 にしても、アプリの設定が 100% なら端末と同じ (非線形の) 拡大で、はみ出し・切れが無いか (#202、D-104) */
+    @Test fun deviceFontScale() {
+        assumeTrue(server != null)
+        org.robolectric.RuntimeEnvironment.setFontScale(2f)
+        val ch = newChannel("fontscale")
+        val m = send(ch, "端末の文字の大きさを 2.0 にした表示です。長めの本文が折り返しても切れないか確かめます")
+        runBlocking { fixture.react(m, ch, "thumbsup") }
+
+        startApp()
+        waitTag(TestTags.homeChannel(ch)); shot("10_font2_home")
+        click(TestTags.homeChannel(ch))
+        waitTag(TestTags.message(m)); shot("11_font2_channel")
     }
 
     /** 幅の広い画面では、ホームとチャンネルを左右に並べる (#29) */
@@ -509,6 +713,7 @@ class UiScreenshotTest {
         }
         startApp()
         val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        val rec = WsRecorder(graph).also { recorders += it }
         // 一度開いて履歴を読み込み、ホームへ戻る
         click(TestTags.homeChannel(ch))
         waitTag(TestTags.SCREEN_CHANNEL)
@@ -519,7 +724,10 @@ class UiScreenshotTest {
         back(TestTags.SCREEN_HOME)
         // ホームにいる間に、別の人が送る (WebSocket で届き、履歴にも入り、未読になる)
         val latest = runBlocking { other.send(ch, "ホームにいる間の新着", emptyList(), null).id }
-        awaitAdvancing { graph.store.hasNew.value[ch] == true && graph.store.history(ch).value.messages.any { it.id == latest } }
+        rec.note("other が送った id=$latest ch=$ch")
+        awaitAdvancing(diag = { unreadDiag(graph, rec, other, ch, latest) }) {
+            graph.store.hasNew.value[ch] == true && graph.store.history(ch).value.messages.any { it.id == latest }
+        }
         // つなぎ直す (背面から戻ったときなど)。開いていないチャンネルの履歴は「キャッシュから」になる
         runBlocking { graph.store.resync() }
         assertTrue(graph.store.history(ch).value.fromCache)
@@ -532,6 +740,24 @@ class UiScreenshotTest {
         back(TestTags.SCREEN_HOME)
         // サーバーでも既読になっている (次につなぎ直したときに丸が戻らない)
         awaitAdvancing { runBlocking { graph.api.hasNew()[ch] } != true }
+    }
+
+    /** [unreadClearsAfterReconnect] が新着を待ちきれなかったときの手がかり (#183) */
+    private fun unreadDiag(graph: AppGraph, rec: WsRecorder, other: GiracleApi, ch: String, latest: String): String {
+        val store = graph.store
+        val h = store.history(ch).value
+        val onServer = runCatching {
+            runBlocking { other.history(ch, fetchLength = 5, direction = "older") }.history.map { it.id }
+        }.getOrElse { "取得に失敗: $it" }
+        return listOf(
+            "待っていた id=$latest ch=$ch",
+            "ws.state=${graph.ws.state.value} reconnects=${graph.ws.reconnects.value} store=${System.identityHashCode(store)}",
+            "currentChannelId=${store.currentChannelId} appInForeground=${store.appInForeground}",
+            "hasNew[ch]=${store.hasNew.value[ch]} hasNew=${store.hasNew.value}",
+            "history: loaded=${h.loaded} atEnd=${h.atEnd} fromCache=${h.fromCache} version=${h.version} ids(新しい順 10 件)=${h.messages.take(10).map { it.id }}",
+            "サーバーの履歴 (other から、新しい順 5 件)=$onServer",
+            rec.dump(),
+        ).joinToString("\n")
     }
 
     /**

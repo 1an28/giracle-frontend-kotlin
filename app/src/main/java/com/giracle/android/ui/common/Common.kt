@@ -150,6 +150,22 @@ fun friendlyTime(iso: String): String {
     }
 }
 
+private val monthDayFmt = DateTimeFormatter.ofPattern("M/d")
+private val yearMonthDayFmt = DateTimeFormatter.ofPattern("yyyy/M/d")
+
+/** ホームの行の時刻 (D-105): 今日なら時刻、今年なら月日、それより前なら年月日 */
+fun shortTime(iso: String, now: Instant = Instant.now()): String {
+    val t = parseInstant(iso) ?: return ""
+    val z = ZoneId.systemDefault()
+    val d = t.atZone(z)
+    val n = now.atZone(z)
+    return when {
+        d.toLocalDate() == n.toLocalDate() -> timeFmt.format(d)
+        d.year == n.year -> monthDayFmt.format(d)
+        else -> yearMonthDayFmt.format(d)
+    }
+}
+
 fun fullTime(iso: String): String = parseInstant(iso)?.atZone(ZoneId.systemDefault())?.let { fullFmt.format(it) } ?: iso
 fun dayLabel(iso: String): String = parseInstant(iso)?.atZone(ZoneId.systemDefault())?.let { dayFmt.format(it) } ?: iso
 fun sameDay(a: String, b: String): Boolean {

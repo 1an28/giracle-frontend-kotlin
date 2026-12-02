@@ -176,7 +176,7 @@ fun UserSheet(userId: String, onDismiss: () -> Unit) {
     val bot by produceState<com.giracle.android.data.model.BotInfo?>(null, u?.isBot) { if (u?.isBot == true) value = runCatching { graph.api.botByRemoteUser(userId) }.getOrNull() }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        Column(Modifier.fillMaxWidth().testTag(TestTags.USER_SHEET).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             AsyncImage(
                 model = graph.api.bannerUrl(userId), contentDescription = null, contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxWidth().height(110.dp).background(MaterialTheme.colorScheme.surfaceVariant),

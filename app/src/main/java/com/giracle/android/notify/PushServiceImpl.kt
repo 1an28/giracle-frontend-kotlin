@@ -7,9 +7,7 @@ import com.giracle.android.data.InAppNotice
 import com.giracle.android.data.model.PushPayload
 import com.giracle.android.data.net.AppJson
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import org.unifiedpush.android.connector.FailedReason
 import org.unifiedpush.android.connector.PushService
 import org.unifiedpush.android.connector.UnifiedPush
@@ -74,23 +72,24 @@ class PushServiceImpl : PushService() {
         val g = graph
         val ctx = applicationContext
         g.scope.launch {
-            // プッシュの中身には送信者の ID が無い (S-7) ので、メッセージを取って調べる。
-            // 間に合わなければ名前だけで出す (通知を遅らせすぎない。#26)
+            // プッシュの中身には送信者の ID と送信時刻が無い (S-7) ので、メッセージを取って調べる。
+            // あわせて、ほかの端末で既に読んだかを既読時刻で調べる (#192)。
+            // 間に合わなければ分かった分だけで出す (通知を遅らせすぎない。#26)
             val chId = p.data?.channelId
-            // 2 つの問い合わせは並べて行い、合わせて LOOKUP_TIMEOUT_MS までしか待たない
-            val senderReq = async {
-                p.data?.messageId?.let { id -> runCatching { g.api.message(id) }.getOrNull() }
+            val r = PushLookup.resolve(
+                g.api, chId, p.data?.messageId,
+                knownChannelName = chId?.let { id -> g.store.channels.value.firstOrNull { it.id == id }?.name },
+                localReadTime = chId?.let { g.store.readTimes.value[it] },
+                timeoutMs = LOOKUP_TIMEOUT_MS,
+            )
+            // 遅れて届いたプッシュで、もう読んだメッセージなら出さない (#192、D-101)。分からないときは出す
+            if (r.alreadyRead) {
+                Log.i(TAG, "skip: already read")
+                return@launch
             }
-            val chReq = async {
-                chId?.let { id ->
-                    g.store.channels.value.firstOrNull { it.id == id }?.name
-                        ?: runCatching { g.api.channelInfo(id).name }.getOrNull()
-                }
-            }
-            withTimeoutOrNull(LOOKUP_TIMEOUT_MS) { senderReq.join(); chReq.join() }
-            val msg = if (senderReq.isCompleted) senderReq.await() else null.also { senderReq.cancel() }
+            val msg = r.message
             val senderId = msg?.userId
-            val chName = if (chReq.isCompleted) chReq.await() else null.also { chReq.cancel() }
+            val chName = r.channelName
             Notifier.post(
                 ctx,
                 InAppNotice(p.title, g.store.plainText(p.body), chId, p.data?.messageId, sender = sender, senderId = senderId, channelName = chName, createdAt = msg?.createdAt),

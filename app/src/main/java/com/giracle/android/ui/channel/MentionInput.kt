@@ -30,19 +30,26 @@ internal data class MentionSpan(val start: Int, val end: Int, val name: String, 
 
 /** 受け取ったメッセージの描画 (MessageParser・ChatStore.plainText) と同じ形 */
 private val MENTION = Regex("""@<([a-zA-Z0-9-]+)>""")
-private val MENTION_OR_CHANNEL = Regex("""([@#])<([a-zA-Z0-9-]+)>""")
+/** `@<id>`・`#<id>`・`:<code>` (絵文字。D-095)。絵文字のコードは受け取ったメッセージの描画 (MessageParser.EMOJI) と同じ文字 */
+private val MENTION_OR_CHANNEL = Regex("""([@#])<([a-zA-Z0-9-]+)>|:<([A-Za-z0-9_+-]+)>""")
+
+private fun hasToken(text: CharSequence) = text.contains("@<") || text.contains("#<") || text.contains(":<")
 
 /**
  * 本文の中のメンションのうち、名前の分かるものを返す。名前が分からない id は `@<id>`・`#<id>` のまま見せるので含めない。
- * [nameOf] は利用者の名前、[channelNameOf] はチャンネルの名前を引く
+ * [nameOf] は利用者の名前、[channelNameOf] はチャンネルの名前を引く。
+ * [emojiLabelOf] は絵文字 `:<code>` の見せ方 (`:` の後ろ。例 `smile:` で `:smile:` と見える)。知らないコードは null で `:<code>` のまま (D-095)
  */
 internal fun findMentions(
     text: CharSequence,
     nameOf: (String) -> String?,
     channelNameOf: (String) -> String? = { null },
+    emojiLabelOf: (String) -> String? = { null },
 ): List<MentionSpan> {
-    if (!text.contains("@<") && !text.contains("#<")) return emptyList()
+    if (!hasToken(text)) return emptyList()
     return MENTION_OR_CHANNEL.findAll(text).mapNotNull { m ->
+        val emoji = m.groupValues[3]
+        if (emoji.isNotEmpty()) return@mapNotNull emojiLabelOf(emoji)?.let { MentionSpan(m.range.first, m.range.last + 1, it, ':') }
         val prefix = m.groupValues[1][0]
         val id = m.groupValues[2]
         val name = if (prefix == '@') nameOf(id) else channelNameOf(id)
@@ -50,9 +57,9 @@ internal fun findMentions(
     }.toList()
 }
 
-/** 本文に含まれるメンションとチャンネルへの参照 (`@<id>`・`#<id>` の形のまま)。名前が変わったかを見るため */
+/** 本文に含まれるメンション・チャンネルへの参照・絵文字 (`@<id>`・`#<id>`・`:<code>` の形のまま)。名前が変わったかを見るため */
 internal fun mentionTokens(text: CharSequence): Set<String> =
-    if (!text.contains("@<") && !text.contains("#<")) emptySet() else MENTION_OR_CHANNEL.findAll(text).map { it.value }.toSet()
+    if (!hasToken(text)) emptySet() else MENTION_OR_CHANNEL.findAll(text).map { it.value }.toSet()
 
 /** 本文に含まれるメンションの id (名前を取りに行くため) */
 internal fun mentionIds(text: CharSequence): Set<String> =
@@ -202,10 +209,11 @@ internal class MentionTransformations(
     private val nameOf: (String) -> String?,
     private val style: SpanStyle,
     private val channelNameOf: (String) -> String? = { null },
+    private val emojiLabelOf: (String) -> String? = { null },
 ) {
 
     val output = OutputTransformation {
-        val mentions = findMentions(asCharSequence(), nameOf, channelNameOf)
+        val mentions = findMentions(asCharSequence(), nameOf, channelNameOf, emojiLabelOf)
         // 後ろから置き換えて、前の位置をずらさない
         for (m in mentions.asReversed()) {
             replaceCharByChar(m.start + 1, m.end, m.name)
@@ -217,7 +225,7 @@ internal class MentionTransformations(
 
     private fun fixMentions(buf: TextFieldBuffer) {
         val before = buf.originalText
-        val mentions = findMentions(before, nameOf, channelNameOf)
+        val mentions = findMentions(before, nameOf, channelNameOf, emojiLabelOf)
         if (mentions.isEmpty()) return
         val changes = buf.changes
         if (changes.changeCount == 0) {
@@ -240,7 +248,7 @@ internal class MentionTransformations(
         val repair = repairEdit(before, oMin, oMax, inserted, mentions, cursorEdit = buf.originalSelection.collapsed)
         if (repair == null) {
             // 本文は直さない。選択がメンションの中に入っていれば端へ寄せる (編集の後の本文で探す)
-            val after = findMentions(buf.asCharSequence(), nameOf, channelNameOf)
+            val after = findMentions(buf.asCharSequence(), nameOf, channelNameOf, emojiLabelOf)
             val snapped = snapSelection(buf.originalSelection, buf.selection, after)
             if (snapped != buf.selection) buf.selection = snapped
             return
@@ -261,16 +269,19 @@ internal fun OnMentionNamesChanged(
     state: androidx.compose.foundation.text.input.TextFieldState,
     nameOf: (String) -> String?,
     channelNameOf: (String) -> String?,
+    emojiLabelOf: (String) -> String?,
     onChanged: () -> Unit,
 ) {
     val latest = androidx.compose.runtime.rememberUpdatedState(onChanged)
-    androidx.compose.runtime.LaunchedEffect(state, nameOf, channelNameOf) {
+    androidx.compose.runtime.LaunchedEffect(state, nameOf, channelNameOf, emojiLabelOf) {
         var prevIds: Set<String>? = null
         var prevNames: List<String?>? = null
         androidx.compose.runtime.snapshotFlow {
             val ids = mentionTokens(state.text)
-            // ids は `@<id>`・`#<id>`。先頭の 2 文字と最後の 1 文字を外すと id
-            ids to ids.map { t -> t.substring(2, t.length - 1).let { if (t[0] == '@') nameOf(it) else channelNameOf(it) } }
+            // ids は `@<id>`・`#<id>`・`:<code>`。先頭の 2 文字と最後の 1 文字を外すと id
+            ids to ids.map { t ->
+                t.substring(2, t.length - 1).let { when (t[0]) { '@' -> nameOf(it); '#' -> channelNameOf(it); else -> emojiLabelOf(it) } }
+            }
         }.collect { (ids, names) ->
             if (ids == prevIds && names != prevNames) latest.value()
             prevIds = ids

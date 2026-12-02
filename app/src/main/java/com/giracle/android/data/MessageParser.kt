@@ -9,6 +9,7 @@ import androidx.compose.runtime.Immutable
  * - チャンネル                : #<channelId>
  * - メッセージリンク          : &<channelId:messageId>
  * - インラインコード          : `code`
+ * - 絵文字                    : :<code> (Web 版 PR #254。カスタム絵文字・標準絵文字のショートコード。D-095)
  */
 @Immutable
 sealed interface Segment {
@@ -18,14 +19,19 @@ sealed interface Segment {
     data class ChannelRef(val channelId: String) : Segment
     data class MessageLink(val channelId: String, val messageId: String) : Segment
     data class Code(val code: String) : Segment
+    /** `:<code>`。[code] はコロンも括弧も無いコード。解決 (画像・Unicode・素の文字) は描く側でする */
+    data class Emoji(val code: String) : Segment
 }
 
 object MessageParser {
     private val URL = Regex("""\b(?:https?|ftp|file)://[-A-Z0-9+&@#/%?=~_|!:,.;]*[-A-Z0-9+&@#/%=~_|]""", RegexOption.IGNORE_CASE)
-    private val MESSAGE_LINK = Regex("""&<([a-fA-F0-9-]+):([a-fA-F0-9-]+)>""")
+    /** メッセージへのリンク `&<channelId:messageId>` (ホームの最後の発言の 1 行でも使う。D-105) */
+    val MESSAGE_LINK = Regex("""&<([a-fA-F0-9-]+):([a-fA-F0-9-]+)>""")
     private val MENTION = Regex("""@<([a-zA-Z0-9-]+)>""")
     private val CHANNEL = Regex("""#<([a-fA-F0-9-]+)>""")
     private val CODE = Regex("""`([^`]+)`""")
+    /** Web 版 MessageTextRender の emojiPattern と同じ */
+    val EMOJI = Regex(""":<([A-Za-z0-9_+-]+)>""")
 
     // 同じ本文を何度も解析しないよう、小さな LRU に結果を置く (スクロール時の負荷を下げる)
     private val cache = object : LinkedHashMap<String, List<Segment>>(256, 0.75f, true) {
@@ -52,6 +58,7 @@ object MessageParser {
         MENTION.findAll(content).forEach { matches += Match(it.range.first, it.range.last + 1, Segment.Mention(it.groupValues[1])) }
         CHANNEL.findAll(content).forEach { matches += Match(it.range.first, it.range.last + 1, Segment.ChannelRef(it.groupValues[1])) }
         CODE.findAll(content).forEach { matches += Match(it.range.first, it.range.last + 1, Segment.Code(it.groupValues[1])) }
+        EMOJI.findAll(content).forEach { matches += Match(it.range.first, it.range.last + 1, Segment.Emoji(it.groupValues[1])) }
         if (matches.isEmpty()) return listOf(Segment.Text(content))
         // 開始位置順。重なったら先に始まった (同じなら長い) 方を採用
         matches.sortWith(compareBy<Match> { it.start }.thenByDescending { it.end })

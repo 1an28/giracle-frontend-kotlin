@@ -152,6 +152,32 @@ class MentionInputTest {
         rule.runOnIdle { assertEquals("見て ", state.text.toString()) }
     }
 
+    @Test fun emojiSpans() {
+        // `:<code>` は、知っているコードだけ `:code:` と見せる (D-095)。知らないコードは `:<code>` のまま
+        val label = { c: String -> if (c == "smile" || c == "party_parrot") "$c:" else null }
+        val text = "a :<smile> :<nope> :<party_parrot>"
+        assertEquals(
+            listOf(MentionSpan(2, 10, "smile:", ':'), MentionSpan(19, 34, "party_parrot:", ':')),
+            findMentions(text, names::get, { null }, label),
+        )
+        assertEquals(setOf(":<smile>", ":<nope>", ":<party_parrot>"), com.giracle.android.ui.channel.mentionTokens(text))
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun emojiShownAndDeletedAsOne() {
+        val text = "見て :<smile>"
+        val state = TextFieldState(text, TextRange(text.length))
+        val t = MentionTransformations(names::get, androidx.compose.ui.text.SpanStyle(color = Color.Blue), channels::get) { c -> if (c == "smile") "$c:" else null }
+        rule.setContent {
+            BasicTextField(state, Modifier.testTag("f"), inputTransformation = t.input, outputTransformation = t.output)
+        }
+        assertEquals("見て :smile:", shown())
+        rule.onNodeWithTag("f").performClick()
+        rule.runOnIdle { state.edit { selection = TextRange(length) } }
+        rule.onNodeWithTag("f").performKeyInput { pressKey(Key.Backspace) }
+        rule.runOnIdle { assertEquals("見て ", state.text.toString()) }
+    }
+
     // ---- 実際の入力欄 ----
 
     private fun setUp(text: String = raw): TextFieldState {
@@ -316,7 +342,7 @@ class MentionInputTest {
         rule.setContent {
             val t = remember { MentionTransformations(names::get, androidx.compose.ui.text.SpanStyle(color = Color.Blue)) }
             BasicTextField(state, Modifier.testTag("f"), inputTransformation = t.input, outputTransformation = t.output)
-            OnMentionNamesChanged(state, names::get, { null }) { changed++ }
+            OnMentionNamesChanged(state, names::get, { null }, { null }) { changed++ }
         }
         rule.onNodeWithTag("f").performClick()
         val ic = inputConnection()

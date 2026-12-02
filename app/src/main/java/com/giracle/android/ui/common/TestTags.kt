@@ -19,6 +19,8 @@ object TestTags {
     const val OFFLINE_RETRY = "app.offline_retry"
     /** リアルタイム接続が切れている・つなぎ直した、の知らせ (D-073) */
     const val CONNECTION_NOTICE = "app.connection_notice"
+    /** チャンネルの題名の下の「更新中…」(前回の内容を出したまま取り直している間。D-094) */
+    const val CHANNEL_UPDATING = "channel.updating"
     /** 出せる内容が何も無いときの、画面全体の読み込みの失敗 */
     const val LOAD_ERROR = "app.load_error"
     /** 幅の広い画面で、チャンネルを開いていないときの右側 (#29) */
@@ -51,6 +53,9 @@ object TestTags {
     const val HOME_SHARE_BANNER = "home.share_banner"
     fun homeChannel(channelId: String) = "home.channel:$channelId"
     fun homeChannelDrag(channelId: String) = "home.channel_drag:$channelId"
+    /** ホームの行の 2 段目 (最後の発言) と、1 段目の時刻 (D-105) */
+    fun homeChannelLast(channelId: String) = "home.channel_last:$channelId"
+    fun homeChannelTime(channelId: String) = "home.channel_time:$channelId"
     const val HOME_REORDER = "home.reorder"
     const val HOME_SEARCH = "home.search"
     /** 新しい版の知らせ (#147)。押すとリリースのページを開く */
@@ -69,6 +74,8 @@ object TestTags {
     const val CHANNEL_JUMP_LATEST = "channel.jump_latest"
     const val CHANNEL_JUMP_UNREAD = "channel.jump_unread"
     fun message(messageId: String) = "channel.message:$messageId"
+    /** 入室などの知らせ (システムメッセージ) の本文。名前の部分はリンクになっている */
+    fun systemMessage(messageId: String) = "channel.system_message:$messageId"
     fun reaction(messageId: String, emojiCode: String) = "channel.reaction:$messageId:$emojiCode"
     /** 添付画像。読み込みが済むと「channel.image_loaded:」に変わる */
     fun image(fileId: String, loaded: Boolean) = (if (loaded) "channel.image_loaded:" else "channel.image:") + fileId
@@ -116,11 +123,17 @@ object TestTags {
     fun pinnedItem(messageId: String) = "pins_sheet.item:$messageId"
     /** 行に出すピン留めの印 */
     fun pinMark(messageId: String) = "channel.message.pin:$messageId"
+    /** ピン留め一覧の 1 件の「外す」(D-095) */
+    fun unpinItem(messageId: String) = "pins_sheet.unpin:$messageId"
+    /** 本文の中のカスタム絵文字の画像 (D-095) */
+    fun inlineEmoji(code: String) = "channel.message.emoji:$code"
     const val EMOJI_PICKER = "emoji_picker"
     const val EMOJI_PICKER_SEARCH = "emoji_picker.search"
     fun emojiPickerItem(emojiCode: String) = "emoji_picker.item:$emojiCode"
 
     // プロフィール (管理者の操作。#43)
+    /** 利用者の情報のシート (名前などを押すと開く) */
+    const val USER_SHEET = "profile.user_sheet"
     const val PROFILE_DELETE_USER = "profile.delete_user"
     const val PROFILE_DELETE_USER_CONFIRM = "profile.delete_user_confirm"
 }

@@ -15,10 +15,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -67,7 +71,16 @@ data class Snapshot(
     val histories: Map<String, List<Message>> = emptyMap(),
     val imageSizes: Map<String, ImageSize> = emptyMap(),
     val muted: List<String> = emptyList(),
+    /** チャンネルごとの最後の発言 (ホームの行に出す。履歴を持たないチャンネルの分も残す。D-105) */
+    val lastMessages: Map<String, Message> = emptyMap(),
 )
+
+/**
+ * ホームのチャンネルの行の 2 段目 (D-105)。[sender] は送信者の名前 (自分なら「あなた」、システムメッセージ・まだ分からない人は null)、
+ * [text] は 1 行にした本文、[createdAt] は発言の時刻 (サーバーの時刻)
+ */
+@Immutable
+data class LastPreview(val sender: String?, val text: String, val createdAt: String)
 
 /** アプリ内通知 (画面上部のバナーや Android 通知に使う) */
 data class InAppNotice(
@@ -132,6 +145,12 @@ class ChatStore(
      * 上のバーのピン留め一覧のアイコンを、ピンのあるチャンネルでだけ出すのに使う (D-091)
      */
     val hasPins = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    /**
+     * 前回の内容 (キャッシュ) を出したまま、サーバーの最新を取り直しているチャンネル。チャンネルの題名の下に「更新中…」を出すため (D-094)。
+     * 取り直しが終われば (失敗しても) 外す
+     */
+    private val _refreshing = MutableStateFlow<Set<String>>(emptySet())
+    val refreshing: StateFlow<Set<String>> = _refreshing
     /** チャンネルごとの、ピン留めの変化の回数。[refreshHasPins] が、問い合わせの間に変化があったかを見分けるのに使う */
     private val pinGen = ConcurrentHashMap<String, Int>()
 
@@ -150,6 +169,12 @@ class ChatStore(
     val sessionExpired = MutableStateFlow(false)
 
     private val histories = ConcurrentHashMap<String, MutableStateFlow<HistoryState>>()
+    /**
+     * チャンネルごとの最後の発言 (ホームの行に出す。D-105)。サーバーにこれを返す API は無いので、アプリの中で知ったもの
+     * (起動時のスナップショット・WebSocket の新着・取った履歴・自分の送信) から作る。手元に何も無ければ null。
+     * 行ごとに購読できるよう、チャンネルごとに別の StateFlow にする (新着 1 件で、その行だけが組み直される)
+     */
+    private val lastMessages = ConcurrentHashMap<String, MutableStateFlow<Message?>>()
     private val historyLocks = ConcurrentHashMap<String, Mutex>()
     private val userRequests = ConcurrentHashMap<String, Job>()
     /** WebSocket 関係の購読をまとめた親。stop() でまとめて止める (ログアウト後に古いストアが動き続けないように) */
@@ -159,6 +184,85 @@ class ChatStore(
         histories.getOrPut(channelId) { MutableStateFlow(HistoryState()) }
 
     private fun hist(channelId: String) = histories.getOrPut(channelId) { MutableStateFlow(HistoryState()) }
+    private fun last(channelId: String) = lastMessages.getOrPut(channelId) { MutableStateFlow(null) }
+
+    /** チャンネルの最後の発言 (分からなければ null)。D-105 */
+    fun lastMessage(channelId: String): StateFlow<Message?> = last(channelId)
+
+    /**
+     * ホームの行の 2 段目 ([LastPreview])。送信者の名前・本文のメンションなどは、人やチャンネルの情報が届いたら引き直す。
+     * 引き直した結果が同じなら流さない (行を組み直さない)
+     */
+    fun lastPreview(channelId: String): Flow<LastPreview?> =
+        combine(last(channelId), users, channels, customEmoji, emojiReady) { m, u, c, e, _ -> m?.let { previewOf(it, me.value?.id, u, c, e) } }
+            .distinctUntilChanged()
+            // 人の情報が届くたびに、見えている行の数だけ文を作り直すので、メインスレッドの外で作る (レビューの指摘)。
+            // 初めの 1 こまは [lastPreviewNow] で出すので、空にならない
+            .flowOn(kotlinx.coroutines.Dispatchers.Default)
+
+    /** 標準絵文字の表 (起動時に裏で読む) が読み終わったら、もう一度流す。読む前に作った文の `:<code>` を、読んだ後に絵文字にするため */
+    private val emojiReady: Flow<Unit> = kotlinx.coroutines.flow.flow {
+        emit(Unit)
+        if (Emojis.now() == null) { Emojis.await(); emit(Unit) }
+    }
+
+    /** [lastPreview] の今の値 (画面に初めて出すときに、空の 1 こまを挟まないため) */
+    fun lastPreviewNow(channelId: String): LastPreview? =
+        lastMessages[channelId]?.value?.let { previewOf(it, me.value?.id, users.value, channels.value, customEmoji.value) }
+
+    /**
+     * 新しく知った発言 [m] で、最後の発言を進める (WebSocket の新着・自分の送信)。今のものより古ければ変えない。
+     * 送信中の仮のもの (D-071) は使わない (失敗すると消えるため。応答か WebSocket で本物が届いたら進む)
+     */
+    private fun noteLatest(m: Message) {
+        if (m.pending || m.id in deletedIds) return
+        last(m.channelId).update { cur -> if (cur == null || cur.id == m.id || !isAfter(cur.createdAt, m.createdAt)) m else cur }
+        ensureMentioned(m)
+    }
+
+    /**
+     * 履歴の一覧から、最後の発言を合わせる。最新側まで揃った一覧だけを見る。
+     * - 一覧の先頭が今のものより新しい (か同じ) なら、それにする
+     * - サーバーから取った一覧 (キャッシュでない) は、今のものより古くても置き換える。ただし今のものが、取りに行く前から持っていたもの
+     *   ([before]、同じ実体) のときだけ。離れている間に消されていた場合を直すため。取っている間に届いた新着 (応答には入っていない) で進んでいたら、
+     *   応答で戻さない (レビューの指摘。`loadNewer`・`jumpToMessage` は取り直しの控えを使わない)
+     * - キャッシュの一覧は、今のものより新しいときだけ使う
+     * - 消された発言 ([deletedIds]) は使わない (取っている間に消されたものが、消される前の応答に入っている)
+     * 一覧は更新の中で読む (読んでから書くまでに新着が来ても、やり直しで新着の入った一覧を読む)
+     */
+    private fun syncLast(channelId: String, before: Message?) {
+        val flow = histories[channelId] ?: return
+        last(channelId).update { cur ->
+            val s = flow.value
+            val settled = s.loaded && s.atEnd
+            val top = if (settled) s.messages.firstOrNull { !it.pending && it.id !in deletedIds } else null
+            val fetchedAndUnchanged = settled && !s.fromCache && cur != null && cur === before
+            when {
+                top == null -> if (fetchedAndUnchanged && s.messages.none { !it.pending }) null else cur
+                cur == null -> top
+                !isAfter(cur.createdAt, top.createdAt) -> top
+                fetchedAndUnchanged -> top
+                else -> cur
+            }
+        }
+        lastMessages[channelId]?.value?.let(::ensureMentioned)
+    }
+
+    /**
+     * 消された発言の id (最近のものだけ)。取っている間に消された発言が、消される前の応答から最後の発言に戻らないようにする (D-105)。
+     * 一覧そのものは今は戻ってしまう (別の Issue)
+     */
+    private val deletedIds: MutableSet<String> = java.util.Collections.synchronizedSet(
+        java.util.Collections.newSetFromMap(object : LinkedHashMap<String, Boolean>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 500
+        }),
+    )
+
+    /** 最後の発言の送信者・本文でメンションされた人を取りに行く (ホームの行で名前を出すため) */
+    private fun ensureMentioned(m: Message) {
+        ensureUser(m.userId)
+        if (m.content.contains("@<")) MENTION.findAll(m.content).forEach { ensureUser(it.groupValues[1]) }
+    }
     private fun lock(channelId: String) = historyLocks.getOrPut(channelId) { Mutex() }
 
     /**
@@ -175,7 +279,7 @@ class ChatStore(
      * 取り直しの結果を一覧に入れ、控えを終える。最新側まで取れた結果なら、間に届いた新着のうち一覧に無いものを先頭 (新しい側) に足す。
      * 先に結果を入れてから控えを外す。逆の順だと、外してから入れるまでの間に届いた新着が、古い一覧に足されて結果で上書きされる (#84 のレビュー)
      */
-    private fun applyFetched(channelId: String, flow: MutableStateFlow<HistoryState>, state: HistoryState) {
+    private fun applyFetched(channelId: String, flow: MutableStateFlow<HistoryState>, state: HistoryState, before: Message?) {
         // 送信中の仮のもの (D-071) は、最新側まで取れた結果なら先頭に残す。応答が来たら本物に置き換わる
         // ただし、結果に本物がもう入っていたら (つなぎ直しの取り直しで、応答より先にサーバーの保存が見えた) 外す。
         // 外さないと、応答が返るまで二重に見える (#118 のレビュー)。突き合わせるのは前の一覧に無かったものだけ
@@ -205,6 +309,7 @@ class ChatStore(
             }
         }
         arrivedWhileFetching.remove(channelId)
+        syncLast(channelId, before)
     }
 
     // ------------------------------------------------------------------
@@ -213,6 +318,7 @@ class ChatStore(
 
     /** ログイン直後・起動時に呼ぶ。Web 版 InitLoad と同じものを並列に取る */
     suspend fun initialLoad(userId: String) = coroutineScope {
+        Log.i(SYNC_TAG, "initialLoad: start t=${android.os.SystemClock.uptimeMillis()}")
         val tasks = listOf(
             async { me.value = api.userInfo(userId).also { putUser(it) } },
             async { serverConfig.value = api.serverConfig() },
@@ -230,6 +336,7 @@ class ChatStore(
             async { runCatching { mutedChannels.value = api.mutedChannels().map { it.channelId }.toSet() } },
         )
         tasks.awaitAll()
+        Log.i(SYNC_TAG, "initialLoad: end t=${android.os.SystemClock.uptimeMillis()}")
         startWs()
     }
 
@@ -330,9 +437,12 @@ class ChatStore(
             val msgs = v.messages.filterNot { it.pending }
             if (v.loaded && v.atEnd && msgs.isNotEmpty()) id to msgs.take(perChannel) else null
         }.toMap()
+        // 最後の発言は、行に出す分だけ残す (URL のプレビュー・リアクションは使わないので外す)
+        val lasts = lastMessages.mapNotNull { (id, f) -> f.value?.let { id to it.copy(urlPreviews = emptyList(), reactionSummary = emptyList()) } }.toMap()
         val needUsers = HashSet<String>().apply {
             hs.values.forEach { l -> l.forEach { add(it.userId) } }
             inbox.value.forEach { add(it.message.userId) }
+            lasts.values.forEach { m -> add(m.userId); MENTION.findAll(m.content).forEach { add(it.groupValues[1]) } }
         }
         val fileIds = hs.values.flatMap { l -> l.flatMap { m -> m.files.map { it.id } } }.toSet()
         return Snapshot(
@@ -341,7 +451,7 @@ class ChatStore(
             roles = roles.value.values.toList(), customEmoji = customEmoji.value,
             readTimes = readTimes.value, hasNew = hasNew.value, inbox = inbox.value.take(50),
             histories = hs, imageSizes = imageSizes.value.filterKeys { it in fileIds },
-            muted = mutedChannels.value.toList(),
+            muted = mutedChannels.value.toList(), lastMessages = lasts,
         )
     }
 
@@ -365,8 +475,10 @@ class ChatStore(
         // 保存した履歴には WebSocket の新着 (isPinned が付かない) も混ざるので、付いたものが 1 件でもあれば対応と見る。
         // 付いたものが無くても非対応とは決めない (古い版のアプリが保存したものかもしれない)。開いて取り直せば決まる
         if (s.histories.values.any { l -> l.any { it.isPinned != null } }) pinSupported.value = true
+        for ((id, m) in s.lastMessages) last(id).value = m
         for ((id, msgs) in s.histories) {
             hist(id).value = HistoryState(messages = msgs, atTop = false, atEnd = true, loaded = true, fromCache = true)
+            syncLast(id, before = null)
         }
     }
 
@@ -419,7 +531,7 @@ class ChatStore(
 
     /**
      * チャンネルを開く。未読み込みなら既読位置の周りを取得する。
-     * 既読位置より古い側を取り、未読があれば新しい側も続けて取る。
+     * 既読位置より古い側と新しい側を並べて取る (1 往復、D-096)。
      */
     suspend fun openChannel(channelId: String) {
         currentChannelId = channelId
@@ -429,22 +541,38 @@ class ChatStore(
         lock(channelId).withLock {
             if (flow.value.loaded && !flow.value.fromCache) return
             beginFetch(channelId)
+            val before = lastMessages[channelId]?.value
+            // 手がかり: 開いてから最新が出るまでの往復 (D-094)。e2e の slowLoad のログで読む
+            val t0 = android.os.SystemClock.uptimeMillis()
+            val cached = flow.value.loaded && flow.value.fromCache
+            Log.i(SYNC_TAG, "openChannel: fetch start t=$t0 cached=$cached")
+            if (cached) _refreshing.update { it + channelId }
             try {
-                val readTime = readTimes.value[channelId]
-                val r = api.history(channelId, messageTimeFrom = readTime?.takeIf { it.isNotEmpty() }, fetchLength = 30, direction = "older")
+                val readTime = readTimes.value[channelId]?.takeIf { it.isNotEmpty() }
+                // 既読の時刻から古い側と新しい側を並べて取り、1 往復にする (D-096)。サーバーは古い側を「時刻以前」、
+                // 新しい側を「時刻以後」で取るので、既読の時刻ちょうどのものは両方に入る (id で重ねない)。
+                // 既読の時刻が無ければ最新から古い側だけを取る (最新まで入るので新しい側は要らない)
+                val (r, newer) = coroutineScope {
+                    val older = async { api.history(channelId, messageTimeFrom = readTime, fetchLength = 30, direction = "older") }
+                    val newer = readTime?.let { async { api.history(channelId, messageTimeFrom = it, fetchLength = 30, direction = "newer") } }
+                    older.await() to newer?.await()
+                }
                 mergeSizes(r.imageDimensions)
                 notePinSupport(r.history)
                 var state = HistoryState(messages = r.history, atTop = r.atTop, atEnd = r.atEnd, loaded = true, version = flow.value.version + 1)
-                if (!r.atEnd && r.history.isNotEmpty()) {
-                    val newer = api.history(channelId, messageIdFrom = r.history.first().id, fetchLength = 30, direction = "newer")
+                // 最新まで届いたかは新しい側で決める (2 つの問い合わせの間に届いたものも新しい側に入る)。
+                // 古い側が空 (既読の時刻より前に何も無い) でも、新しい側を出す (直す前は古い側が空だと新しい側を取らなかった)
+                if (newer != null) {
                     mergeSizes(newer.imageDimensions)
                     notePinSupport(newer.history)
                     state = state.copy(messages = mergeNewer(state.messages, newer.history), atEnd = newer.atEnd)
                 }
-                applyFetched(channelId, flow, state)
+                applyFetched(channelId, flow, state, before)
+                Log.i(SYNC_TAG, "openChannel: fetch end ms=${android.os.SystemClock.uptimeMillis() - t0} requests=${if (newer == null) 1 else 2} parallel=true")
                 flow.value.messages.asSequence().map { it.userId }.distinct().forEach(::ensureUser)
             } finally {
                 arrivedWhileFetching.remove(channelId)
+                if (cached) _refreshing.update { it - channelId }
             }
         }
     }
@@ -470,11 +598,12 @@ class ChatStore(
         val flow = hist(channelId)
         lock(channelId).withLock {
             beginFetch(channelId)
+            val before = lastMessages[channelId]?.value
             try {
                 val r = api.history(channelId, fetchLength = 30, direction = "older")
                 mergeSizes(r.imageDimensions)
                 notePinSupport(r.history)
-                applyFetched(channelId, flow, HistoryState(messages = r.history, atTop = r.atTop, atEnd = r.atEnd, loaded = true, version = flow.value.version + 1))
+                applyFetched(channelId, flow, HistoryState(messages = r.history, atTop = r.atTop, atEnd = r.atEnd, loaded = true, version = flow.value.version + 1), before)
                 flow.value.messages.asSequence().map { it.userId }.distinct().forEach(::ensureUser)
             } finally {
                 arrivedWhileFetching.remove(channelId)
@@ -487,6 +616,7 @@ class ChatStore(
         val flow = hist(channelId)
         if (flow.value.messages.any { it.id == messageId }) return true
         return lock(channelId).withLock {
+            val before = lastMessages[channelId]?.value
             try {
                 val older = api.history(channelId, messageIdFrom = messageId, fetchLength = 30, direction = "older")
                 val newer = api.history(channelId, messageIdFrom = messageId, fetchLength = 30, direction = "newer")
@@ -496,6 +626,7 @@ class ChatStore(
                     messages = mergeNewer(older.history, newer.history),
                     atTop = older.atTop, atEnd = newer.atEnd, loaded = true, version = flow.value.version + 1,
                 )
+                syncLast(channelId, before)
                 flow.value.messages.forEach { ensureUser(it.userId) }
                 flow.value.messages.any { it.id == messageId }
             } catch (e: ApiException) {
@@ -548,6 +679,7 @@ class ChatStore(
                 flow.update { it.copy(loadingNewer = false) }
                 return
             }
+            val before = lastMessages[channelId]?.value
             try {
                 val r = api.history(channelId, messageIdFrom = newest.id, fetchLength = 30, direction = "newer")
                 mergeSizes(r.imageDimensions)
@@ -557,6 +689,7 @@ class ChatStore(
                     if (merged.size > MAX_IN_MEMORY) cur.copy(messages = merged.take(KEEP_AFTER_TRIM), atEnd = r.atEnd, atTop = false, loadingNewer = false, version = cur.version + 1)
                     else cur.copy(messages = merged, atEnd = r.atEnd, loadingNewer = false, version = cur.version + 1)
                 }
+                syncLast(channelId, before)
                 r.history.forEach { ensureUser(it.userId) }
             } catch (e: Exception) {
                 flow.update { it.copy(loadingNewer = false) }
@@ -732,6 +865,7 @@ class ChatStore(
     /** 送信の応答で届いた本物を一覧に入れる。仮のもの [localId] が残っていれば置き換える */
     private fun confirmSent(m: Message, localId: String?) {
         arrivedWhileFetching[m.channelId]?.add(m)
+        noteLatest(m)
         val flow = histories[m.channelId] ?: return
         flow.update { s ->
             val hasReal = s.messages.any { it.id == m.id }
@@ -855,8 +989,10 @@ class ChatStore(
                 val id = str(d, "messageId") ?: return
                 val ch = str(d, "channelId") ?: return
                 arrivedWhileFetching[ch]?.removeIf { it.id == id }
+                deletedIds += id
                 hist(ch).update { s -> s.copy(messages = s.messages.filterNot { it.id == id }, version = s.version + 1) }
                 inbox.update { l -> l.filterNot { it.message.id == id } }
+                onLastDeleted(ch, id)
             }
             "message::Pinned", "message::Unpinned" -> {
                 val id = str(d, "messageId") ?: return
@@ -915,6 +1051,7 @@ class ChatStore(
                 val id = str(d, "channelId") ?: return
                 me.update { u -> u?.copy(channelJoin = u.channelJoin.filterNot { it.channelId == id }) }
                 histories.remove(id)
+                lastMessages[id]?.value = null
                 hasNew.update { it - id }
             }
             "channel::UpdateChannel" -> {
@@ -926,6 +1063,7 @@ class ChatStore(
                 channels.update { l -> l.filterNot { it.id == id } }
                 me.update { u -> u?.copy(channelJoin = u.channelJoin.filterNot { it.channelId == id }) }
                 histories.remove(id)
+                lastMessages[id]?.value = null
             }
             "user::Connected" -> (d as? JsonPrimitive)?.contentOrNull?.let { id -> online.update { it + id } }
             "user::Disconnected" -> (d as? JsonPrimitive)?.contentOrNull?.let { id -> if (id != me.value?.id) online.update { it - id } }
@@ -991,6 +1129,8 @@ class ChatStore(
     fun addMessage(m: Message) {
         // 取り直しの最中なら控えておく。結果に入っていなければ、取り直しの終わりに足す (#84)
         arrivedWhileFetching[m.channelId]?.add(m)
+        // 最後の発言は、履歴を持たない (開いたことのない) チャンネルの分も進める (D-105)
+        noteLatest(m)
         val flow = histories[m.channelId] ?: return
         val myId = me.value?.id
         flow.update { s ->
@@ -1045,15 +1185,24 @@ class ChatStore(
             val i = s.messages.indexOfFirst { it.id == id }
             if (i < 0) s else s.copy(messages = s.messages.toMutableList().also { it[i] = f(it[i]) }, version = s.version + 1)
         }
+        lastMessages[channelId]?.update { if (it?.id == id) f(it) else it }
         inbox.update { l -> if (l.none { it.message.id == id }) l else l.map { if (it.message.id == id) it.copy(message = f(it.message)) else it } }
     }
 
-    /** 通知用に、メンション・チャンネルリンクを名前に置き換えた文 */
-    fun plainText(content: String): String {
-        if (content.startsWith("{") && content.contains("messageTerm")) return "システムメッセージ"
-        return MENTION.replace(content) { mr -> "@" + (users.value[mr.groupValues[1]]?.displayName ?: "不明なユーザー") }
-            .let { CHANNEL.replace(it) { mr -> "#" + (channels.value.firstOrNull { c -> c.id == mr.groupValues[1] }?.name ?: "不明なチャンネル") } }
+    /**
+     * 最後の発言 [id] が消されたとき (D-105)。手元の履歴 (最新側まで揃ったもの) に次の発言があれば、それを最後にする。
+     * 無ければ空にする (行の 2 段目を空にする。消された発言の本文は出さない)
+     */
+    private fun onLastDeleted(channelId: String, id: String) {
+        val flow = lastMessages[channelId] ?: return
+        flow.update { cur ->
+            if (cur?.id != id) cur
+            else histories[channelId]?.value?.takeIf { it.loaded && it.atEnd }?.messages?.firstOrNull { !it.pending && it.id != id && it.id !in deletedIds }
+        }
     }
+
+    /** 通知用に、メンション・チャンネルリンクを名前に置き換えた文 */
+    fun plainText(content: String): String = plainTextOf(content, users.value, channels.value, customEmoji.value)
 
     companion object {
         private const val TAG = "ChatStore"
@@ -1066,5 +1215,57 @@ class ChatStore(
         private val CHANNEL = Regex("#<([a-zA-Z0-9-]+)>")
 
         fun isAfter(a: String, b: String): Boolean = runCatching { Instant.parse(a).isAfter(Instant.parse(b)) }.getOrDefault(a > b)
+
+        /** [plainText] の中身。人・チャンネル・絵文字の一覧を引数で受ける ([previewOf] が、届いた一覧で引き直すため) */
+        fun plainTextOf(content: String, users: Map<String, User>, channels: List<Channel>, customEmoji: List<CustomEmoji>): String {
+            if (content.startsWith("{") && content.contains("messageTerm")) return "システムメッセージ"
+            return MENTION.replace(content) { mr -> "@" + (users[mr.groupValues[1]]?.displayName ?: "不明なユーザー") }
+                .let { CHANNEL.replace(it) { mr -> "#" + (channels.firstOrNull { c -> c.id == mr.groupValues[1] }?.name ?: "不明なチャンネル") } }
+                .let { emojiPlain(it, customEmoji) }
+        }
+
+        /**
+         * 本文の `:<code>` を素の文字にする (通知・返信元・コピーなど。D-095)。標準絵文字は Unicode の文字、
+         * カスタム絵文字は `:code:`、解決できないものは `:<code>` のまま (本文の描画と同じ)
+         */
+        private fun emojiPlain(text: String, customEmoji: List<CustomEmoji>): String {
+            if (!text.contains(":<")) return text
+            val customs = Emojis.customIndex(customEmoji.map { it.code })
+            return MessageParser.EMOJI.replace(text) { mr ->
+                when (val e = Emojis.resolve(mr.groupValues[1], customs)) {
+                    is InlineEmoji.Custom -> ":${e.code}:"
+                    is InlineEmoji.Unicode -> e.char
+                    null -> mr.value
+                }
+            }
+        }
+
+        /**
+         * ホームの行の 2 段目を作る (D-105)。
+         * - システムメッセージ: 送信者を付けず、チャンネルの画面と同じ文 (「○○さんがチャンネルへ参加しました！」)
+         * - 添付だけの発言: 「[画像]」「[ファイル] 名前」「[画像 3 件]」「[ファイル 3 件]」
+         * - 本文: メンション・チャンネル・絵文字を本文の表示と同じく名前にし、メッセージへのリンクは「[リンク]」にし、改行を空白にする
+         * - 送信者: 自分なら「あなた」、まだ分からない人は付けない (届いたら付く)
+         */
+        fun previewOf(m: Message, myId: String?, users: Map<String, User>, channels: List<Channel>, customEmoji: List<CustomEmoji>): LastPreview {
+            val system = if (m.isSystemMessage || (m.content.startsWith("{") && m.content.contains("messageTerm")))
+                runCatching { AppJson.decodeFromString(SystemMessageBody.serializer(), m.content) }.getOrNull() else null
+            if (system != null || m.isSystemMessage) {
+                val name = system?.targetUserId?.let { users[it]?.name } ?: "誰か"
+                return LastPreview(null, name + (system?.suffix ?: " (システムメッセージ)"), m.createdAt)
+            }
+            val text = when {
+                m.content.isNotBlank() -> plainTextOf(MessageParser.MESSAGE_LINK.replace(m.content, "[リンク]"), users, channels, customEmoji)
+                    .replace(WHITESPACE, " ").trim()
+                m.files.isEmpty() -> ""
+                m.files.size == 1 -> m.files[0].let { if (it.isImage) "[画像]" else "[ファイル] ${it.actualFileName}" }
+                m.files.all { it.isImage } -> "[画像 ${m.files.size} 件]"
+                else -> "[ファイル ${m.files.size} 件]"
+            }
+            val sender = if (m.userId == myId) "あなた" else users[m.userId]?.displayName
+            return LastPreview(sender, text, m.createdAt)
+        }
+
+        private val WHITESPACE = Regex("""\s+""")
     }
 }

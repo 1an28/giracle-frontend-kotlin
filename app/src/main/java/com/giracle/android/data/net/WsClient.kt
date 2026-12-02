@@ -68,6 +68,14 @@ class WsClient(
      */
     private val lock = Any()
 
+    /**
+     * WebSocket だけの Dispatcher を持つ (接続の置き場・Cookie・記録などは [client] と同じ)。
+     * OkHttp の WebSocket は、つながっている間ずっと Dispatcher の 1 件として残り、同じサーバーへの同時の上限
+     * ([MAX_REQUESTS_PER_HOST]) の枠を 1 つ持ち続ける。共有すると、起動時に問い合わせが 16 件出たとき、
+     * 16 件目が前の 1 件が終わるまで 1 往復ぶん待った (D-099)
+     */
+    private val wsClient: OkHttpClient = client.newBuilder().dispatcher(okhttp3.Dispatcher()).build()
+
     fun start(): Unit = synchronized(lock) {
         wanted = true
         if (socket == null && _state.value != State.Connecting) {
@@ -119,7 +127,7 @@ class WsClient(
             .url(ep.wsUrl)
             .header("Origin", ep.originHeader)
             .build()
-        val s = client.newWebSocket(req, Listener())
+        val s = wsClient.newWebSocket(req, Listener())
         socket = s
         // 固まった試みの見張り。取り消すと onFailure が呼ばれ、onEnd から待ち時間を置いてつなぎ直す
         watchdogJob?.cancel()
