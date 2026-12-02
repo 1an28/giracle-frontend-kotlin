@@ -144,6 +144,17 @@ class AppGraph(context: Context) {
      * 捨てると、回線が戻った直後の読み込みが失敗し、その間に WebSocket がつながり終えていた場合に、次のきっかけが来なくなる
      */
     private val retryAfterLoad = java.util.concurrent.atomic.AtomicBoolean(false)
+    /**
+     * 回線の失敗で読み込みが失敗したときの、時間をおいたやり直し (#218、D-110)。待っている間だけ持つ。
+     * 次の読み込みが始まったら・ログアウトしたら取り消す。触るのは synchronized(this) の中だけ
+     */
+    private var autoRetryJob: kotlinx.coroutines.Job? = null
+    /** 動いている読み込みが、黙って動かしている自動のやり直しか。触るのは synchronized(this) の中だけ */
+    private var loadQuiet = false
+    /** 続けて自動でやり直した回数。読み込みの成功と、外からのきっかけ ([retryLoad]) で 0 に戻す。触るのは synchronized(this) の中だけ */
+    private var autoRetryCount = 0
+    /** 自動のやり直しまでの待ち時間 (D-110)。テストで縮めるために書き換えられる */
+    internal var autoRetryDelaysMs: List<Long> = AUTO_RETRY_DELAYS_MS
 
     private var snapshotJob: kotlinx.coroutines.Job? = null
     // init の中で起こす処理から使うので、init より前に置く
@@ -243,19 +254,35 @@ class AppGraph(context: Context) {
         signIn(username, password)
     }
 
-    /** 読み込みを始める。もう動いていれば、それを返す (2 つ走らせない。そのかわり、失敗したらもう 1 回やり直す印を付ける) */
-    private fun startLoad(userId: String, before: kotlinx.coroutines.Job? = null): kotlinx.coroutines.Job = synchronized(this) {
+    /**
+     * 読み込みを始める。もう動いていれば、それを返す (2 つ走らせない。そのかわり、失敗したらもう 1 回やり直す印を付ける)。
+     * [quiet] は時間をおいた自動のやり直し (D-110)。やり直し中の表示 ([loading]) を出さない
+     * (前回の内容や失敗の表示を出している画面を、数秒ごとに「つないでいます…」と切り替えてちらつかせないため)
+     */
+    private fun startLoad(userId: String, before: kotlinx.coroutines.Job? = null, quiet: Boolean = false): kotlinx.coroutines.Job = synchronized(this) {
         loadJob?.takeIf { it.isActive }?.let {
-            retryAfterLoad.set(true)
-            return it
+            if (quiet) return it
+            if (!loadQuiet) {
+                retryAfterLoad.set(true)
+                return it
+            }
+            // 黙って動いている自動のやり直しに、つながりそうだという知らせ・利用者の操作が来たら、取り消して始め直す。
+            // 圏外の間に始めた試みは接続の時間切れ (10 秒) を待っていることがあり、それに付くと復帰が遅れるため。
+            // 取り消した読み込みの後始末は、loadJob が替わっているので何もしない (下の finally)
+            it.cancel()
         }
         retryAfterLoad.set(false)
-        _loading.value = true
+        loadQuiet = quiet
+        // 待っている自動のやり直しは要らなくなる (この読み込みが失敗したら、そこから数え直して積む)
+        autoRetryJob?.cancel()
+        autoRetryJob = null
+        if (!quiet) _loading.value = true
         lateinit var job: kotlinx.coroutines.Job
         job = scope.launch {
+            var retryable = false
             try {
                 before?.join() // 前回の内容を出し終えてから最新に置き換える (逆になると古い内容で上書きされる)
-                loadSession(userId)
+                retryable = loadSession(userId)
             } finally {
                 // 「動いている」をやめることと、最中に来たきっかけでやり直すかの判断を、同じロックの中で行う。
                 // 分けると、判断の後・終わる前に来たきっかけが、終わりかけの読み込みに付いたまま捨てられる (レビューで見つけた)。
@@ -264,7 +291,13 @@ class AppGraph(context: Context) {
                     if (loadJob !== job) return@synchronized false
                     loadJob = null
                     _loading.value = false
-                    retryAfterLoad.getAndSet(false) && !job.isCancelled && (_phase.value as? AppPhase.SignedIn)?.error != null
+                    val failed = !job.isCancelled && (_phase.value as? AppPhase.SignedIn)?.error != null
+                    when {
+                        retryAfterLoad.getAndSet(false) && failed -> true
+                        // 回線の失敗なら、きっかけを待たずに間をおいてやり直す (#218)
+                        failed && retryable -> { scheduleAutoRetry(userId); false }
+                        else -> false
+                    }
                 }
                 if (again) startLoad(userId)
             }
@@ -273,25 +306,66 @@ class AppGraph(context: Context) {
         job
     }
 
-    private suspend fun loadSession(userId: String) {
+    /**
+     * 回線の失敗で読み込みが失敗したら、間をおいてやり直す (#218、D-110)。待ち時間は [autoRetryDelaysMs] の順に延ばし、
+     * 使い切ったら止める (その後は回線の復帰・前面・WebSocket の接続・「再試行」のきっかけでやり直す)。
+     * 以前はきっかけが来なければやり直さず、ログインの直後に 1 件つながらなかっただけで、リアルタイムの受信が始まらないままになった。
+     * synchronized(this) の中で呼ぶ
+     */
+    private fun scheduleAutoRetry(userId: String) {
+        val delays = autoRetryDelaysMs
+        if (autoRetryCount >= delays.size) {
+            android.util.Log.i(LOAD_TAG, "auto retry: gave up after $autoRetryCount")
+            return
+        }
+        // 多くの端末がサーバーの復帰に合わせて一斉に来ないよう、待ち時間を ±25% ずらす (Signal の BackoffUtil と同じ幅)
+        val wait = (delays[autoRetryCount++] * kotlin.random.Random.nextDouble(0.75, 1.25)).toLong()
+        android.util.Log.i(LOAD_TAG, "auto retry #$autoRetryCount in ${wait}ms")
+        autoRetryJob = scope.launch {
+            kotlinx.coroutines.delay(wait)
+            val self = currentCoroutineContext()[kotlinx.coroutines.Job]
+            synchronized(this@AppGraph) {
+                // 待ち終えた直後に、ほかの読み込みが始まって取り消されていたら何もしない (そちらが失敗すれば、新しく積み直している)
+                if (autoRetryJob !== self) return@launch
+                autoRetryJob = null
+                // 背面にいて常時接続でもなければ、ここではやり直さない (電池。前面に戻ったら onStart がやり直す)
+                if (!inForeground && !prefs.settings.value.keepConnection) return@launch
+                val p = _phase.value as? AppPhase.SignedIn ?: return@launch
+                if (p.userId == userId && p.error != null) startLoad(userId, quiet = true)
+            }
+        }
+    }
+
+    /** 読み込む。時間をおけば直りうる失敗 (回線の失敗・5xx) なら true を返す (自動でやり直す、D-110) */
+    private suspend fun loadSession(userId: String): Boolean {
         try {
             store.initialLoad(userId)
             // ログアウトで取り消されていたら、前のユーザーの状態を書き戻さない (取り消しは次の中断点まで効かないため)
             currentCoroutineContext().ensureActive()
             _phase.value = AppPhase.SignedIn(userId, ready = true)
+            synchronized(this) { autoRetryCount = 0 }
             // サーバーに届くと分かったので、送信待ちも送る。WebSocket がつながらなくても送れるように (#101)
             flushOutbox()
             // 開いているチャンネルが前回の内容のまま (圏外で開いて取り直せなかった) なら、ここで最新にする (#82)
             store.refreshOpenChannel()
+            return false
         } catch (e: ApiException) {
             currentCoroutineContext().ensureActive()
             if (e.isUnauthorized) signOutLocal()
             else _phase.value = AppPhase.SignedIn(userId, ready = false, error = e.body.ifBlank { e.message })
+            // 4xx は待っても直らないので、今までどおりきっかけを待つ。5xx (中継の 502 など) はサーバーが戻れば直る
+            return e.code >= 500
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e // 取り消しは失敗ではない
+        } catch (e: java.io.IOException) {
+            // 回線の失敗 (つながらない・時間切れ・途中で切れた)。ApiException もこの仲間なので、上で先に受ける
+            currentCoroutineContext().ensureActive()
+            _phase.value = AppPhase.SignedIn(userId, ready = false, error = e.message ?: e.toString())
+            return true
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             _phase.value = AppPhase.SignedIn(userId, ready = false, error = e.message ?: e.toString())
+            return false
         }
     }
 
@@ -315,6 +389,8 @@ class AppGraph(context: Context) {
     fun retryLoad() {
         val p = _phase.value as? AppPhase.SignedIn ?: return
         if (p.ready) return
+        // 外からのきっかけ (つながりそうだという知らせ・利用者の操作) なので、自動のやり直しの数を数え直す (D-110)
+        synchronized(this) { autoRetryCount = 0 }
         startLoad(p.userId)
     }
 
@@ -346,6 +422,9 @@ class AppGraph(context: Context) {
             loadJob?.cancel()
             loadJob = null
             _loading.value = false
+            autoRetryJob?.cancel()
+            autoRetryJob = null
+            autoRetryCount = 0
         }
         store.stop()
         prefs.clearSession()
@@ -363,5 +442,11 @@ class AppGraph(context: Context) {
     companion object {
         const val DEFAULT_SERVER = "http://localhost"
         const val UNCAUGHT_TAG = "GiracleUncaught"
+        private const val LOAD_TAG = "GiracleLoad"
+        /**
+         * 読み込みが回線の失敗で失敗したときの、自動のやり直しまでの待ち時間 (#218、D-110)。8 回・合わせて約 4 分で止める。
+         * 1 回のやり直しは問い合わせ 10 件なので、サーバーが落ちたままでも 80 件で止まる
+         */
+        val AUTO_RETRY_DELAYS_MS = listOf(2_000L, 4_000L, 8_000L, 16_000L, 32_000L, 60_000L, 60_000L, 60_000L)
     }
 }
