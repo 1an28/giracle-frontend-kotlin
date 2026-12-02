@@ -564,7 +564,7 @@ class UiScreenshotTest {
             // ミュートの印は名前の後ろに出る (見た目の確認用)
             runBlocking { graph.store.setMuted(c, true) }
             waitFor(hasContentDescription("ミュート中"))
-            shot("13_home_last_message")
+            shot("18_home_last_message")
 
             // 行の高さは、手元に何も無い c も同じ (1dp 未満の差は許す。日本語の字形の行の高さが、空の行とわずかに違う。
             // 2026-12-02 に手元で 121px / 120px (xhdpi) だった)

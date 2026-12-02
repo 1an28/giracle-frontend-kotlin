@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -195,6 +196,9 @@ class ChatStore(
     fun lastPreview(channelId: String): Flow<LastPreview?> =
         combine(last(channelId), users, channels, customEmoji, emojiReady) { m, u, c, e, _ -> m?.let { previewOf(it, me.value?.id, u, c, e) } }
             .distinctUntilChanged()
+            // 人の情報が届くたびに、見えている行の数だけ文を作り直すので、メインスレッドの外で作る (レビューの指摘)。
+            // 初めの 1 こまは [lastPreviewNow] で出すので、空にならない
+            .flowOn(kotlinx.coroutines.Dispatchers.Default)
 
     /** 標準絵文字の表 (起動時に裏で読む) が読み終わったら、もう一度流す。読む前に作った文の `:<code>` を、読んだ後に絵文字にするため */
     private val emojiReady: Flow<Unit> = kotlinx.coroutines.flow.flow {
@@ -211,31 +215,48 @@ class ChatStore(
      * 送信中の仮のもの (D-071) は使わない (失敗すると消えるため。応答か WebSocket で本物が届いたら進む)
      */
     private fun noteLatest(m: Message) {
-        if (m.pending) return
+        if (m.pending || m.id in deletedIds) return
         last(m.channelId).update { cur -> if (cur == null || cur.id == m.id || !isAfter(cur.createdAt, m.createdAt)) m else cur }
         ensureMentioned(m)
     }
 
     /**
      * 履歴の一覧から、最後の発言を合わせる。最新側まで揃った一覧だけを見る。
-     * サーバーから取ったばかりの一覧 (キャッシュでない) は正しいので、今のものより古くても置き換える
-     * (つながっていない間に、最後の発言が消されていた場合)。キャッシュの一覧は、今のものより新しいときだけ使う。
+     * - 一覧の先頭が今のものより新しい (か同じ) なら、それにする
+     * - サーバーから取った一覧 (キャッシュでない) は、今のものより古くても置き換える。ただし今のものが、取りに行く前から持っていたもの
+     *   ([before]、同じ実体) のときだけ。離れている間に消されていた場合を直すため。取っている間に届いた新着 (応答には入っていない) で進んでいたら、
+     *   応答で戻さない (レビューの指摘。`loadNewer`・`jumpToMessage` は取り直しの控えを使わない)
+     * - キャッシュの一覧は、今のものより新しいときだけ使う
+     * - 消された発言 ([deletedIds]) は使わない (取っている間に消されたものが、消される前の応答に入っている)
      * 一覧は更新の中で読む (読んでから書くまでに新着が来ても、やり直しで新着の入った一覧を読む)
      */
-    private fun syncLast(channelId: String) {
+    private fun syncLast(channelId: String, before: Message?) {
         val flow = histories[channelId] ?: return
         last(channelId).update { cur ->
             val s = flow.value
-            val top = if (s.loaded && s.atEnd) s.messages.firstOrNull { !it.pending } else null
+            val settled = s.loaded && s.atEnd
+            val top = if (settled) s.messages.firstOrNull { !it.pending && it.id !in deletedIds } else null
+            val fetchedAndUnchanged = settled && !s.fromCache && cur != null && cur === before
             when {
-                top == null -> cur
-                cur == null || !s.fromCache -> top
+                top == null -> if (fetchedAndUnchanged && s.messages.none { !it.pending }) null else cur
+                cur == null -> top
                 !isAfter(cur.createdAt, top.createdAt) -> top
+                fetchedAndUnchanged -> top
                 else -> cur
             }
         }
         lastMessages[channelId]?.value?.let(::ensureMentioned)
     }
+
+    /**
+     * 消された発言の id (最近のものだけ)。取っている間に消された発言が、消される前の応答から最後の発言に戻らないようにする (D-105)。
+     * 一覧そのものは今は戻ってしまう (別の Issue)
+     */
+    private val deletedIds: MutableSet<String> = java.util.Collections.synchronizedSet(
+        java.util.Collections.newSetFromMap(object : LinkedHashMap<String, Boolean>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 500
+        }),
+    )
 
     /** 最後の発言の送信者・本文でメンションされた人を取りに行く (ホームの行で名前を出すため) */
     private fun ensureMentioned(m: Message) {
@@ -258,7 +279,7 @@ class ChatStore(
      * 取り直しの結果を一覧に入れ、控えを終える。最新側まで取れた結果なら、間に届いた新着のうち一覧に無いものを先頭 (新しい側) に足す。
      * 先に結果を入れてから控えを外す。逆の順だと、外してから入れるまでの間に届いた新着が、古い一覧に足されて結果で上書きされる (#84 のレビュー)
      */
-    private fun applyFetched(channelId: String, flow: MutableStateFlow<HistoryState>, state: HistoryState) {
+    private fun applyFetched(channelId: String, flow: MutableStateFlow<HistoryState>, state: HistoryState, before: Message?) {
         // 送信中の仮のもの (D-071) は、最新側まで取れた結果なら先頭に残す。応答が来たら本物に置き換わる
         // ただし、結果に本物がもう入っていたら (つなぎ直しの取り直しで、応答より先にサーバーの保存が見えた) 外す。
         // 外さないと、応答が返るまで二重に見える (#118 のレビュー)。突き合わせるのは前の一覧に無かったものだけ
@@ -288,7 +309,7 @@ class ChatStore(
             }
         }
         arrivedWhileFetching.remove(channelId)
-        syncLast(channelId)
+        syncLast(channelId, before)
     }
 
     // ------------------------------------------------------------------
@@ -457,7 +478,7 @@ class ChatStore(
         for ((id, m) in s.lastMessages) last(id).value = m
         for ((id, msgs) in s.histories) {
             hist(id).value = HistoryState(messages = msgs, atTop = false, atEnd = true, loaded = true, fromCache = true)
-            syncLast(id)
+            syncLast(id, before = null)
         }
     }
 
@@ -520,6 +541,7 @@ class ChatStore(
         lock(channelId).withLock {
             if (flow.value.loaded && !flow.value.fromCache) return
             beginFetch(channelId)
+            val before = lastMessages[channelId]?.value
             // 手がかり: 開いてから最新が出るまでの往復 (D-094)。e2e の slowLoad のログで読む
             val t0 = android.os.SystemClock.uptimeMillis()
             val cached = flow.value.loaded && flow.value.fromCache
@@ -545,7 +567,7 @@ class ChatStore(
                     notePinSupport(newer.history)
                     state = state.copy(messages = mergeNewer(state.messages, newer.history), atEnd = newer.atEnd)
                 }
-                applyFetched(channelId, flow, state)
+                applyFetched(channelId, flow, state, before)
                 Log.i(SYNC_TAG, "openChannel: fetch end ms=${android.os.SystemClock.uptimeMillis() - t0} requests=${if (newer == null) 1 else 2} parallel=true")
                 flow.value.messages.asSequence().map { it.userId }.distinct().forEach(::ensureUser)
             } finally {
@@ -576,11 +598,12 @@ class ChatStore(
         val flow = hist(channelId)
         lock(channelId).withLock {
             beginFetch(channelId)
+            val before = lastMessages[channelId]?.value
             try {
                 val r = api.history(channelId, fetchLength = 30, direction = "older")
                 mergeSizes(r.imageDimensions)
                 notePinSupport(r.history)
-                applyFetched(channelId, flow, HistoryState(messages = r.history, atTop = r.atTop, atEnd = r.atEnd, loaded = true, version = flow.value.version + 1))
+                applyFetched(channelId, flow, HistoryState(messages = r.history, atTop = r.atTop, atEnd = r.atEnd, loaded = true, version = flow.value.version + 1), before)
                 flow.value.messages.asSequence().map { it.userId }.distinct().forEach(::ensureUser)
             } finally {
                 arrivedWhileFetching.remove(channelId)
@@ -593,6 +616,7 @@ class ChatStore(
         val flow = hist(channelId)
         if (flow.value.messages.any { it.id == messageId }) return true
         return lock(channelId).withLock {
+            val before = lastMessages[channelId]?.value
             try {
                 val older = api.history(channelId, messageIdFrom = messageId, fetchLength = 30, direction = "older")
                 val newer = api.history(channelId, messageIdFrom = messageId, fetchLength = 30, direction = "newer")
@@ -602,7 +626,7 @@ class ChatStore(
                     messages = mergeNewer(older.history, newer.history),
                     atTop = older.atTop, atEnd = newer.atEnd, loaded = true, version = flow.value.version + 1,
                 )
-                syncLast(channelId)
+                syncLast(channelId, before)
                 flow.value.messages.forEach { ensureUser(it.userId) }
                 flow.value.messages.any { it.id == messageId }
             } catch (e: ApiException) {
@@ -655,6 +679,7 @@ class ChatStore(
                 flow.update { it.copy(loadingNewer = false) }
                 return
             }
+            val before = lastMessages[channelId]?.value
             try {
                 val r = api.history(channelId, messageIdFrom = newest.id, fetchLength = 30, direction = "newer")
                 mergeSizes(r.imageDimensions)
@@ -664,7 +689,7 @@ class ChatStore(
                     if (merged.size > MAX_IN_MEMORY) cur.copy(messages = merged.take(KEEP_AFTER_TRIM), atEnd = r.atEnd, atTop = false, loadingNewer = false, version = cur.version + 1)
                     else cur.copy(messages = merged, atEnd = r.atEnd, loadingNewer = false, version = cur.version + 1)
                 }
-                syncLast(channelId)
+                syncLast(channelId, before)
                 r.history.forEach { ensureUser(it.userId) }
             } catch (e: Exception) {
                 flow.update { it.copy(loadingNewer = false) }
@@ -964,6 +989,7 @@ class ChatStore(
                 val id = str(d, "messageId") ?: return
                 val ch = str(d, "channelId") ?: return
                 arrivedWhileFetching[ch]?.removeIf { it.id == id }
+                deletedIds += id
                 hist(ch).update { s -> s.copy(messages = s.messages.filterNot { it.id == id }, version = s.version + 1) }
                 inbox.update { l -> l.filterNot { it.message.id == id } }
                 onLastDeleted(ch, id)
@@ -1171,7 +1197,7 @@ class ChatStore(
         val flow = lastMessages[channelId] ?: return
         flow.update { cur ->
             if (cur?.id != id) cur
-            else histories[channelId]?.value?.takeIf { it.loaded && it.atEnd }?.messages?.firstOrNull { !it.pending && it.id != id }
+            else histories[channelId]?.value?.takeIf { it.loaded && it.atEnd }?.messages?.firstOrNull { !it.pending && it.id != id && it.id !in deletedIds }
         }
     }
 

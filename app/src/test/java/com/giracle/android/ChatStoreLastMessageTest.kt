@@ -19,6 +19,7 @@ import com.giracle.android.data.net.buildOkHttp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -56,7 +57,16 @@ class ChatStoreLastMessageTest {
     private val server = MockWebServer()
 
     /** チャンネルごとに、履歴の問い合わせに返す id (新しい順に並べて返す)。最新まで (atEnd) として返す */
-    private val serverHistory = mutableMapOf<String, List<Int>>()
+    private val serverHistory = java.util.concurrent.ConcurrentHashMap<String, List<Int>>()
+
+    /**
+     * 履歴の問い合わせを止める門 (取り直しの最中に新着・削除が届く場合を作る)。[historyEntered] は止まった問い合わせの数を数える。
+     * 応答の中身は、止まる前 (問い合わせが届いた時点) の [serverHistory] で作る
+     */
+    @Volatile private var historyGate: java.util.concurrent.CountDownLatch? = null
+    private val historyEntered = java.util.concurrent.Semaphore(0)
+    /** 門で止める問い合わせ (本文で選ぶ)。既定はすべて */
+    @Volatile private var gateIf: (String) -> Boolean = { true }
 
     @After fun tearDown() {
         scope.cancel()
@@ -85,6 +95,8 @@ class ChatStoreLastMessageTest {
                         val ch = path.substringAfterLast("/")
                         val history = serverHistory[ch].orEmpty().sortedDescending()
                             .joinToString(",") { AppJson.encodeToString(Message.serializer(), msg(it, ch)) }
+                        val reqBody = request.body?.utf8().orEmpty()
+                        historyGate?.takeIf { gateIf(reqBody) }?.let { g -> historyEntered.release(); check(g.await(10, java.util.concurrent.TimeUnit.SECONDS)) { "門が開かない" } }
                         """{"message":"ok","data":{"history":[$history],"atTop":true,"atEnd":true}}"""
                     }
                     path.contains("message/send") -> {
@@ -160,6 +172,42 @@ class ChatStoreLastMessageTest {
         )
         assertEquals("9", store.lastId())
         withTimeout(10_000) { store.openChannel("ch") }
+        assertEquals("2", store.lastId())
+    }
+
+    /**
+     * 取っている間に届いた新着を、届く前の応答で戻さない (レビューの指摘)。`jumpToMessage` (と `loadNewer`) は取り直しの控えを使わず、
+     * 最新側まで揃っていない一覧には新着を足さないので、応答の先頭は新着より古い
+     */
+    @Test fun newMessageDuringFetchIsNotOverwritten() = runBlocking {
+        serverHistory["ch"] = listOf(1, 2, 3)
+        val store = store()
+        gateIf = { it.contains("\"newer\"") }
+        val gate = java.util.concurrent.CountDownLatch(1).also { historyGate = it }
+        val job = kotlinx.coroutines.CoroutineScope(Dispatchers.Default).async { store.jumpToMessage("ch", "2") }
+        // 新しい側 (最新まで) の問い合わせが止まってから、新着を流す
+        check(historyEntered.tryAcquire(1, 10, java.util.concurrent.TimeUnit.SECONDS))
+        store.wsNew(msg(9))
+        assertEquals("9", store.lastId())
+        gate.countDown()
+        withTimeout(10_000) { job.await() }
+        assertEquals("9", store.lastId())
+    }
+
+    /** 取り直している間に最後の発言が消されたら、消される前の応答で戻さない (レビューの指摘) */
+    @Test fun deletedDuringFetchIsNotRestored() = runBlocking {
+        serverHistory["ch"] = listOf(1, 2, 3)
+        val store = store()
+        withTimeout(10_000) { store.openChannel("ch") }
+        assertEquals("3", store.lastId())
+        val gate = java.util.concurrent.CountDownLatch(1).also { historyGate = it }
+        val job = kotlinx.coroutines.CoroutineScope(Dispatchers.Default).async { store.jumpToLatest("ch") }
+        check(historyEntered.tryAcquire(1, 10, java.util.concurrent.TimeUnit.SECONDS))
+        store.ws("message::MessageDeleted", buildJsonObject { put("messageId", "3"); put("channelId", "ch") })
+        assertEquals("2", store.lastId())
+        gate.countDown()
+        withTimeout(10_000) { job.await() }
+        println("deletedDuringFetch: history=${store.history("ch").value.messages.map { it.id }}")
         assertEquals("2", store.lastId())
     }
 
