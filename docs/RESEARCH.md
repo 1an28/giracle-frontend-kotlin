@@ -378,3 +378,14 @@ CLAUDE.md には「本番には開発環境からつながらない」とあっ�
   このアプリの画面のテスト (`UiScreenshotTest`) は Robolectric なので入れられない。使うなら CI のエミュレータで動く計測器のテスト (androidTest) を新しく作ることになる。押せる範囲は既に `TouchTargetCheckTest` で見ている
 - コードで見たこと: アイコンボタンの多くにはラベルがある。メッセージの行は `combinedClickable(onClick = {}, onLongClick = …)` で、押しても何もしない「押す」が付き、長押しで何が起きるかの説明 (`onLongClickLabel`) が無い
 - 確かめていないこと: TalkBack で、メッセージの行・リアクション・すべらせて返す動きが読み上げ・操作できるか
+
+### ミュートしたチャンネルでも、自分宛ての数は出すか・未読の印と並べるか (#212、D-107)
+
+入り口: 「自分宛ての数のバッジは、ミュートしたら当然消える」と思っていた。Issue には「良いとされるアプリの多くはミュートでもメンションは数える」とあったが、確かめていなかった。
+
+- 確かめたこと (2026-12-02、公式の説明を自分で開いた): Slack は、ミュートした会話でも、メンション・DM があれば数のバッジが出る (「Mute channels and direct messages」)。
+  未読は名前を太字にし、メンションは数のバッジ (「Guide to Slack notifications」)。つまり太字とバッジが並ぶ。
+  Element は逆で、部屋のミュートはメンションも通知しない (「Mute: You won't be notified, even if your name or a keyword is mentioned.」。docs.element.io の Notification Settings)。
+  「多くのアプリがミュートでもメンションを数える」は 2 つのうち 1 つにしか当たらない。
+- 確かめられなかったこと: Discord の公式の説明は、ブラウザ (Playwright の Chromium) でも Cloudflare に止められて読めなかった (3 本とも本文 267 文字)。検索の要約はあるが根拠にしない。
+- 決めたこと: D-107 (Slack に寄せる。このアプリでは、ミュート中の自分宛ても受信箱に入り (手元のサーバーで確かめた)、「通知」の行の合計に入るため、行も合わせる)。

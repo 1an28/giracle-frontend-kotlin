@@ -42,6 +42,8 @@ import kotlinx.serialization.json.contentOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -587,6 +589,71 @@ class UiScreenshotTest {
         } finally {
             com.giracle.android.ui.home.HomeRowProbe.onCompose = null
         }
+    }
+
+    /**
+     * ホームの行の、自分宛て (受信箱) の数のバッジ (D-107)。チャンネルごとに数が出て、ミュート中でも出て、既読にすると消える。
+     * 受信箱の変化 1 回で、数の変わった行だけが組み直される (`HomeRowProbe` で数える)
+     */
+    @Test fun homeMentionBadge() {
+        assumeTrue(server != null)
+        val a = newChannel("0men-a")
+        val b = newChannel("0men-b")
+        val c = newChannel("0men-c")
+        val suffix = System.currentTimeMillis().toString().takeLast(6)
+        val otherName = "hm$suffix"
+        val other = runBlocking {
+            fixture.createInvite(otherName, 1)
+            val prefs = Prefs(ApplicationProvider.getApplicationContext(), "ui-other").apply { clearSession() }
+            GiracleApi(buildOkHttp(prefs, null), Endpoint.parse(server!!)!!).also { api ->
+                api.signUp(otherName, "pass1234", otherName)
+                api.signIn(otherName, "pass1234")
+                listOf(a, b, c).forEach { api.joinChannel(it) }
+            }
+        }
+        val admin = runBlocking { fixture.userList(length = 5, username = adminUser) }.first { it.name == adminUser }
+        startApp()
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        waitTag(TestTags.homeChannel(c))
+        rule.waitUntil(10_000) { graph.ws.state.value == com.giracle.android.data.net.WsClient.State.Connected }
+        // b はミュートする (ミュート中でも、自分宛ての数は出す)
+        runBlocking { graph.store.setMuted(b, true) }
+        waitFor(hasContentDescription("ミュート中"))
+        val mine = "@<${admin.id}> "
+        fun mentionsOf(ch: String) = graph.store.inbox.value.count { it.message.channelId == ch }
+        fun badge(ch: String) = rule.onAllNodes(hasTestTag(TestTags.homeChannelMention(ch)), useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()?.config
+        fun badgeText(ch: String) = badge(ch)?.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
+        fun badgeDesc(ch: String) = badge(ch)?.getOrNull(SemanticsProperties.ContentDescription)?.joinToString("")
+
+        runBlocking { other.send(a, mine + "1 件目", emptyList(), null) }
+        awaitAdvancing(diag = { "inbox: ${graph.store.inbox.value.map { it.message.channelId }}" }) { mentionsOf(a) == 1 && badgeText(a) == "1" }
+        // 受信箱の変化 1 回 (a に 2 件目) で、数の変わった a の行だけが組み直される
+        val composed = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        com.giracle.android.ui.home.HomeRowProbe.onCompose = { id -> composed.merge(id, 1, Int::plus) }
+        try {
+            runBlocking { other.send(a, mine + "2 件目", emptyList(), null) }
+            awaitAdvancing { mentionsOf(a) == 2 && badgeText(a) == "2" }
+            rule.waitForIdle()
+            println("HOME-RECOMPOSE 受信箱 +1: $composed")
+            assertTrue("a の行は組み直される: $composed", (composed[a] ?: 0) >= 1)
+            assertTrue("b・c の行は組み直されない: $composed", composed[b] == null && composed[c] == null)
+        } finally {
+            com.giracle.android.ui.home.HomeRowProbe.onCompose = null
+        }
+        assertEquals("自分宛て 2 件", badgeDesc(a))
+
+        // ミュート中の b にも出る。c は何も無いので、バッジ (と点) が無い
+        runBlocking { other.send(b, mine + "ミュート中", emptyList(), null) }
+        awaitAdvancing { mentionsOf(b) == 1 && badgeText(b) == "1" }
+        assertNull("c にはバッジが出ない", badge(c))
+        shot("19_home_mention_badge")
+
+        // 受信箱から 1 件を既読にすると、数が減る。全部消すとバッジが消える
+        val first = graph.store.inbox.value.last { it.message.channelId == a }.message.id
+        runBlocking { graph.store.readInbox(first) }
+        awaitAdvancing { badgeText(a) == "1" }
+        runBlocking { graph.store.clearInbox() }
+        awaitAdvancing { badge(a) == null && badge(b) == null }
     }
 
     @Test fun longText() {

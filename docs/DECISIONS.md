@@ -2146,3 +2146,36 @@
 - **名前のタップ**: `systemMessageFont1`・`systemMessageFont2` で、名前のリンクを `performFirstLinkClick` で押し、利用者のシート (`TestTags.USER_SHEET`) が開くことを確かめた。
   リンクの処理を空にすると、同じテストが 10 秒の待ちで失敗することも確かめた。`remember` のキーに `cb` を入れ、古い `cb` を呼ばないようにした
 - **確かめていないこと**: 実機での見た目・タップ
+
+## D-107 ホームのチャンネルの行に、自分宛ての数のバッジを出す (H-2 の残り、#212)
+
+- **きっかけ**: D-105 で「しなかったこと」にした、行ごとの自分宛ての数 (UI_PRINCIPLES.md の P-7・7 章の 2)。
+- **出典 (2026-12-02 に自分で開いて読んだもの)**:
+  - Slack「Mute channels and direct messages」(slack.com/help/articles/204411433): 「While muted conversations are typically hidden from your sidebar, you'll still see these sidebar notifications:
+    Numbered badges will appear next to conversations if you're mentioned or receive a DM.」(ミュート中でも、メンション・DM は数のバッジが出る)
+  - Slack「Guide to Slack notifications」(slack.com/help/articles/360025446073): 「When there's unread activity in a conversation, the conversation name will appear bold in your sidebar.
+    You'll also see a numbered badge if someone mentions you.」(未読は名前が太字、メンションは数のバッジ。両方が並ぶ)
+  - Element「Notification Settings」(docs.element.io): 部屋ごとの設定の「Mute: You won't be notified, even if your name or a keyword is mentioned.」(ミュートはメンションも通知しない。Slack と逆)。
+    「Mentions only」「All messages」では、名前の言及は「red badge」で区別される
+- **確かめられなかったこと**: Discord の公式の説明 (support.discord.com の mute / notification の記事 3 本) は、ブラウザで開いても Cloudflare に止められて読めなかった (本文 267 文字)。
+  検索の要約には「サーバーをミュートしても、自分へのメンション (@username・@role・@everyone) の通知は止まらない」とあったが、原文を読んでいないので根拠にしない。
+  各アプリの実機での見え方も確かめていない
+- **判断 (数え方)**: `ChatStore.inbox` の項目を `message.channelId` で数える (`ChatStore.mentionCount`)。メンションも返信も数える (受信箱の種類を区別しない)。問い合わせは足さない。
+  ミュート・未読とは関係なく数える。ホーム上の「通知」の行の合計と一致する (画面で 3 = 2 + 1 を確かめた)。受信箱は WebSocket の `inbox::Added`・`Deleted`・`Clear`・自分の既読に追従する
+- **判断 (ミュートとの関係)**: ミュート中のチャンネルでも数を出す (Slack に合わせる。自分宛ては、ミュートしていても受信箱に入り (アプリのコードは、ミュートを見ずに受信箱へ足す。手元のサーバーで、ミュート中の b への自分宛てが受信箱に入ることを確かめた。
+  本番のサーバーも同じかは確かめていない)、「通知」の行の合計にも入っているため、行だけ出さないと合計と食い違う)。ただし色は控えめ (灰色の地) にして、ミュートしていない行の濃い地のバッジと区別する。控えめにするのは Slack の説明にない、このアプリの判断 (見立て)。
+  Element はミュートでメンションも通知しない作りだが、このアプリのミュートは「受信箱には残す」ものなので Slack の作りに寄せた
+- **判断 (未読の点との関係)**: 数のバッジがあるときは点を出さない (同じ場所に置く。バッジは未読を含意するため、2 つ並べない)。バッジが無く未読なら、今までどおり点。
+  名前・2 段目の太字・時刻の強調 (未読でミュートでない行) は、バッジの有無と関係なく今までどおり (Slack が太字とバッジを両方出すのと同じ)。
+  受信箱の項目はチャンネルを既読にしても残る (受信箱の画面で消すまで) ので、バッジが出ていて点が無い行がありうる (見立て。この組み合わせの画面は撮っていない)
+- **判断 (見せ方)**: 2 段目の右端 (点があった場所) に `Badge`。100 以上は「99+」。読み上げは「自分宛て N 件」。並べ替え中は点と同じく出さない
+- **性能**: 行ごとに購読する (`mentionCount(channelId)`。受信箱の変化のたびに数えなおすが、数が同じなら流さない)。ホーム全体で受信箱を読むと、受信箱 1 件で全部の行が組み直されうるため
+  (D-105 の最後の発言と同じ形)。数える作業は受信箱の長さ (最大でも数十件) の分だけで、チャンネルの数だけ繰り返す (見立て。計っていない)
+- **確かめたこと**:
+  - `ChatStoreMentionCountTest` (3 件): チャンネルごとに数える (メンション・返信・合計が受信箱と一致)・ミュート中でも数える・受信箱の増減 (WebSocket の追加・削除・全消し) に追従し、
+    変わらないチャンネルには何も流れない
+  - `UiScreenshotTest.homeMentionBadge` (手元のサーバー): a に自分宛て 2 件・ミュート中の b に 1 件・c に無し。**a に 2 件目を足したとき、組み直された行は a だけ** (`HomeRowProbe`。b・c は 0 回)。
+    c にバッジが出ない・読み上げが「自分宛て 2 件」・受信箱で 1 件を既読にすると 1 に減る・全部消すと両方消える。画面 `19_home_mention_badge.png` を見て確かめた
+    (a: 太字の名前・時刻・濃いバッジ「2」で点は無い。b: 灰色の名前・ミュートの印・灰色の地のバッジ「1」。時刻とバッジは右端で揃っている)
+- **しなかったこと**: 数の上限の見直し (サーバーが受信箱をどこまで返すかは確かめていない。`inbox` の起動時の保存は 50 件まで)。バッジを押して受信箱をそのチャンネルに絞ること
+- **確かめていないこと**: 実機での見え方 (文字の大きさを上げたとき・狭い画面)。ミュート中のバッジの灰色が、実機の明るさで読めるか (画面では読めたが、対比の数値は測っていない)
