@@ -308,7 +308,7 @@ private fun SystemMessage(m: Message, cb: MessageCallbacks) {
     ) {
         // 名前と本文は 1 つの Text に続けて流す。別々の Text にすると、大きい文字で本文が折り返したとき、
         // 名前が本文の列の左に離れて残り、「adminルへ参加しました」のように読める (D-106)
-        val line = remember(name, text, body?.targetUserId) {
+        val line = remember(name, text, body?.targetUserId, cb) {
             buildAnnotatedString {
                 val bold = SpanStyle(fontWeight = FontWeight.Bold)
                 val target = body?.targetUserId
@@ -317,7 +317,7 @@ private fun SystemMessage(m: Message, cb: MessageCallbacks) {
                 append(text)
             }
         }
-        Text(line, Modifier.weight(1f).padding(end = 8.dp))
+        Text(line, Modifier.weight(1f).padding(end = 8.dp).testTag(TestTags.systemMessage(m.id)))
         Text(friendlyTime(m.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

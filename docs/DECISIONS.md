@@ -1844,4 +1844,6 @@
   文字が大きいと本文だけが折り返して細い列になり、名前は行の縦の中央で左に残る
 - **判断**: 名前 (太字、タップで利用者を開く) と本文を 1 つの `AnnotatedString` にして、1 つの `Text` で続けて折り返す。名前のタップは `LinkAnnotation.Clickable` にした
 - **確かめたこと**: 端末 1.0 と 2.0 のチャンネル画面を描いて見た (`UiScreenshotTest.systemMessageFont1`・`systemMessageFont2`)。1.0 は 1 行のまま、2.0 は「adminさんがチャン / ネルへ参加しまし / た！」と名前から続けて読める。TOUCH-TARGET の出力は無し
-- **確かめていないこと**: 名前のタップが実際に利用者を開くこと (リンクの注釈にしたため、`clickable` と同じ動きかを画面では押していない)。実機での見た目
+- **名前のタップ**: `systemMessageFont1`・`systemMessageFont2` で、名前のリンクを `performFirstLinkClick` で押し、利用者のシート (`TestTags.USER_SHEET`) が開くことを確かめた。
+  リンクの処理を空にすると、同じテストが 10 秒の待ちで失敗することも確かめた。`remember` のキーに `cb` を入れ、古い `cb` を呼ばないようにした
+- **確かめていないこと**: 実機での見た目・タップ

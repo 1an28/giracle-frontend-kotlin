@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
@@ -441,6 +442,11 @@ class UiScreenshotTest {
         startApp()
         click(TestTags.homeChannel(ch))
         waitTag(TestTags.message(m)); shot(name)
+        // 名前のリンクを押すと、その利用者のシートが開く (onUserClick が対象の id で呼ばれる)
+        val sys = runBlocking { fixture.history(ch) }.history.first { it.isSystemMessage }
+        waitTag(TestTags.systemMessage(sys.id))
+        rule.onNodeWithTag(TestTags.systemMessage(sys.id)).performFirstLinkClick()
+        waitTag(TestTags.USER_SHEET)
     }
 
     @Test fun systemMessageFont1() = systemMessageShot(1f, "12_sysmsg_font1")
