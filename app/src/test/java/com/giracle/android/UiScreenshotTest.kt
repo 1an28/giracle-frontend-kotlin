@@ -544,6 +544,20 @@ class UiScreenshotTest {
     @Test fun systemMessageFont1() = systemMessageShot(1f, "12_sysmsg_font1")
     @Test fun systemMessageFont2() = systemMessageShot(2f, "13_sysmsg_font2")
 
+    /** 端末の文字の大きさを 2.0 にしても、アプリの設定が 100% なら端末と同じ (非線形の) 拡大で、はみ出し・切れが無いか (#202、D-104) */
+    @Test fun deviceFontScale() {
+        assumeTrue(server != null)
+        org.robolectric.RuntimeEnvironment.setFontScale(2f)
+        val ch = newChannel("fontscale")
+        val m = send(ch, "端末の文字の大きさを 2.0 にした表示です。長めの本文が折り返しても切れないか確かめます")
+        runBlocking { fixture.react(m, ch, "thumbsup") }
+
+        startApp()
+        waitTag(TestTags.homeChannel(ch)); shot("10_font2_home")
+        click(TestTags.homeChannel(ch))
+        waitTag(TestTags.message(m)); shot("11_font2_channel")
+    }
+
     /** 幅の広い画面では、ホームとチャンネルを左右に並べる (#29) */
     @Test @Config(qualifiers = "w1024dp-h768dp-mdpi") fun tabletTwoPane() {
         assumeTrue(server != null)
