@@ -431,6 +431,21 @@ class UiScreenshotTest {
         waitTag(TestTags.LONG_TEXT_DIALOG); shot("09_long_text_open")
     }
 
+    /** 入室の知らせ (システムメッセージ) の行。名前と本文が 1 つの流れで読めること。端末の文字が 1.0 と 2.0 の両方で描く (D-106) */
+    private fun systemMessageShot(fontScale: Float, name: String) {
+        assumeTrue(server != null)
+        org.robolectric.RuntimeEnvironment.setFontScale(fontScale)
+        val ch = newChannel("sysmsg")
+        val m = send(ch, "入室の知らせの下の本文です")
+
+        startApp()
+        click(TestTags.homeChannel(ch))
+        waitTag(TestTags.message(m)); shot(name)
+    }
+
+    @Test fun systemMessageFont1() = systemMessageShot(1f, "12_sysmsg_font1")
+    @Test fun systemMessageFont2() = systemMessageShot(2f, "13_sysmsg_font2")
+
     /** 幅の広い画面では、ホームとチャンネルを左右に並べる (#29) */
     @Test @Config(qualifiers = "w1024dp-h768dp-mdpi") fun tabletTwoPane() {
         assumeTrue(server != null)
