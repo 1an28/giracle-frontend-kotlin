@@ -23,11 +23,7 @@ jobs:
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 21
-          cache: gradle
+      - uses: ./.github/actions/setup-java-gradle
       - name: Install SDK packages
         run: .github/scripts/sdk-install.sh
       # 新しい版の確認は、どこも待ち受けていない localhost に向ける (GitHub に問い合わせない)

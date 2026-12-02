@@ -26,12 +26,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      # キャッシュを保存するのはこのジョブだけ (#214、D-109)。ほかのワークフローは読むだけ
+      - id: java
+        uses: ./.github/actions/setup-java-gradle
         with:
-          distribution: temurin
-          java-version: 21
-          # 依存ライブラリと Gradle の取得を前回の実行から使い回し、待ち時間を減らす (#31)
-          cache: gradle
+          save-cache: true
       # ランナーに入っている Android SDK を使う。足りないものだけ入れる
       # (android-actions/setup-android は廃止済みの "tools" を入れようとして失敗するため使わない)
       - name: Install SDK packages
@@ -40,6 +39,11 @@ jobs:
         run: ./gradlew :app:testDebugUnitTest
       - name: Build APK
         run: ./gradlew :app:assembleRelease
+      # キャッシュが無いときだけ。ほかのワークフロー (e2e・baseline-profile・release など) が使う部品も、このジョブのキャッシュに入れておく。
+      # setup-java は、キャッシュを最初に保存したジョブの中身で固定するため (#214、D-109)
+      - name: Resolve dependencies for other workflows
+        if: steps.java.outputs.cache-hit != 'true'
+        run: ./gradlew :app:assembleNonMinifiedRelease :baselineprofile:assembleDebug :e2e:assembleDebug
       - uses: actions/upload-artifact@v7
         with:
           name: giracle-native-apk

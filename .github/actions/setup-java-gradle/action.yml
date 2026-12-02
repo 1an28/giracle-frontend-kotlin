@@ -1,0 +1,51 @@
+name: setup-java-gradle
+description: >
+  JDK 21 を入れ、Gradle の依存ライブラリのキャッシュを復元する (#31)。
+  キャッシュを保存するのは save-cache: "true" のジョブ (build) だけにする (#214、D-109)。
+  setup-java のキャッシュは、同じ key を最初に保存したジョブの中身で固定され、後のジョブが足りないものを取っても保存し直されない。
+  配布版を作らないジョブ (live-test) が先に保存すると、配布版だけで使う部品 (compose-group-mapping など) が入らず、毎回 Maven Central に取りに行って 429 で落ちた。
+inputs:
+  save-cache:
+    description: 'true のとき、キャッシュが無ければジョブの終わりに保存する。全部の部品が入るのは build だけ (そのジョブが、ほかのジョブの作る物の依存も先に解決する)'
+    required: false
+    default: "false"
+outputs:
+  cache-hit:
+    description: 'Gradle のキャッシュが、同じ key で見つかったか (true / false)'
+    value: ${{ steps.java.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: java
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: 21
+        cache: gradle
+        # key の元になるファイル。setup-java の既定 (**/*.gradle* など) に、塩の役のファイルを足している。
+        # 保存済みのキャッシュは変えられないので、中身が足りないキャッシュを捨てたいときは、塩のファイルの数を 1 つ上げる (key が変わる)
+        cache-dependency-path: |
+          **/*.gradle*
+          **/gradle.properties
+          **/gradle-wrapper.properties
+          buildSrc/**/Versions.kt
+          buildSrc/**/Dependencies.kt
+          gradle/*.versions.toml
+          **/versions.properties
+          .github/gradle-cache-salt
+        cache-read-only: ${{ inputs.save-cache != 'true' }}
+    # 失敗の手がかり。復元したキャッシュに、配布版だけで使う部品が入っているかを、ログに残す (#214)
+    - name: Record Gradle cache state
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.java.outputs.cache-hit }}
+        SAVE_CACHE: ${{ inputs.save-cache }}
+        PRIMARY_KEY: ${{ steps.java.outputs.cache-primary-key }}
+      run: |
+        echo "Gradle キャッシュ: key=$PRIMARY_KEY 同じ key で復元=$CACHE_HIT このジョブが保存=$SAVE_CACHE"
+        d="$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin"
+        if [ -d "$d/compose-group-mapping" ]; then
+          echo "compose-group-mapping: あり ($(ls "$d/compose-group-mapping" | tr '\n' ' '))"
+        else
+          echo "compose-group-mapping: なし (配布版の作業で、Maven Central に取りに行く)"
+        fi

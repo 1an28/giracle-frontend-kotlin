@@ -33,12 +33,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 21
-          # 依存ライブラリと Gradle の取得を前回の実行から使い回し、待ち時間を減らす (#31)
-          cache: gradle
+      - uses: ./.github/actions/setup-java-gradle
       - name: Install SDK packages
         run: .github/scripts/sdk-install.sh
       # 上書き更新の確認 (D-075 の 3、D-080): 前の版 = 最新のリリースのタグ。その APK をタグごとにキャッシュし、無ければこのジョブで作る。
