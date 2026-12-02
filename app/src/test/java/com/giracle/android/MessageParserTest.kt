@@ -27,6 +27,20 @@ class MessageParserTest {
         )
     }
 
+    @Test fun emoji() {
+        // Web 版の emojiPattern と同じ: `:<code>`。コードは英数字と `_+-` (D-095)
+        assertEquals(
+            listOf(Segment.Text("やあ "), Segment.Emoji("smile"), Segment.Emoji("+1"), Segment.Text(" "), Segment.Emoji("party_parrot")),
+            MessageParser.parse("やあ :<smile>:<+1> :<party_parrot>"),
+        )
+        // 使えない文字を含むものは素の文字
+        assertEquals(listOf(Segment.Text(":<a.b> :<> :smile:")), MessageParser.parse(":<a.b> :<> :smile:"))
+        // インラインコードの中は絵文字にしない (Web 版と同じく、先に始まる方が勝つ)
+        assertEquals(listOf(Segment.Code("x :<smile>")), MessageParser.parse("`x :<smile>`"))
+        // メンションと続いても分かれる
+        assertEquals(listOf(Segment.Mention(uid), Segment.Emoji("cat")), MessageParser.parse("@<$uid>:<cat>"))
+    }
+
     @Test fun longText() {
         assert(MessageParser.isLong("a\nb\nc\nd\ne\nf\ng"))
         assert(!MessageParser.isLong("short"))

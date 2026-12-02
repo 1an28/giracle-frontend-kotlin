@@ -19,6 +19,8 @@ object TestTags {
     const val OFFLINE_RETRY = "app.offline_retry"
     /** リアルタイム接続が切れている・つなぎ直した、の知らせ (D-073) */
     const val CONNECTION_NOTICE = "app.connection_notice"
+    /** チャンネルの題名の下の「更新中…」(前回の内容を出したまま取り直している間。D-094) */
+    const val CHANNEL_UPDATING = "channel.updating"
     /** 出せる内容が何も無いときの、画面全体の読み込みの失敗 */
     const val LOAD_ERROR = "app.load_error"
     /** 幅の広い画面で、チャンネルを開いていないときの右側 (#29) */
@@ -116,6 +118,10 @@ object TestTags {
     fun pinnedItem(messageId: String) = "pins_sheet.item:$messageId"
     /** 行に出すピン留めの印 */
     fun pinMark(messageId: String) = "channel.message.pin:$messageId"
+    /** ピン留め一覧の 1 件の「外す」(D-095) */
+    fun unpinItem(messageId: String) = "pins_sheet.unpin:$messageId"
+    /** 本文の中のカスタム絵文字の画像 (D-095) */
+    fun inlineEmoji(code: String) = "channel.message.emoji:$code"
     const val EMOJI_PICKER = "emoji_picker"
     const val EMOJI_PICKER_SEARCH = "emoji_picker.search"
     fun emojiPickerItem(emojiCode: String) = "emoji_picker.item:$emojiCode"

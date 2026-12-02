@@ -114,6 +114,15 @@ object Notifier {
         c.drawBitmap(src, ((size - src.width) / 2f), ((size - src.height) / 2f), paint)
         return out
     }
+    /**
+     * メッセージの送信時刻 (サーバーの時刻) を、通知に使う時刻 (ミリ秒) にする。分からない・読めないときは今の時刻。
+     * 端末とサーバーの時計のずれで未来になるときも今の時刻にする (未来の時刻は、通知欄の並びで Android に無視される)
+     */
+    internal fun sentAt(createdAt: String?, now: Long = System.currentTimeMillis()): Long {
+        val t = createdAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() } ?: return now
+        return minOf(t, now)
+    }
+
     private val conversations = HashMap<String, ArrayDeque<Line>>()
     /** チャンネルごとの、最後に出した通知の元 (自分の返信を足して出し直すときに使う。#38) */
     private val lastNotices = HashMap<String, InAppNotice>()
@@ -153,7 +162,11 @@ object Notifier {
                     q.addLast(Line(null, null, "自分", ownReply, System.currentTimeMillis(), isMe = true))
                 } else {
                     if (n.messageId != null && q.any { it.messageId == n.messageId }) return
-                    q.addLast(Line(n.messageId, n.senderId, n.sender ?: n.title, n.body, System.currentTimeMillis()))
+                    // 行の時刻は受け取った時刻ではなく送信時刻にする。遅れて届いたプッシュでも、いつのメッセージか分かるように (#192、D-101)。
+                    // 遅れて届いたものが前に出した行より古いこともあるので、時刻の順の位置に差し込む (同じ時刻なら後ろ)
+                    val line = Line(n.messageId, n.senderId, n.sender ?: n.title, n.body, sentAt(n.createdAt))
+                    val at = q.indexOfFirst { it.time > line.time }.let { if (it < 0) q.size else it }
+                    q.add(at, line)
                     lastNotices[ch] = n
                 }
                 while (q.size > MAX_LINES) q.removeFirst()
@@ -178,6 +191,8 @@ object Notifier {
                 style.addMessage(l.text, l.time, person)
             }
             builder.setStyle(style).setContentTitle(n.title).setContentText(n.body)
+            // 通知の時刻 (見出しに出る時刻・通知欄の並び) も、一番新しい行の送信時刻にする (#192、D-101)
+            builder.setWhen(lines.maxOf { it.time }).setShowWhen(true)
             if (ownReply != null) builder.setOnlyAlertOnce(true).setSilent(true)
             n.senderId?.let { iconsById[it] }?.let { builder.setLargeIcon(it.toIcon(context)) }
             // チャンネルのショートカットと結び付けると、Android 11 以降で「会話」として通知欄の上段に出る (#26)

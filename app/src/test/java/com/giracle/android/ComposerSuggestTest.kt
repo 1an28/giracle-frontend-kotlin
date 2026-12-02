@@ -7,6 +7,10 @@ import com.giracle.android.ui.channel.SuggestKind
 import com.giracle.android.ui.channel.SuggestQuery
 import com.giracle.android.ui.channel.filterChannels
 import com.giracle.android.ui.channel.filterEmojiCodes
+import com.giracle.android.ui.channel.findEmojiCandidates
+import com.giracle.android.ui.channel.EmojiCandidate
+import com.giracle.android.ui.channel.MAX_EMOJI_CANDIDATES
+import com.giracle.android.data.EmojiEntry
 import com.giracle.android.ui.channel.suggestQueryAt
 import com.giracle.android.ui.channel.suggestToken
 import org.junit.Assert.assertEquals
@@ -89,6 +93,33 @@ class ComposerSuggestTest {
     @Test fun tokens() {
         assertEquals("@<u1> ", suggestToken(SuggestKind.USER, "u1"))
         assertEquals("#<c1> ", suggestToken(SuggestKind.CHANNEL, "c1"))
-        assertEquals(":cat: ", suggestToken(SuggestKind.EMOJI, "cat"))
+        assertEquals(":<cat> ", suggestToken(SuggestKind.EMOJI, "cat"))
+    }
+
+    @Test fun emojiCandidatesCustomFirst() {
+        val customs = listOf(CustomEmoji(code = "smile"), CustomEmoji(code = "smiley_cat2"), CustomEmoji(code = "bad.code"))
+        val std = listOf(
+            EmojiEntry(0, "😄", listOf("grinning_face_with_closed_eyes", "smile"), ""),
+            EmojiEntry(0, "😃", listOf("grinning_face_with_big_eyes", "smiley"), ""),
+            EmojiEntry(0, "😄", listOf("SMILE"), ""),
+        )
+        val got = findEmojiCandidates(customs, "smile") { _, _ -> std }
+        // カスタムが先。標準は最初のショートコード。同じコード (大文字・小文字は区別しない) はカスタムを残す
+        assertEquals(
+            listOf(
+                EmojiCandidate("smile"), EmojiCandidate("smiley_cat2"),
+                EmojiCandidate("grinning_face_with_closed_eyes", "😄"), EmojiCandidate("grinning_face_with_big_eyes", "😃"),
+            ),
+            got,
+        )
+    }
+
+    @Test fun emojiCandidatesLimit() {
+        val customs = (1..20).map { CustomEmoji(code = "c$it") }
+        val std = (1..40).map { EmojiEntry(0, "x$it", listOf("s$it"), "") }
+        val got = findEmojiCandidates(customs, "c") { _, _ -> std }
+        assertEquals(MAX_EMOJI_CANDIDATES, got.size)
+        assertEquals("c1", got.first().code)
+        assertEquals("s10", got.last().code)
     }
 }

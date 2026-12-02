@@ -39,6 +39,7 @@ import java.util.regex.Pattern
  *   upgradePhase  上書き更新の確認 (upgradeBefore / upgradeAfter、D-075 の 3) の段階 (before / after)。無ければその 2 つを飛ばす
  *   prevVersion  上書きする前の版の名前 (ログに付けるだけ)
  *   updateVersion  新しい版の確認 (#147) の偽の応答が返す版。指定したときだけ、ホームに知らせが出ることを確かめる
+ *   pushUrgency  setup のときだけ、待機中のプッシュの遅れを測る準備 (pushUrgencySetup、D-102) をする
  *
  * 1 つの流れにしてあるのは、ログイン → チャンネル → 背面 → 設定 と、前の段階の状態を引き継ぐため。
  * 各段階の画面を [shots] に保存する (CI が取り出して成果物にする)。
@@ -288,6 +289,33 @@ class ReleaseAppTest {
     }
 
     /**
+     * 待機 (Doze) 中のプッシュの遅れを急ぎ度ごとに測る準備 (#192、D-102、push-urgency.yml)。
+     * ログインしてプッシュ通知を有効にし、ホームに戻る。送ることと測ることは push-urgency.sh (ランナー) がする。
+     * pushUrgency=setup のときだけ動く
+     */
+    @Test fun pushUrgencySetup() {
+        assumeTrue("pushUrgency=setup ではない", args.getString("pushUrgency") == "setup")
+        freshLogin()
+        wait(res("home.settings"), 5_000, "設定ボタン").click()
+        wait(res("screen.settings"), 10_000, "設定画面")
+        wait(By.text("通知"), 5_000, "通知タブ").click()
+        val status = res("settings.push_status")
+        findScrolling(status, "プッシュ通知の状態")
+        var via = "auto"
+        if (!pushEnabled(status, 60_000)) {
+            via = "button"
+            findScrolling(res("settings.push_enable"), "プッシュ通知の有効化ボタン").click()
+            if (!pushEnabled(status, 90_000)) {
+                shot("push_status")
+                Log.i(TAG, "E2E-RESULT push_urgency_setup enabled=false failures=${pushFailures()}")
+                fail("プッシュ通知が有効にならない: " + device.findObject(status)?.text)
+            }
+        }
+        Log.i(TAG, "E2E-RESULT push_urgency_setup enabled=true via=$via failures=${pushFailures()}")
+        device.pressHome()
+    }
+
+    /**
      * 1. 起動 (まっさらな状態から)。R8 で必要なものが消えていれば、ここかログインで落ちる
      * 2. サーバーを指定してログイン
      * 3. 通知の権限の確認 (Android 13 以上)。許可しても落ちないこと
@@ -431,11 +459,13 @@ class ReleaseAppTest {
             wait(res("screen.inbox"), 10_000, "通知の一覧に戻る")
             device.pressBack()
             wait(res("screen.home"), 10_000, "ホーム画面")
+            // 開いたら入力欄にフォーカスがあり (押さずに打てる)、打つのを止めたら検索が走る (D-098)。
+            // 時間は語を入れた時点から測る (検索を押す手が無くなった代わりに、打ち止めの待ち 300ms が入る)
             UxTask("search").run {
                 tap(wait(res("home.search"), 5_000, "検索ボタン"))
-                tap(wait(res("search.input"), 5_000, "検索の入力欄"))
-                wait(res("search.input"), 5_000, "検索の入力欄").text = findWord
-                tap(wait(res("search.submit"), 5_000, "検索の実行ボタン"))
+                val input = wait(res("search.input"), 5_000, "検索の入力欄")
+                waitFor("検索の入力欄にフォーカスがある", 5_000) { device.findObject(res("search.input"))?.isFocused == true }
+                type(input, findWord)
                 part("search_results", res("search.result:$bFirst"))
                 tap(wait(res("search.result:$bFirst"), 5_000, "検索の結果"))
                 done(res("channel.message:$bFirst"))
@@ -535,6 +565,8 @@ class ReleaseAppTest {
             lastClickMs = SystemClock.uptimeMillis() - last
         }
         fun back() { mark(); device.pressBack() }
+        /** 文字を入れる。手数には数えないが、時間はここから測る (入力の後に操作が無い作業のため) */
+        fun type(o: UiObject2, text: String) { o.text = text; last = SystemClock.uptimeMillis() }
 
         /** 左端の「戻る」の操作と取り合わないよう、要素の 3 割の位置から右へすべらせる */
         fun swipeRight(o: UiObject2) {
@@ -807,7 +839,11 @@ class ReleaseAppTest {
                 "before" to By.textContains("A30-$suffix"),
                 "latest" to By.textContains("A31-$suffix"),
                 "connecting" to By.textContains("サーバーにつないでいます"),
+                // 前回の内容を出したまま取り直している間の「更新中…」(D-094)
+                "updating" to res("channel.updating"),
             ) + common,
+            // 起動した時刻 (uptimeMillis)。アプリの記録 (GiracleSync・GiracleNet の t=) と引き算するため (D-094)
+            extra = "t0=$coldAt",
         ) { "latest" in it && "progress" !in it }
         shot("slow_load_cold_cached")
         assertAlive("極端に遅い回線で起動した後")

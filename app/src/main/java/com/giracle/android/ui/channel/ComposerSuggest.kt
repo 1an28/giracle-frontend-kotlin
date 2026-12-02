@@ -6,7 +6,7 @@ import com.giracle.android.data.model.Channel
 import com.giracle.android.data.model.CustomEmoji
 
 /*
- * 入力欄の候補 (`@` 利用者・`#` チャンネル・`:` カスタム絵文字)。Web 版の GiracleTextinput (PR #252) の
+ * 入力欄の候補 (`@` 利用者・`#` チャンネル・`:` 絵文字 (カスタム・標準。D-095))。Web 版の GiracleTextinput (PR #252) の
  * getTriggerQuery と同じ決まりで、カーソルの直前の打ちかけの語を探す (D-088)。
  */
 
@@ -87,9 +87,46 @@ internal fun filterEmojiCodes(emojis: List<CustomEmoji>, query: String): List<St
     emojis.asSequence().map { it.code }.filter { it.contains(query, ignoreCase = true) }
         .sortedBy { if (it.startsWith(query, ignoreCase = true)) 0 else 1 }.toList()
 
-/** 候補を選んだときに入れる文字。利用者とチャンネルは `@<id>`・`#<id>`、絵文字は `:code:` の素の文字。後ろに空白を 1 つ付ける */
+/** 候補を選んだときに入れる文字。`@<id>`・`#<id>`・`:<code>` (絵文字は Web 版 PR #254 に合わせた。D-095)。後ろに空白を 1 つ付ける */
 internal fun suggestToken(kind: SuggestKind, value: String): String = when (kind) {
     SuggestKind.USER -> "@<$value> "
     SuggestKind.CHANNEL -> "#<$value> "
-    SuggestKind.EMOJI -> ":$value: "
+    SuggestKind.EMOJI -> ":<$value> "
+}
+
+/** 絵文字の候補の数の上限 (Web 版 suggestions/emoji.ts の MAX_EMOJI_ICONS と同じ) */
+internal const val MAX_EMOJI_CANDIDATES = 30
+
+/** 本文の `:<code>` に使えるコード (Web 版 pmSchema の EMOJI_CODE_PATTERN と同じ) */
+private val EMOJI_CODE = Regex("^[A-Za-z0-9_+-]{1,64}$")
+
+/** 絵文字の候補 1 つ。[unicode] が null ならカスタム絵文字 (画像) */
+@Immutable
+internal data class EmojiCandidate(val code: String, val unicode: String? = null)
+
+/**
+ * 絵文字の候補 (D-095。Web 版 PR #255 に合わせて標準絵文字も出す)。カスタム絵文字 ([filterEmojiCodes]) を先に、
+ * 続けて標準絵文字 ([standard]、Web 版と同じく emojibase の順) を、合わせて [MAX_EMOJI_CANDIDATES] 件まで。
+ * 同じコード (大文字・小文字は区別しない) はカスタム絵文字を残す (本文の解決もカスタム絵文字が先。Web 版と同じ)。
+ * 標準絵文字のコードは、ショートコードのうち `:<code>` に使える最初のもの (Web 版と同じ)
+ */
+internal fun findEmojiCandidates(
+    customs: List<CustomEmoji>,
+    query: String,
+    standard: (String, Int) -> List<com.giracle.android.data.EmojiEntry>,
+): List<EmojiCandidate> {
+    val out = ArrayList<EmojiCandidate>()
+    val seen = HashSet<String>()
+    for (c in filterEmojiCodes(customs, query)) {
+        if (!EMOJI_CODE.matches(c) || !seen.add(c.lowercase())) continue
+        out += EmojiCandidate(c)
+        if (out.size == MAX_EMOJI_CANDIDATES) return out
+    }
+    for (e in standard(query, MAX_EMOJI_CANDIDATES)) {
+        val code = e.shortcodes.firstOrNull { EMOJI_CODE.matches(it) } ?: continue
+        if (!seen.add(code.lowercase())) continue
+        out += EmojiCandidate(code, e.char)
+        if (out.size == MAX_EMOJI_CANDIDATES) break
+    }
+    return out
 }
