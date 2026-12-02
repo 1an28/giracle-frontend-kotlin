@@ -90,6 +90,10 @@ import com.giracle.android.ui.common.Badge
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.PressArea
+import com.giracle.android.ui.common.longPressOnly
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.layout
 import com.giracle.android.ui.common.dayLabel
 import com.giracle.android.ui.common.friendlyTime
@@ -109,7 +113,20 @@ class MessageCallbacks(
     val onExpand: (Message) -> Unit,
     /** 右へすべらせて返信する (D-043)。null なら (チャンネルに参加していないなど) すべらせない */
     val onSwipeReply: ((Message) -> Unit)? = null,
+    /** 絵文字を選んでリアクションを付ける (長押しのメニューの「絵文字を選ぶ」と同じ)。読み上げの操作から使う。null なら出さない */
+    val onPickReaction: ((Message) -> Unit)? = null,
 )
+
+/** 読み上げ (TalkBack) の操作一覧に出す、メッセージの操作。送信中の仮のもの (D-071) は何も受けないので空 */
+internal fun messageCustomActions(m: Message, cb: MessageCallbacks): List<CustomAccessibilityAction> {
+    if (m.pending) return emptyList()
+    val swipe = cb.onSwipeReply
+    val pick = cb.onPickReaction
+    return buildList {
+        if (swipe != null) add(CustomAccessibilityAction("返信") { swipe(m); true })
+        if (pick != null) add(CustomAccessibilityAction("リアクションを付ける") { pick(m); true })
+    }
+}
 
 /**
  * 履歴の 1 行。日付線・返信元・本文・添付・リアクション・新着線を含む。
@@ -133,13 +150,16 @@ fun MessageItem(
         } else {
             m.replyingMessageId?.let { ReplyPreview(it, m.channelId, cb) }
             // 送信中の仮のもの (D-071) は、サーバーに無い id なので操作 (返信・リアクション・編集など) を受けない
+            // 読み上げ (TalkBack) の操作一覧に、長押しのメニューのよく使う操作を出す (#213、D-108)。すべらせる返信は指の動きだけなので、ここから届くようにする
+            val actions = remember(m, cb) { messageCustomActions(m, cb) }
             SwipeToReply(enabled = cb.onSwipeReply != null && !m.pending, onReply = { cb.onSwipeReply?.invoke(m) }) {
             Row(
                 Modifier.fillMaxWidth()
                     .testTag(TestTags.message(m.id))
                     .background(if (highlighted) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
                     .then(if (m.pending) Modifier.alpha(0.6f) else Modifier)
-                    .combinedClickable(onClick = {}, onLongClick = { if (!m.pending) cb.onLongPress(m) })
+                    .longPressOnly("メッセージの操作を開く", enabled = !m.pending) { cb.onLongPress(m) }
+                    .semantics { customActions = actions }
                     .padding(start = 12.dp, end = 12.dp, top = if (showHeader) 8.dp else 1.dp, bottom = 2.dp),
             ) {
                 Box(Modifier.width(44.dp)) {

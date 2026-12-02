@@ -387,6 +387,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             onFileDownload = { f -> download(ctx, graph.api.fileUrl(f.id), f, graph.prefs.token) },
             onExpand = { expanded = it },
             onSwipeReply = if (joined) { m -> replyTo = m; editing = null } else null,
+            onPickReaction = { m -> pickerFor = m },
         )
     }
 
