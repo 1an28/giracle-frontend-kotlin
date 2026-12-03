@@ -114,7 +114,7 @@ CI (`baseline-profile.yml`。main への push・`baselineprofile/` を変えた 
 ## 実機での計測 (Firebase Test Lab、D-048)
 
 `device-benchmark.yml` (手動と 1 日 1 回) が、Firebase Test Lab の実機で配布版の起動時間を測り、ログと実行の要約に出す。
-Secrets の `FIREBASE_SA_KEY` が無ければ何もしない (準備は docs/ROADMAP.md の持ち主の欄)。
+Secrets の `FIREBASE_SA_KEY` が無ければ何もしない (準備は Issue #227)。
 Test Lab の端末はランナーのサーバーに届かないので、今はログイン前の画面までの起動だけを測る (`login=false`)。
 無料の枠 (Spark: 実機は 1 日 5 回) を超えないよう、push では走らせない。手で回すのは 1 日 4 回まで。
 

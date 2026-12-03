@@ -2,9 +2,9 @@ name: device-benchmark
 
 # Firebase Test Lab の実機で、配布版 (R8 適用後) の起動時間を測る (D-048)。
 # 無料の枠 (Spark: 実機は 1 日 5 回) を守るため、手動と 1 日 1 回だけ走らせる。push のたびには回さない。
-# Secrets の FIREBASE_SA_KEY (サービスアカウントの鍵) が無ければ、何もせずに成功で終わる。準備は docs/ROADMAP.md。
+# Secrets の FIREBASE_SA_KEY (サービスアカウントの鍵) が無ければ、何もせずに成功で終わる。準備は Issue #227 (持ち主の作業)。
 # Test Lab の端末はランナーのサーバーに届かないので、今はログイン前 (最初の画面) までの起動だけを測る。
-# ログイン後の起動とスクロールは、端末からサーバーへ届ける方法を持ち主が選んでから足す (ROADMAP)。
+# ログイン後の起動とスクロールは、端末からサーバーへ届ける方法を持ち主が選んでから足す (Issue #227)。
 on:
   workflow_dispatch:
     inputs:
@@ -31,7 +31,7 @@ jobs:
           KEY: ${{ secrets.FIREBASE_SA_KEY }}
         run: |
           if [ -n "$KEY" ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else echo "FIREBASE_SA_KEY が無いので測らない (準備は docs/ROADMAP.md)"; echo "enabled=false" >> "$GITHUB_OUTPUT"; fi
+          else echo "FIREBASE_SA_KEY が無いので測らない (準備は Issue #227)"; echo "enabled=false" >> "$GITHUB_OUTPUT"; fi
 
   measure:
     needs: check
