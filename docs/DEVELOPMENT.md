@@ -82,6 +82,14 @@ devtools/start-local-stack.sh   # 管理者 admin / password123 も作ってお�
 - 手順は `e2e/src/main/java/com/giracle/e2e/ReleaseAppTest.kt`。要素は testTag (resource-id) で探すので、
   `TestTags` の名前を変えるとここも直す必要がある。
 - 失敗したときは、CI のログに logcat の要点・crash バッファ・終了時点の画面の要素一覧が出る。
+- logcat は実行の間ずっとファイルに流している (#81)。ログに「logcat (fast/slow): 始まりと終わりの印がそろっている」が無ければ、結果の印の判定は当てにならない。
+- 配布版には `GiracleNav` (ログイン状態・チャンネルを開いた元) と `GiracleUncaught` (想定外の例外) のログが出る。失敗の手がかりに使う。
+- 権限の確認画面は、表示が落ち着いてから押す (`clickAllowSettled`)。新しく権限の確認を足すときも使う。API 37 の LAN の権限は「許可しない」も押し直す (#219)。
+- 遅い回線は、ランナー上の遅延の中継 (`.github/scripts/latency-proxy.py`) で作る (D-046)。`adb emu network delay` は当てにならない。
+- 作業の時間には、UI Automator の判定の待ち (1 回の探索が最長 767ms) が入る。比べるときは、アプリの記録 (reply なら `GiraclePerf` の `scroll`) も見る。
+- CI の部品の控え (Gradle のキャッシュ) は build だけが保存する (#217、D-109)。配布版だけの部品を取りに行って 429 で落ちることが続いたら、
+  控えの記録 (「Gradle キャッシュ: … compose-group-mapping: あり/なし」) を見る。控えを作り直すときは `.github/gradle-cache-salt` の数を上げる。
+- CI が 1 回のやり直しで通った落ち方 (部品が取れない・#126 の権限の確認画面) も、続けて起きたら、やり直しではなく原因を調べる。
 
 ## Baseline Profile の記録と起動時間の計測 (#8、D-021)
 
