@@ -499,3 +499,27 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
   - Mattermost webapp: 読めた範囲 (`advanced_text_editor.tsx` の要約と `use_submit.tsx`) では、空の判定以外に削る処理は見つからなかった。送る経路の全部は読んでいないので**確かめていない**
 - 確かめていないこと: Discord・Telegram は公式の文書に記述が見つからず、利用者の報告 (Discord のフィードバック「Keep Line Breaks At The Beginning Or End Of Messages」など) と Stack Overflow の回答で「前後を削る」とあるだけ。Slack・LINE は調べていない
 - 決めたこと: D-125 (前後の空行と末尾の空白を削り、最初の行の字下げは残す)
+
+### 続けて送られた短い行を、良いとされるチャットアプリはどう押させているか (#75、D-131)
+
+入り口: 「押せる範囲は 48dp」を当たり前として、続けて送った 1 行のメッセージ (24dp) を足りないものと数えていた (D-055)。
+48dp にすると読める量が半分になる (D-131 で測った) ので、密に並べるアプリが、押し間違いをどう扱っているかを見た。
+
+- 確かめたこと (2026-12-06、子セッションがソースを取得して読んだ):
+  - **Element X Android** (`develop`、raw.githubusercontent.com から 2026-12-06 に取得): `TimelineItemEventRow.kt` は、続く出来事 (`groupPosition` が新しくない) の上に `Spacer(2.dp)`、
+    新しい組の始まりに `Spacer(16.dp)` を置く。長押しは吹き出し (`MessageEventBubble.kt` の `combinedClickable`) が受ける。
+    長押しで出るシート (`ActionListView.kt`) の先頭に `MessageSummary` (送った人のアバター・本文 1 行 (`maxLines = 1`)・送った時刻) を出し、その下にリアクションと操作を並べる
+  - **Signal Android** (`main` の `a9e65a5`、2026-12-03): 長押しの重ね (`conversation/v2/ChatReactionOverlay.kt`) は、画面全体に暗い幕
+    (`reactions_screen_light_shade_color` / `dark_shade_color`) を引き、押した行の写し (`snapshot`、コメントは「A picture of the row that was pressed, standing in for the real one」) を幕の上に出す。
+    写しの置き場所は `ReactionOverlayPlacement.kt` が決め、入りきらなければ縮める (`snapshotScale`)。吹き出しの上下の余白は 7dp (`message_bubble_top_padding` / `message_bubble_bottom_padding`)
+  - **Telegram Android** (`master` の `7606ec2`、2026-12-04): `ChatActivity.java` の `createMenu` は、メニューを出すときに一覧のスクロールを止め (`chatLayoutManager.setCanScrollVertically(false)`)、
+    `dimBehindView(v, true)` で押した行 (`v`) 以外を暗くする (幕の濃さ 0.2)
+- 確かめたこと (2026-12-06、web-fetch のエージェントが公式ページを読み、引用で返した):
+  - Slack (「Edit or delete messages」「Use emoji reactions」のヘルプ): Android では「Tap and hold the message」の後にメニューから選ぶ、とだけ書かれている。
+    メニューに押したメッセージを出すか・色を変えるかの記述は無い。スマホでの密な表示の記述も無い
+  - Discord: ヘルプ (support.discord.com) は 2 ページとも 403 で読めなかった。公式ブログの一覧に長押しのメニュー・メッセージの密さの記事は無く、
+    「Squircles, Styles, and Spacing」(2026-08-04) は入力欄と形の話で、メッセージの間隔には触れていない
+- 見立て: 読めた 3 つ (Element X・Signal・Telegram) は、どれも続けて送った短い吹き出しを 48dp まで高くしていない (Element X は間を 2dp、Signal は吹き出しの余白 7dp。1 行の吹き出しの高さそのものは測っていない)。
+  代わりに、長押しの後に **押したものを見せる** (要約を出す・押した行だけを幕の上に出す) 作りが揃っている。押し間違いを減らすのではなく、操作の前に気づかせる方を選んでいる
+- 決めたこと: D-131 (高さを変えず、メニューに本文を出し、選んだ行の色を変える)
+- 確かめていないこと: Slack・Discord の実際の動き (製品を動かして見ていない)。3 つのアプリの 1 行の吹き出しの高さ (dp)

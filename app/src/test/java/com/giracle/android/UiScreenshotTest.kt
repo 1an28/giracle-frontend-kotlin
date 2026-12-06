@@ -446,6 +446,38 @@ class UiScreenshotTest {
     }
 
     /** メッセージを右へすべらせると返信になる (D-043) */
+    /**
+     * 同じ人が続けて送った 1 行のメッセージが、1 画面に何行入るか (#75、D-131)。行の高さを変える案と比べるため、
+     * 一覧の中に全体が見えている行の数と、行の高さの内訳を ROWS-PER-SCREEN としてログに出す。
+     * 長押しのメニューには、選んだ行の本文が出る
+     */
+    @Test fun consecutiveShortMessages() {
+        assumeTrue(server != null)
+        val ch = newChannel("short")
+        val ids = (1..40).map { send(ch, "短い行 $it") }
+
+        startApp()
+        click(TestTags.homeChannel(ch))
+        waitTag(TestTags.message(ids.last()))
+        shot("14_short_rows")
+        val d = rule.density.density
+        val list = rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).fetchSemanticsNode().boundsInRoot
+        val rows = rule.onAllNodes(SemanticsMatcher("メッセージの行") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("channel.message:") == true })
+            .fetchSemanticsNodes()
+            .filter { val b = it.boundsInRoot; !b.isEmpty && b.top >= list.top - 0.5f && b.bottom <= list.bottom + 0.5f && b.height + 0.5f >= it.size.height }
+        val heights = rows.groupingBy { Math.round(it.size.height / d) }.eachCount().toSortedMap()
+        println("ROWS-PER-SCREEN short: whole=${rows.size} list=${Math.round(list.height / d)}dp heights(dp=count)=$heights")
+        assertTrue("1 行のメッセージが 1 画面に 10 行も入らない (${rows.size})", rows.size >= 10)
+
+        // 長押しのメニューの先頭に、選んだメッセージの本文が出る (押し間違いに、操作する前に気づけるように)
+        val target = ids[ids.size - 25] // シートに隠れない上の方の行 (色が変わるのも撮る)
+        rule.onNodeWithTag(TestTags.message(target)).performSemanticsAction(SemanticsActions.OnLongClick)
+        waitTag(TestTags.MESSAGE_ACTIONS_PREVIEW)
+        val preview = rule.onNodeWithTag(TestTags.MESSAGE_ACTIONS_PREVIEW).fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
+        assertEquals("短い行 16", preview)
+        shot("15_short_row_actions")
+    }
+
     @Test fun swipeToReply() {
         assumeTrue(server != null)
         val ch = newChannel("swipe")

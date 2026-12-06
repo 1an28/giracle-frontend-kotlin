@@ -50,9 +50,9 @@ jobs:
         run: |
           f=app/build/test-results/testDebugUnitTest/TEST-com.giracle.android.UiScreenshotTest.xml
           [ -f "$f" ] || exit 0
-          # Issue にした既知の不足 (TouchTargets.kt の KNOWN_SHORTFALLS) は数だけ出し、失敗にしない
+          # 既知の不足 (TouchTargets.kt の KNOWN_SHORTFALLS。Issue にしたもの・判断で受け入れたもの) は数だけ出し、失敗にしない
           known=$(grep -o 'TOUCH-TARGET-KNOWN [^&<]*' "$f" | sed 's/^TOUCH-TARGET-KNOWN [^:]*: //' | sort -u | wc -l)
-          echo "既知の不足 (Issue にしたもの): $known 種類"
+          echo "既知の不足 (Issue にしたもの・判断で受け入れたもの): $known 種類"
           lines=$(grep -o 'TOUCH-TARGET [^&<]*' "$f" | sort -u || true)
           if [ -z "$lines" ]; then echo "押せる範囲が 48dp に足りない要素は無い"; exit 0; fi
           echo "$lines"
