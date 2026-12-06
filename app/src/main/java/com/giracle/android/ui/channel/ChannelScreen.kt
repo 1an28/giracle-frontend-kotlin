@@ -473,7 +473,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                                 showHeader = !sameSender(m, older) || m.replyingMessageId != null,
                                 showDate = older == null || !com.giracle.android.ui.common.sameDay(m.createdAt, older.createdAt),
                                 newLineBelow = newLine,
-                                highlighted = m.id == highlight,
+                                // 長押しのメニューを開いている間は、選んだ行も色を変えて見せる (#75、D-131)
+                                highlighted = m.id == highlight || m.id == actionsFor?.id,
                                 gap = settings.messageGapLevel,
                                 cb = cb,
                             )
@@ -536,6 +537,12 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             val u = rememberUser(m.userId)
             Column(Modifier.exposeTestTags().testTag(TestTags.MESSAGE_ACTIONS).padding(bottom = 24.dp)) {
                 Text("${u?.name ?: ""} ・ ${fullTime(m.createdAt)}", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // 選んだメッセージの本文。続けて送られた短い行は隣と接していて押し間違えやすいので、操作する前に確かめられるようにする (#75、D-131)
+                val preview = remember(m) { actionPreview(store.plainText(m.content), m.files.map { it.actualFileName }) }
+                if (preview.isNotEmpty()) Text(
+                    preview, Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag(TestTags.MESSAGE_ACTIONS_PREVIEW),
+                    style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
                 // よく使うリアクション
                 Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                     val quick = remember { (RecentEmoji.get(ctx) + listOf("thumbsup", "heart", "joy", "eyes", "pray", "tada")).distinct().take(6) }
@@ -781,3 +788,13 @@ private data class ReadKey(val atBottom: Boolean, val newestId: String?, val fre
  * 往復に秒かかる回線では出す。接続の知らせの 3 秒 (D-073) より短いのは、最新でないものを見せている間を早く知らせたいため
  */
 private const val UPDATING_GRACE_MS = 1_000L
+
+/**
+ * 長押しのメニューの先頭に出す、選んだメッセージの中身 (#75、D-131)。本文の空白をまとめて 1 続きにし、
+ * 本文が無い (添付だけの) ときは添付の名前を出す。どちらも無ければ空
+ */
+internal fun actionPreview(text: String, fileNames: List<String>): String {
+    val body = text.trim().replace(Regex("\\s+"), " ")
+    if (body.isNotEmpty()) return body
+    return fileNames.filter { it.isNotBlank() }.joinToString("、")
+}

@@ -117,6 +117,7 @@ object TestTags {
     const val MESSAGE_ACTIONS_REPLY = "message_actions.reply"
     /** 長押しメニューの「ピン留めする / ピン留めを外す」(D-091) */
     const val MESSAGE_ACTIONS_PIN = "message_actions.pin"
+    const val MESSAGE_ACTIONS_PREVIEW = "message_actions.preview"
     /** チャンネルの上のバーの「ピン留め一覧」 */
     const val CHANNEL_PINS = "channel.pins"
     /** ピン留め一覧のシート */

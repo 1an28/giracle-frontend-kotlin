@@ -23,8 +23,8 @@ import androidx.compose.ui.unit.Density
  * 数えないもの (#68、D-055):
  * - 文の中のリンク (本文の URL・メンションなど)。WCAG 2.2 の 2.5.8 と 2.5.5 の例外「Inline」(文の中の対象、
  *   または大きさが周りの文字の行の高さで決まるもの) に当たる。Material と Android の文書にはこの例外の記載が無い
- * - [knownShortfalls] に挙げた、直すと決めて Issue にしたが、まだ直していないもの。足りないことは変わらないので、
- *   戻り値には「既知」と分かる形で残す ([KNOWN_PREFIX])
+ * - [knownShortfalls] に挙げた、足りないと分かっていて、Issue で直すか、判断 (DECISIONS.md) で受け入れたもの。
+ *   足りないことは変わらないので、戻り値には「既知」と分かる形で残す ([KNOWN_PREFIX])
  */
 fun SemanticsNodeInteractionsProvider.smallTouchTargets(
     density: Density,
@@ -95,13 +95,14 @@ fun SemanticsNodeInteractionsProvider.smallTouchTargets(
 /** 戻り値の先頭にこれが付くものは、Issue にした既知の不足 (CI を失敗にしない) */
 const val KNOWN_PREFIX = "既知"
 
-/** 押せる範囲が足りないと分かっていて、Issue で直し方を決めるもの。testTag の先頭で見分ける */
+/** 押せる範囲が足りないと分かっていて、Issue で直し方を決めるか、判断で受け入れたもの。testTag の先頭で見分ける。[issue] は Issue か判断の番号 */
 data class KnownShortfall(val tagPrefix: String, val issue: String, val reason: String)
 
 val KNOWN_SHORTFALLS = listOf(
-    // 続けて送られた 1 行のメッセージの行は 23dp で、上下の行と接する。Material 3 の Lists の仕様は一覧の項目にも 48dp を求めていて、
-    // 外す根拠は無かった (D-055)。直すには行の高さ (1 画面に見える量) を変えることになるので、見た目の作り直しと一緒に決める
-    KnownShortfall("channel.message:", "#75", "メッセージの行 (長押しでメニュー)"),
+    // 続けて送られた 1 行のメッセージの行は 24dp で、上下の行と接する。Material 3 の Lists の仕様は一覧の項目にも 48dp を求めていて、
+    // 外す根拠は無かった (D-055)。48dp にすると 1 画面に入る 1 行のメッセージが 31 → 15 行に減る (#75 で測った) ので、
+    // 高さは変えず、長押しのメニューに選んだ本文を出し、行の色を変えて、押し間違いに操作の前に気づけるようにした (D-131)
+    KnownShortfall("channel.message:", "D-131", "メッセージの行 (長押しでメニュー)"),
 )
 
 /**

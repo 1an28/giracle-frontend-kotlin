@@ -139,7 +139,7 @@ class TouchTargetCheckTest {
         assertTrue(found.toString(), found.size == 1 && found[0].startsWith("rowBelow: 400x20dp"))
     }
 
-    /** Issue にした既知の不足は、既知と分かる印を付けて返す (CI は失敗にしない) */
+    /** 既知の不足 (Issue にしたもの・判断で受け入れたもの) は、既知と分かる印を付けて返す (CI は失敗にしない) */
     @Test fun knownShortfallsAreMarked() {
         rule.setContent {
             Column {
@@ -149,6 +149,6 @@ class TouchTargetCheckTest {
         }
         val found = rule.smallTouchTargets(rule.density)
         assertEquals(2, found.size)
-        assertTrue(found.toString(), found.all { it.startsWith("$KNOWN_PREFIX(#75) channel.message:") })
+        assertTrue(found.toString(), found.all { it.startsWith("$KNOWN_PREFIX(D-131) channel.message:") })
     }
 }
