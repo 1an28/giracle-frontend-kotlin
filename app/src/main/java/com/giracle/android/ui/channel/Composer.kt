@@ -408,22 +408,24 @@ fun Composer(
     // 電波待ちの添付があるときも送らせない (添付が抜けたまま送られないように。外せば送れる)
     val uploading = attachments.any { (it.fileId == null && it.error == null) || it.waitingNetwork }
     val text = state.text.toString()
+    // 送るのは前後の空行・末尾の空白を削った本文 (D-125)。上限との比べも、削った後の本文で行う
+    val trimmed = com.giracle.android.data.trimSendBody(text)
     // 素の `@<`・`#<` を偽のメンションにしない (D-123)。直すと 1 つにつき 1 文字長くなる
-    val escaped = RawMentionEscape.escape(text, keepComplete = true)
+    val escaped = RawMentionEscape.escape(trimmed, keepComplete = true)
     // 送るときの長さ (`:code:` を `:<code>` にすると長くなる、D-118) で上限と比べる
-    val length = com.giracle.android.data.sendLength(text, server.messageMaxLength, isKnownEmoji) + (escaped.length - text.length)
+    val length = com.giracle.android.data.sendLength(trimmed, server.messageMaxLength, isKnownEmoji) + (escaped.length - trimmed.length)
     val tooLong = length > server.messageMaxLength
-    val canSend = !sending && !uploading && !tooLong && (text.isNotBlank() || attachments.any { it.fileId != null })
+    val canSend = !sending && !uploading && !tooLong && (trimmed.isNotEmpty() || attachments.any { it.fileId != null })
 
     fun submit() {
         if (!canSend) {
             // 押したのに送らなかった理由 (#94)。中身は記録しない
-            SendLog.log(0, "ignored", "sending=$sending uploading=$uploading tooLong=$tooLong blank=${text.isBlank()} editing=${editing != null}")
+            SendLog.log(0, "ignored", "sending=$sending uploading=$uploading tooLong=$tooLong blank=${trimmed.isEmpty()} editing=${editing != null}")
             return
         }
         // 打った・貼った `:code:` のうち、入力欄で変わっていないもの (後から閉じた・途中を直したなど) を送る前に `:<code>` にする (#231、D-118)
         // `:<code>` への変換は `@<`・`#<` に触れないので、直す順は問わない (D-123)
-        val body = RawMentionEscape.escape(com.giracle.android.data.convertShortcodes(text, isKnownEmoji), keepComplete = true)
+        val body = RawMentionEscape.escape(com.giracle.android.data.convertShortcodes(trimmed, isKnownEmoji), keepComplete = true)
         if (editing != null) {
             sending = true
             // 送信と同じく、画面を離れても取り消さない (下の submit の説明)
