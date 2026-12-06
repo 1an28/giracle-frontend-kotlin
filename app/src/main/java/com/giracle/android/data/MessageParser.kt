@@ -24,12 +24,14 @@ sealed interface Segment {
 }
 
 object MessageParser {
-    private val URL = Regex("""\b(?:https?|ftp|file)://[-A-Z0-9+&@#/%?=~_|!:,.;]*[-A-Z0-9+&@#/%=~_|]""", RegexOption.IGNORE_CASE)
+    /** 本文の URL (入力欄の `:code:` の変換でも、この中は変えない。D-118) */
+    internal val URL = Regex("""\b(?:https?|ftp|file)://[-A-Z0-9+&@#/%?=~_|!:,.;]*[-A-Z0-9+&@#/%=~_|]""", RegexOption.IGNORE_CASE)
     /** メッセージへのリンク `&<channelId:messageId>` (ホームの最後の発言の 1 行でも使う。D-105) */
     val MESSAGE_LINK = Regex("""&<([a-fA-F0-9-]+):([a-fA-F0-9-]+)>""")
     private val MENTION = Regex("""@<([a-zA-Z0-9-]+)>""")
     private val CHANNEL = Regex("""#<([a-fA-F0-9-]+)>""")
-    private val CODE = Regex("""`([^`]+)`""")
+    /** インラインコード (入力欄の `:code:` の変換でも、この中は変えない。D-118) */
+    internal val CODE = Regex("""`([^`]+)`""")
     /** Web 版 MessageTextRender の emojiPattern と同じ */
     val EMOJI = Regex(""":<([A-Za-z0-9_+-]+)>""")
 
