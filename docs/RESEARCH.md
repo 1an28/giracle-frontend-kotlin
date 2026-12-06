@@ -471,3 +471,13 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
   中継は空いた接続を自分では閉じず、上流が閉じた知らせを片道ぶん遅らせて端末へ伝えるだけ (レビュー役が `.github/scripts/latency-proxy.py` を読んで確かめた。主は読んでいない)。
   遅れて届く間に送った問い合わせが失われる、という #189 の見立ての仕組みは、この中継が作っている
 - 見立て (確かめていない。#189 の記録の時刻と vite が閉じた時刻は突き合わせていない): #189 は e2e の経路 (vite が約 6 秒で閉じる) によるもので、本番 (Cloudflare が 400 秒保つ。OkHttp は 300 秒で捨てる) では起きにくい。携帯の回線の途中が先に切る場合は別
+
+### 送る前に本文の前後の空白を削るか (#139)
+- 入口: 「チャットアプリは送る前に本文を trim する」という思い込みを疑い、各アプリが本当に削っているかをソースで確かめた
+- 確かめたこと (子セッションが原文を読んだ。2026-12-06):
+  - Signal Android: `conversation/v2/ConversationFragment.kt` の `sendMessage(body: String = composeText.editableText.toString().trim(), …)`。前後の空白・改行をすべて削って送る
+  - Element Web: `apps/web/src/components/views/rooms/SendMessageComposer.tsx` は `if (!content.body.trim()) return;` で空の判定にだけ使い、本文 (`textSerialize`) は削らない
+  - Giracle Web 版: 空の判定にだけ `trim()` を使い、本文は削らない (主セッションが読んだ)
+  - Mattermost webapp: 読めた範囲 (`advanced_text_editor.tsx` の要約と `use_submit.tsx`) では、空の判定以外に削る処理は見つからなかった。送る経路の全部は読んでいないので**確かめていない**
+- 確かめていないこと: Discord・Telegram は公式の文書に記述が見つからず、利用者の報告 (Discord のフィードバック「Keep Line Breaks At The Beginning Or End Of Messages」など) と Stack Overflow の回答で「前後を削る」とあるだけ。Slack・LINE は調べていない
+- 決めたこと: D-125 (前後の空行と末尾の空白を削り、最初の行の字下げは残す)

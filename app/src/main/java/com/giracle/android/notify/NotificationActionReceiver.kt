@@ -11,6 +11,7 @@ import com.giracle.android.data.Emojis
 import com.giracle.android.data.Outbox
 import com.giracle.android.data.RawMentionEscape
 import com.giracle.android.data.convertShortcodes
+import com.giracle.android.data.trimSendBody
 import kotlinx.coroutines.launch
 
 /**
@@ -96,11 +97,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val EXTRA_TAG = "tag"
 
         /**
-         * 通知の返信欄に打たれた本文 (前後の空白を除く)。返信欄には候補が無く、打った文字はすべて素の文字なので、
-         * `@<id>` の形に閉じていても偽のメンションにならないよう直す (D-123)
+         * 通知の返信欄に打たれた本文。入力欄から送るときと同じく前後の空行・末尾の空白を削る (D-125。空なら空文字で、送らない)。
+         * 返信欄には候補が無く、打った文字はすべて素の文字なので、`@<id>` の形に閉じていても偽のメンションにならないよう直す (D-123)
          */
         internal fun replyText(intent: Intent): String? =
-            RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_REPLY)?.toString()?.trim()
-                ?.let { RawMentionEscape.escape(it, keepComplete = false) }
+            RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_REPLY)?.toString()
+                ?.let { RawMentionEscape.escape(trimSendBody(it), keepComplete = false) }
     }
 }
