@@ -66,6 +66,39 @@ fun rememberUser(userId: String): User? {
 }
 
 /**
+ * URL が変わらない画像 (アイコン・バナー) を、変わっていないか確かめながら出すための読み込みの要求 (#148・#152、D-082・D-126)。
+ * 表示するたびに裏で確かめ (期限内なら何もしない)、変わっていたら作り直した要求を返す。
+ */
+@Composable
+fun rememberFreshImageRequest(url: String, sizePx: Int? = null, crossfade: Boolean? = null): ImageRequest {
+    val graph = LocalGraph.current
+    val ctx = LocalContext.current
+    val versionFlow = remember(graph, url) {
+        graph.avatars.check(url)
+        graph.avatars.versionsFlow.map { it[url] ?: 0 }.distinctUntilChanged()
+    }
+    val version by versionFlow.collectAsStateWithLifecycle(graph.avatars.versionOf(url))
+    return remember(ctx, url, sizePx, crossfade, version) { freshImageRequest(ctx, url, version, sizePx, crossfade) }
+}
+
+/**
+ * [version] が違えば、表示中の画像も読み込み直す要求。
+ * Coil の AsyncImage は、要求を作り直しても data・メモリのキーなどが同じなら読み込み直さない (coil-compose 3.6.3 の
+ * `AsyncImageModelEqualityDelegate.Default` で比べる。D-126)。そのため版をメモリのキーの追加分に入れて違う要求にする。
+ * ディスクのキーは URL のまま (替わった画像を取り直してそこに入れる)
+ */
+fun freshImageRequest(ctx: Context, url: String, version: Int, sizePx: Int? = null, crossfade: Boolean? = null): ImageRequest =
+    ImageRequest.Builder(ctx).data(url)
+        .apply {
+            if (sizePx != null) size(sizePx)
+            if (crossfade != null) crossfade(crossfade)
+            if (version > 0) memoryCacheKeyExtra(FRESH_VERSION_KEY, version.toString())
+        }
+        .build()
+
+private const val FRESH_VERSION_KEY = "giracle.freshVersion"
+
+/**
  * ユーザーのアイコン。読み込み前と失敗時は名前の頭文字を出す。
  * 表示するたびに、アイコンが変わっていないかを裏で確かめる (期限内なら何もしない。#148、D-082)。
  */
@@ -73,18 +106,9 @@ fun rememberUser(userId: String): User? {
 fun Avatar(userId: String, size: Dp = 40.dp, modifier: Modifier = Modifier) {
     val graph = LocalGraph.current
     val name = rememberUser(userId)?.name
-    val ctx = LocalContext.current
     val px = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
-    val url = graph.api.iconUrl(userId)
-    val versionFlow = remember(graph, url) {
-        graph.avatars.check(url)
-        graph.avatars.versionsFlow.map { it[url] ?: 0 }.distinctUntilChanged()
-    }
-    val version by versionFlow.collectAsStateWithLifecycle(graph.avatars.versionOf(url))
-    // アイコンは小さく縮めて読み込み、メモリと描画コストを抑える。アイコンが替わったら (version) 作り直して読み込み直す
-    val req = remember(url, px, version) {
-        ImageRequest.Builder(ctx).data(url).size(px).crossfade(false).build()
-    }
+    // アイコンは小さく縮めて読み込み、メモリと描画コストを抑える
+    val req = rememberFreshImageRequest(graph.api.iconUrl(userId), sizePx = px, crossfade = false)
     Box(
         modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
