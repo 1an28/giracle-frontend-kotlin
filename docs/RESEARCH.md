@@ -460,3 +460,11 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
   - Slack・Discord: 公式のヘルプ・フィードバックの検索 (2026-12-06) では、候補が別名のどれを出すかの記述は見つからなかった。Discord の利用者の要望には「先頭一致を先に」「別名で探したい」があるが、今の動作の説明ではない。**確かめていない**
 - 決めたこと: D-121 (候補の名前と入れるコードは、打った文字で始まるショートコード → 含むもの → 最初のもの。コードが打った文字で始まる候補を前に、残りは emojibase の順)
 - 確かめていないこと: Slack・Discord の実際の動き (製品を動かして見ていない)
+
+### 空いた接続は、誰が何秒で閉じるか (#189)
+- 入口: #189 は「使い回した接続が使えなくなっていた」。当たり前に思っていた「サーバーは空いた接続をしばらく保つ」を疑い、経路の途中のそれぞれが何秒で閉じるかを、文書と実測で確かめた
+- 測った値 (主セッションが、この開発環境で `devtools/start-local-stack.sh` を立て、生のソケットで 1 回問い合わせて待った): e2e が使う `localhost:3333` (vite = Node が転送) は 6.0 秒、backend の `localhost:3000` (Bun + Elysia) は 32.0 秒で閉じられた
+- 公式の文書 (別のエージェントが原文を読み、該当の文を引用した): Bun.serve は既定 10 秒 (bun.sh/docs/api/http)。Elysia は `serve.idleTimeout` の既定を 30 秒にする (elysiajs.com/patterns/configuration。測った 32 秒と合う)。
+  Cloudflare は利用者との間の HTTP/1.1 の keep-alive・HTTP/2 の idle とも 400 秒で、変えられない (developers.cloudflare.com/fundamentals/reference/connection-limits/)
+- アプリの OkHttp 5.5.1 は `ConnectionPool` を設定しておらず、既定は 5 分 (主が javap で `ConnectionPool()` を読んだ)
+- 見立て (確かめていない): #189 は e2e の経路 (vite が約 5 秒で閉じる) によるもので、本番 (Cloudflare が 400 秒保つ。OkHttp は 300 秒で捨てる) では起きにくい。携帯の回線の途中が先に切る場合は別
