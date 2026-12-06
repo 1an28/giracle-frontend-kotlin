@@ -564,7 +564,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                 if (m.files.isNotEmpty()) Action(Icons.Default.Share, if (m.files.size == 1) "添付を共有" else "添付 (${m.files.size} 件) を共有") {
                     shareFiles(m.files); actionsFor = null
                 }
-                if (m.userId == me?.id) Action(Icons.Default.Edit, "編集") { editing = m; replyTo = null; actionsFor = null; inputFocusSignal++ }
+                // 編集は入力欄で行うので、入力欄が無い (参加していない) チャンネルでは出さない。出すと選んでも何も起きず、編集の状態だけが残っていた
+                if (joined && m.userId == me?.id) Action(Icons.Default.Edit, "編集") { editing = m; replyTo = null; actionsFor = null; inputFocusSignal++ }
                 if (m.userId == me?.id || store.can("manageUser")) Action(Icons.Default.Delete, "削除", danger = true) { confirmDelete = m; actionsFor = null }
             }
         }
