@@ -95,6 +95,7 @@ import com.giracle.android.data.Outbox
 import com.giracle.android.data.SendLog
 import kotlinx.coroutines.Dispatchers
 import com.giracle.android.data.Emojis
+import com.giracle.android.data.RawMentionEscape
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -404,7 +405,9 @@ fun Composer(
     // 電波待ちの添付があるときも送らせない (添付が抜けたまま送られないように。外せば送れる)
     val uploading = attachments.any { (it.fileId == null && it.error == null) || it.waitingNetwork }
     val text = state.text.toString()
-    val tooLong = text.length > server.messageMaxLength
+    // 送る本文 (素の `@<`・`#<` を偽のメンションにしない。D-123)。長さの上限もこちらで見る
+    val sendText = RawMentionEscape.escape(text, keepComplete = true)
+    val tooLong = sendText.length > server.messageMaxLength
     val canSend = !sending && !uploading && !tooLong && (text.isNotBlank() || attachments.any { it.fileId != null })
 
     fun submit() {
@@ -413,7 +416,7 @@ fun Composer(
             SendLog.log(0, "ignored", "sending=$sending uploading=$uploading tooLong=$tooLong blank=${text.isBlank()} editing=${editing != null}")
             return
         }
-        val body = text
+        val body = sendText
         if (editing != null) {
             sending = true
             // 送信と同じく、画面を離れても取り消さない (下の submit の説明)
@@ -433,7 +436,7 @@ fun Composer(
         val ids = attachments.mapNotNull { it.fileId }
         val reply = replyTo?.id
         // 送信前に入力欄を空にして、すぐ次を打てるようにする (失敗したら戻す)
-        val keep = body
+        val keep = text
         val keepAttach = attachments.toList()
         state.clearText()
         Drafts.startSend(channelId)
