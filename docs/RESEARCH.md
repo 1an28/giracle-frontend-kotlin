@@ -419,3 +419,26 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
   - Slack・Discord: 公式のヘルプ・フィードバックの検索 (2026-12-06) では、候補が別名のどれを出すかの記述は見つからなかった。Discord の利用者の要望には「先頭一致を先に」「別名で探したい」があるが、今の動作の説明ではない。**確かめていない**
 - 決めたこと: D-121 (候補の名前と入れるコードは、打った文字で始まるショートコード → 含むもの → 最初のもの。コードが打った文字で始まる候補を前に、残りは emojibase の順)
 - 確かめていないこと: Slack・Discord の実際の動き (製品を動かして見ていない)
+## 2026-12-06
+
+### 返信を選んだら、世界的に良いとされるチャットアプリは入力欄にフォーカスを移してキーボードを出すか (D-119)
+
+入り口: 「返信を選んだら、入力欄を押さなくても打ち始められるのが普通」と思っていた (ROADMAP の「返すの手数 3 → 2」の前提)。普通かどうかを確かめていなかった。
+
+- 確かめたこと (2026-12-06、子セッションがソースを取得して grep した。行番号はその時点の `main` / `master` のもの):
+  - **Signal Android** (`conversation/v2/ConversationFragment.kt`): 長押しのメニューの返信 (3250 行付近) も、すべらせる返信 (`ConversationItemSwipeCallback(…, this::handleReplyToMessage)`、1909 行付近) も
+    `handleReplyToMessage` に入り、引用を入力欄に付けた後 `inputPanel.clickOnComposeInput()` を呼ぶ (3567〜3590 行)。
+    `InputPanel.java` の `clickOnComposeInput()` は `composeText.performClick()` (440 行)。**返信の後に入力欄を押した扱いにする作り**。
+    `performClick()` がキーボードまで出すかは読んでいない (EditText の挙動からの推測)
+  - **Telegram Android** (`ChatActivity.java`): 返信は長押しの選択肢 (35284 行) もすべらせる返信 (5245 行) も `showFieldPanelForReply` → `showFieldPanel` (15587〜16431 行)。
+    その中の `chatActivityEnterView.showTopView(true, openKeyboard)` (16352 行) に渡す `openKeyboard` は `false` (15615 行。`true` にする行は 15620 行でコメントアウトされている)。
+    `openKeyboard()` を呼ぶのは検索欄を閉じたとき (15611 行) だけ。**この関数からは、返信でキーボードを出す作りは見つからなかった**。
+    一方、文字を選んで「引用」したとき (`onQuoteClick`) は `openKeyboard()` を呼ぶ。`showTopView` の中身は読んでいないので、返信でフォーカスが移らないとまでは言えない
+- 確かめられなかったこと (公式の説明を探したが、記述が見つからない・開けなかった):
+  - Slack: ヘルプ「Use threads to manage conversations」を開いたが、キーボードの記述は無い (手順は「Tap Reply in Thread, or tap the Add a reply field」)。
+    これは「出ない」の根拠にはならない (書いていないだけ)
+  - Discord (support.discord.com は 403)・WhatsApp (faq.whatsapp.com は記事に届かず)・LINE (ヘルプの 3 ページに返信の記事が見つからず): 原文を読めていない。検索の要約は根拠にしない
+  - Element Android・Mattermost mobile: ソースの深いファイルを開けず、読めていない
+- 見立て: 読めた 2 つが割れている (Signal は返信で入力欄を押した扱い、Telegram は返信の関数ではキーボードを出さない作り)。「良いとされるアプリはどれも出す」とは言えない。
+  それでも、返信は打つために選ぶ操作で、出さなければ入力欄を押す 1 手が増える (UI_PRINCIPLES 9 章の手数) ので、このアプリは Signal 側に倣う (D-119)
+

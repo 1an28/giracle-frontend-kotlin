@@ -9,6 +9,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -291,5 +293,25 @@ class ComposerDraftTest {
         rule.waitForIdle()
         assertEquals("一つ目\n二つ目", Drafts.get(ctx, channelId))
         assertEquals("一つ目\n二つ目", persistedDraft())
+    }
+
+    /**
+     * 返信を選んだ合図 (focusSignal が増える) で入力欄にフォーカスが移る (D-119)。
+     * 最初の値では移らない (入力欄を作り直したときに、前の頼みで開かない)
+     */
+    @Test fun focusSignalMovesFocusToInput() {
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        graph.setServer(server.url("/").toString(), true)
+        var signal by mutableStateOf(3)
+        rule.setContent {
+            CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
+                Composer(channelId, replyTo = null, onCancelReply = {}, editing = null, onCancelEdit = {}, focusSignal = signal)
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag(TestTags.COMPOSER_INPUT).assertIsNotFocused()
+        signal = 4
+        rule.waitForIdle()
+        rule.onNodeWithTag(TestTags.COMPOSER_INPUT).assertIsFocused()
     }
 }

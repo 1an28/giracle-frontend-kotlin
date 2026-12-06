@@ -385,13 +385,18 @@ class ReleaseAppTest {
                 done(By.textContains("未読01-$suffix"))
             }
 
-            // 返す: 未読の始まりのメッセージを右へすべらせて返信する。終わりは、送った返信が画面に見えること
+            // 返す: 未読の始まりのメッセージを右へすべらせて返信する (すべらせる → 送信の 2 手)。終わりは、送った返信が画面に見えること
             val reply = "返信-$suffix"
             val replyTask = UxTask("reply")
             replyTask.run {
                 swipeRight(wait(res("channel.message:$firstUnread"), 5_000, "未読の始まりのメッセージ"))
                 wait(res("composer.reply"), 5_000, "返信先の表示")
-                tap(wait(res("composer.input"), 5_000, "入力欄"))
+                // 返信を選ぶと入力欄にフォーカスが移る (D-119。以前はここで入力欄を押していた = 3 手)。押さずに、フォーカスを確かめる
+                waitFor("返信を選んだら入力欄にフォーカスが移る", 5_000) { device.findObject(res("composer.input"))?.isFocused == true }
+                // キーボードが出たかは、端末の記録を見るだけで判定にしない (出方は端末の IME による。CI のログで読む)
+                Log.i(TAG, "E2E-RESULT ux net=$uxNet task=reply_ime " +
+                    device.executeShellCommand("dumpsys input_method").lines().filter { "mInputShown" in it || "mImeWindowVis" in it || "isInputShown" in it }
+                        .joinToString(" | ") { it.trim() })
                 wait(res("composer.input"), 5_000, "入力欄").text = reply
                 tap(wait(res("composer.send"), 5_000, "送信ボタン"))
                 // 読んでいる途中で返しても、送った返信が画面に見える (#58、D-051。以前は一番下に出て見えなかった)。
