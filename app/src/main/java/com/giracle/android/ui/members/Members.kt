@@ -68,6 +68,7 @@ import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.RoleChip
 import com.giracle.android.ui.common.fullTime
+import com.giracle.android.ui.common.rememberFreshImageRequest
 import com.giracle.android.ui.common.rememberUser
 import com.giracle.android.ui.common.toast
 import com.giracle.android.ui.common.userMessage
@@ -177,8 +178,9 @@ fun UserSheet(userId: String, onDismiss: () -> Unit) {
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().testTag(TestTags.USER_SHEET).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            // バナーも URL が変わらないので、変わっていないか確かめながら出す (#152、D-126)
             AsyncImage(
-                model = graph.api.bannerUrl(userId), contentDescription = null, contentScale = ContentScale.Crop,
+                model = rememberFreshImageRequest(graph.api.bannerUrl(userId)), contentDescription = null, contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxWidth().height(110.dp).background(MaterialTheme.colorScheme.surfaceVariant),
             )
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

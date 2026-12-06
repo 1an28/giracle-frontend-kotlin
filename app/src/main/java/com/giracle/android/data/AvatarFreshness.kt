@@ -16,7 +16,8 @@ import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * ユーザーのアイコンが変わったら、表示を新しいものに替える (#148、D-082)。
+ * ユーザーのアイコン・バナーが変わったら、表示を新しいものに替える (アイコンは #148、D-082。バナーは #152、D-126)。
+ * URL ごとに確かめるので、URL が変わらない画像ならアイコン以外にも使える。
  *
  * 画像の読み込み (Coil 3) は、ディスクに残した画像を期限なしで使い続ける (Coil 3 の既定。サーバーの Cache-Control を見ない)。
  * サーバーはアイコンを変えても知らせを出さず (`/user/change-icon` はシグナルを送らない)、URL も変わらない。
@@ -76,6 +77,8 @@ class AvatarFreshness(
         val req = Request.Builder().url(url).cacheControl(CacheControl.FORCE_NETWORK).build()
         val fresh = runCatching {
             http.newCall(req).await().use { res ->
+                // バナーを置いていない人は 404。「画像が無い」と分かったので、期限まで確かめ直さない
+                if (res.code == 404) return@use ABSENT
                 if (!res.isSuccessful) return@use null
                 withContext(Dispatchers.IO) {
                     val body = res.body
@@ -90,6 +93,8 @@ class AvatarFreshness(
         val changed = withContext(Dispatchers.IO) {
             val old = cache.diskBytes(url)
             when {
+                // 前は画像があったのに消えた。手元に残っている古い画像を捨てる
+                fresh === ABSENT -> old != null || cache.inMemory(url)
                 old != null -> !old.contentEquals(fresh)
                 // ディスクから消えていてメモリだけに残っている。比べられないので読み込み直す (HTTP キャッシュは今更新した)
                 else -> cache.inMemory(url)
@@ -104,7 +109,12 @@ class AvatarFreshness(
     }
 
     private companion object {
-        /** アイコンはサーバーで 125px に縮められる。これより大きいものは比べずに諦める */
-        const val MAX_BYTES = 4L * 1024 * 1024
+        /**
+         * これより大きいものは比べずに諦める。アイコンはサーバーで 125px に縮められるが、バナーは縮められない
+         * (サーバーが受け付ける元の画像は 10MB まで。webp に直すか、GIF は色を減らして保存する)
+         */
+        const val MAX_BYTES = 16L * 1024 * 1024
+        /** サーバーに画像が無かった (404) ことを表す印。中身と比べないので同じものかどうかで見分ける */
+        val ABSENT = ByteArray(0)
     }
 }

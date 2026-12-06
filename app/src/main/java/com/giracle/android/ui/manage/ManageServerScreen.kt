@@ -68,6 +68,7 @@ import com.giracle.android.ui.common.TestTags
 import com.giracle.android.ui.common.fullTime
 import com.giracle.android.ui.common.humanSize
 import com.giracle.android.ui.common.parseColor
+import com.giracle.android.ui.common.rememberFreshImageRequest
 import com.giracle.android.ui.common.rememberUser
 import com.giracle.android.ui.common.toast
 import com.giracle.android.ui.common.uploadFileFrom
@@ -131,14 +132,13 @@ private fun ColumnScope.CommunityTab() {
     var botEnabled by remember(s) { mutableStateOf(s.botEnabled) }
     val defaults = remember(s) { mutableStateListOf<String>().apply { addAll(s.defaultJoinChannel.map { it.id }) } }
     var storage by remember { mutableStateOf<Long?>(null) }
-    var bannerVer by remember { mutableIntStateOf(0) }
     var storageReload by remember { mutableIntStateOf(0) }
     LaunchedEffect(storageReload) { storage = runCatching { graph.api.storageUsage() }.getOrNull() }
     val pickBanner = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) act { graph.api.changeServerBanner(ctx.uploadFileFrom(uri)); coil3.SingletonImageLoader.get(ctx).diskCache?.remove(graph.api.serverBannerUrl()); bannerVer++ }
+        if (uri != null) act { graph.api.changeServerBanner(ctx.uploadFileFrom(uri)); graph.avatars.check(graph.api.serverBannerUrl(), force = true) }
     }
 
-    AsyncImage(model = graph.api.serverBannerUrl() + "?v=$bannerVer", contentDescription = "バナー", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().height(100.dp).background(MaterialTheme.colorScheme.surfaceVariant))
+    AsyncImage(model = rememberFreshImageRequest(graph.api.serverBannerUrl()), contentDescription = "バナー", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().height(100.dp).background(MaterialTheme.colorScheme.surfaceVariant))
     OutlinedButton(onClick = { pickBanner.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("バナーを変更") }
     storage?.let { Text("ストレージ使用量: ${humanSize(it)}", style = MaterialTheme.typography.bodySmall) }
     OldFilesCleanup(onDeleted = { storageReload++ })
