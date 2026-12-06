@@ -105,6 +105,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okio.BufferedSink
 import okio.ForwardingSink
@@ -156,22 +157,38 @@ object Drafts {
         if (t.isNullOrBlank()) remove(ctx, channelId) else persist(ctx, channelId)
     }
 
-    /** 送れなかった本文 (と添付) を、見えている入力欄に戻すための知らせ */
-    class Restored(val channelId: String, val text: String, val attachments: List<Attachment>)
+    /** 送れなかった本文を、見えている入力欄に戻すための知らせ */
+    class Restored(val channelId: String, val text: String)
 
     private val _restored = kotlinx.coroutines.flow.MutableSharedFlow<Restored>(extraBufferCapacity = 8)
     /** [failSend] の知らせ。開いている入力欄が受け取る (開いていなければ、次に開いたとき下書きから出る) */
     val restored: kotlinx.coroutines.flow.SharedFlow<Restored> = _restored
 
+    private val _returnedAttachments = kotlinx.coroutines.flow.MutableStateFlow<Map<String, List<Attachment>>>(emptyMap())
+    /**
+     * 送れなかった添付 (チャンネルごと)。そのチャンネルの入力欄が [takeReturnedAttachments] で受け取るまで持つ (D-129)。
+     * 知らせ ([restored]) と違い、受け取る入力欄が無いあいだも残る。メモリだけに持つ (アプリが終わると消える)
+     */
+    val returnedAttachments: kotlinx.coroutines.flow.StateFlow<Map<String, List<Attachment>>> = _returnedAttachments
+
+    /** [channelId] の戻すのを待っている添付を受け取る (受け取ったものは、ここから外す) */
+    fun takeReturnedAttachments(channelId: String): List<Attachment> {
+        var taken: List<Attachment> = emptyList()
+        _returnedAttachments.update { m -> taken = m[channelId].orEmpty(); m - channelId }
+        return taken
+    }
+
     /**
      * 送れなかった (電波以外の失敗)。送った本文を下書きの前に戻し、送信中に打った文は後ろに残す。
      * 入力欄 (画面) ではなく下書きの記録に戻すので、送信中に編集に入っていても (#97)、
      * チャンネルを開き直して入力欄が作り直されていても (#89)、戻す先を間違えない。
+     * 添付も入力欄ではなく [returnedAttachments] に戻すので、送信中にチャンネルを離れたままでも、戻ったときに出る (D-129)
      */
     fun failSend(ctx: android.content.Context, channelId: String, text: String, attachments: List<Attachment>) {
         set(channelId, joinRestored(text, get(ctx, channelId)))
         persist(ctx, channelId)
-        _restored.tryEmit(Restored(channelId, text, attachments))
+        if (attachments.isNotEmpty()) _returnedAttachments.update { m -> m + (channelId to m[channelId].orEmpty() + attachments) }
+        _restored.tryEmit(Restored(channelId, text))
     }
 
     /** 送れなかった本文 [kept] を、今の下書き [cur] の前に置く */
@@ -184,6 +201,8 @@ object Drafts {
 
     fun clear(ctx: android.content.Context) {
         mem.clear()
+        // 前のアカウントの添付を、次のアカウントの入力欄に出さない
+        _returnedAttachments.value = emptyMap()
         prefs(ctx).edit().clear().apply()
     }
 }
@@ -239,13 +258,19 @@ fun Composer(
         }
     }
 
+    // 送れなかった添付を受け取る (Drafts.failSend)。送信中にチャンネルを離れていても、戻って入力欄ができたときに受け取る (D-129)
+    LaunchedEffect(attachments) {
+        Drafts.returnedAttachments.collect { m ->
+            if (m[channelId] != null) attachments.addAll(Drafts.takeReturnedAttachments(channelId))
+        }
+    }
+
     // 送れなかった本文を戻す (Drafts.failSend)。下書きの記録は戻してあるので、ここでは見えている入力欄に出すだけ。
     // 編集中は入力欄を触らない (編集を抜けたときに、戻した下書きが出る。#97)
     val latestEditing by rememberUpdatedState(editing)
     LaunchedEffect(state) {
         Drafts.restored.collect { r ->
             if (r.channelId != channelId) return@collect
-            attachments.addAll(r.attachments)
             if (latestEditing != null) return@collect
             // 打った直後の文は、まだ下書きの記録に入っていないことがある (記録は入力欄の変化を後から受け取る) ので、入力欄から作る
             val restored = Drafts.joinRestored(r.text, state.text.toString())

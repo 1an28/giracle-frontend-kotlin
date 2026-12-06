@@ -58,6 +58,8 @@ class ComposerDraftTest {
     @Volatile private var editBody: String? = null
     /** true なら、送信をサーバーが断る (電波以外の失敗) */
     @Volatile private var sendFails = false
+    /** 送信で届いた本文 (届いた順) */
+    private val sendBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     @Before fun setUp() {
         server.dispatcher = object : Dispatcher() {
@@ -66,7 +68,11 @@ class ComposerDraftTest {
                     editBody = request.body?.utf8()
                     return MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body("""{"message":"ok"}""").build()
                 }
+                if (request.url.encodedPath.endsWith("message/file/upload")) {
+                    return MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body("""{"message":"ok","data":{"fileId":{"id":"f1"}}}""").build()
+                }
                 if (!request.url.encodedPath.endsWith("message/send")) return MockResponse.Builder().code(404).build()
+                sendBodies += request.body?.utf8().orEmpty()
                 release.await(30, TimeUnit.SECONDS)
                 if (sendFails) return MockResponse.Builder().code(400).addHeader("Content-Type", "application/json").body("""{"message":"断りました"}""").build()
                 val body = """{"message":"ok","data":{"id":"m1","channelId":"$channelId","userId":"u1","content":"一つ目","createdAt":"2026-11-14T00:00:00.000Z"}}"""
@@ -78,6 +84,8 @@ class ComposerDraftTest {
     }
 
     @After fun tearDown() {
+        com.giracle.android.ui.PendingShare.content = null
+        com.giracle.android.ui.PendingShare.target = null
         release.countDown()
         server.close()
         Drafts.clear(ctx)
@@ -327,6 +335,71 @@ class ComposerDraftTest {
     }
 
     /**
+     * 添付つきの送信中にチャンネルを離れ、戻らないまま送信が失敗しても、戻ったときに添付が入力欄に戻る (D-129)。
+     * 以前は、失敗の知らせを受ける入力欄が無いと添付が捨てられていた (本文は下書きに戻っていた)
+     */
+    @Test fun failedSendAttachmentsReturnAfterLeavingChannel() = failedSendReturnsAttachments(leave = true)
+
+    /** 入力欄を開いたまま失敗したときも、添付が戻る (前からの動き。戻し方を D-129 で変えたので見ておく) */
+    @Test fun failedSendAttachmentsReturnToOpenInput() = failedSendReturnsAttachments(leave = false)
+
+    private fun failedSendReturnsAttachments(leave: Boolean) {
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        graph.setServer(server.url("/").toString(), true)
+        sendFails = true
+        org.robolectric.Robolectric.setupContentProvider(MemoProvider::class.java, MemoProvider.AUTHORITY)
+        org.robolectric.Shadows.shadowOf(ctx.contentResolver).registerInputStream(MemoProvider.URI, "abc".byteInputStream())
+        // 他のアプリの「共有」から添付を受ける (ファイルを選ぶのと同じく addUris に入る)
+        com.giracle.android.ui.PendingShare.content = com.giracle.android.ui.SharedContent(listOf(MemoProvider.URI), null)
+        com.giracle.android.ui.PendingShare.target = channelId
+        var shown by mutableStateOf(channelId)
+        rule.setContent {
+            CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
+                Composer(shown, replyTo = null, onCancelReply = {}, editing = null, onCancelEdit = {})
+            }
+        }
+        val send = rule.onNodeWithTag(TestTags.COMPOSER_SEND)
+        await { runCatching { send.assertIsEnabled() }.isSuccess } // アップロードが済んだ
+        rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput("一つ目")
+        send.performClick()
+        await { sendBodies.isNotEmpty() }
+        rule.onNodeWithText(MemoProvider.NAME).assertDoesNotExist() // 送信を始めたので、入力欄からは外れている
+
+        if (leave) {
+            shown = "ch-other" // 送信中に別のチャンネルへ移り、戻らないうちに失敗する
+            rule.waitForIdle()
+        }
+        release.countDown()
+        await { Drafts.get(ctx, channelId) == "一つ目" }
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.waitForIdle()
+        if (leave) {
+            rule.onNodeWithText(MemoProvider.NAME).assertDoesNotExist() // 別のチャンネルの入力欄には出さない
+            shown = channelId
+        }
+        await { inputText() == "一つ目" }
+        rule.onNodeWithText(MemoProvider.NAME).assertExists()
+
+        // 戻った添付で、もう一度送れる (アップロードし直さずに、同じファイルを送る)
+        sendFails = false
+        send.assertIsEnabled()
+        send.performClick()
+        await { sendBodies.size == 2 }
+        assertTrue(sendBodies[1], sendBodies[1].contains("f1"))
+    }
+
+    /**
+     * 戻すのを待っている添付は、ログアウトで捨てる (前のアカウントのファイルを次のアカウントで送らないため。D-129)
+     */
+    @Test fun returnedAttachmentsAreDroppedOnClear() {
+        val a = com.giracle.android.ui.channel.Attachment(MemoProvider.URI, MemoProvider.NAME, 3).apply { fileId = "f1" }
+        Drafts.failSend(ctx, channelId, "一つ目", listOf(a))
+        assertEquals(listOf(a), Drafts.returnedAttachments.value[channelId])
+        Drafts.clear(ctx)
+        assertEquals(null, Drafts.returnedAttachments.value[channelId])
+    }
+
+    /**
      * 返信を選んだ合図 (focusSignal が増える) で入力欄にフォーカスが移る (D-119)。
      * 最初の値では移らない (入力欄を作り直したときに、前の頼みで開かない)
      */
@@ -345,4 +418,24 @@ class ComposerDraftTest {
         rule.waitForIdle()
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).assertIsFocused()
     }
+}
+
+/** 添付に使う、名前と大きさだけを答える偽のファイル (中身は registerInputStream で渡す) */
+class MemoProvider : android.content.ContentProvider() {
+    companion object {
+        const val AUTHORITY = "com.giracle.android.test.memo"
+        const val NAME = "memo.txt"
+        val URI: android.net.Uri = android.net.Uri.parse("content://$AUTHORITY/memo.txt")
+    }
+    override fun onCreate() = true
+    override fun query(uri: android.net.Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): android.database.Cursor {
+        val cols = projection ?: arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)
+        return android.database.MatrixCursor(cols).apply {
+            addRow(cols.map<String, Any> { if (it == android.provider.OpenableColumns.SIZE) 3L else NAME }.toTypedArray())
+        }
+    }
+    override fun getType(uri: android.net.Uri) = "text/plain"
+    override fun insert(uri: android.net.Uri, values: android.content.ContentValues?) = null
+    override fun delete(uri: android.net.Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+    override fun update(uri: android.net.Uri, values: android.content.ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
 }
