@@ -349,6 +349,9 @@ class ChatStore(
     /** ログイン直後・起動時に呼ぶ。Web 版 InitLoad と同じものを並列に取る */
     suspend fun initialLoad(userId: String) = coroutineScope {
         Log.i(SYNC_TAG, "initialLoad: start t=${android.os.SystemClock.uptimeMillis()}")
+        // 受信の購読を読み込みより前に始め、読み込みの間に届いた知らせは、結果を当て終えてから当てる (#244、D-127)
+        startReceiving()
+        holdingFrames {
         val tasks = listOf(
             async { me.value = api.userInfo(userId).also { putUser(it) } },
             async { serverConfig.value = api.serverConfig() },
@@ -366,29 +369,72 @@ class ChatStore(
             async { runCatching { mutedChannels.value = api.mutedChannels().map { it.channelId }.toSet() } },
         )
         tasks.awaitAll()
+        }
         Log.i(SYNC_TAG, "initialLoad: end t=${android.os.SystemClock.uptimeMillis()}")
         startWs()
     }
 
-    private fun startWs() {
-        if (wsJob == null) {
-            val job = SupervisorJob(scope.coroutineContext[Job])
-            wsJob = job
-            val s = CoroutineScope(scope.coroutineContext + job)
-            // 受信の購読が始まったこと。これより前に届いた知らせは、誰にも渡らずに捨てられる ([refreshAfterFirstConnect])
-            val framesReady = CompletableDeferred<Unit>()
-            s.launch {
-                ws.frames.onSubscription { framesReady.complete(Unit) }
-                    .collect { runCatching { handle(it) }.onFailure { e -> Log.w(TAG, "ws handle", e) } }
+    /**
+     * 読み込み ([initialLoad]・[resync] の問い合わせ) の最中の数。0 でない間は、届いた知らせを当てずに止めておく (#244、D-127)。
+     * 読み込みの結果は、サーバーが読んだ時点の内容で丸ごと置き換えるので、最中に当てた知らせは結果に上書きされて消えうる。
+     * 止めた知らせは、結果を当て終えてから届いた順に当てる (結果に入っていた分を重ねて当てても、受信箱・履歴は ID で重ならない)
+     */
+    private val loadsInFlight = MutableStateFlow(0)
+
+    private suspend inline fun <T> holdingFrames(block: () -> T): T {
+        loadsInFlight.update { it + 1 }
+        try {
+            return block()
+        } finally {
+            // 失敗しても開ける。止めたままにすると知らせが溜まり、受信 (WsClient の受け取り) が詰まる
+            loadsInFlight.update { it - 1 }
+        }
+    }
+
+    /**
+     * 受信の購読を始める (1 回だけ。[stop] で止める)。[initialLoad] の始めに呼ぶ。
+     * 以前は読み込みの成功の後 ([startWs]) に始めており、保存済みのセッションでの起動 (WebSocket は前面に来たときに
+     * 読み込みと並べて始まる) では、つながってから読み込みが終わるまでに届いた知らせが捨てられ、未読の印・受信箱に出なかった (#244)
+     */
+    @Synchronized
+    private fun startReceiving() {
+        if (wsJob != null) return
+        val job = SupervisorJob(scope.coroutineContext[Job])
+        wsJob = job
+        val s = CoroutineScope(scope.coroutineContext + job)
+        // 受信の購読が始まったこと。これより前に届いた知らせは、誰にも渡らずに捨てられる ([refreshAfterFirstConnect])
+        val framesReady = CompletableDeferred<Unit>()
+        s.launch {
+            ws.frames.onSubscription {
+                // 手がかり: 購読を始めたときに既につながっていたら、その間の知らせは捨てられている (残る抜け、D-127)
+                Log.i(SYNC_TAG, "frames: subscribed ws=${ws.state.value}")
+                framesReady.complete(Unit)
+            }.collect {
+                loadsInFlight.first { n -> n == 0 }
+                runCatching { handle(it) }.onFailure { e -> Log.w(TAG, "ws handle", e) }
             }
+        }
+        // 受信が効き始めたら (購読を始めていて、つながった)、それより前に取り終えていた履歴を扱う (D-124)。
+        // 購読を読み込みより前に始めたので、読み込みの成功を待たずに見る (つながった後に取り終えた履歴は、知らせが止めてあるだけで抜けない)
+        s.launch {
+            framesReady.await()
+            ws.state.first { it == WsClient.State.Connected }
+            refreshAfterFirstConnect()
+        }
+    }
+
+    /** [startWs] の購読を始めたか */
+    private var wsWatching = false
+
+    private fun startWs() {
+        startReceiving()
+        val s = synchronized(this) {
+            if (wsWatching) null else { wsWatching = true; CoroutineScope(scope.coroutineContext + wsJob!!) }
+        }
+        if (s != null) {
             s.launch {
                 var last = ws.reconnects.value
                 ws.reconnects.collect { n -> if (n != last) { last = n; resync() } }
-            }
-            s.launch {
-                framesReady.await()
-                ws.state.first { it == WsClient.State.Connected }
-                refreshAfterFirstConnect()
             }
             s.launch {
                 ws.state.collect { s ->
@@ -414,7 +460,8 @@ class ChatStore(
     internal suspend fun resync() {
         val uid = me.value?.id ?: return
         try {
-            initialLoadNoWs(uid)
+            // 最中に届いた知らせは、結果を当ててから当てる (結果で上書きされて消えないように。D-127)
+            holdingFrames { initialLoadNoWs(uid) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -562,8 +609,11 @@ class ChatStore(
 
     fun stop() {
         ws.stop()
-        wsJob?.cancel()
-        wsJob = null
+        synchronized(this) {
+            wsJob?.cancel()
+            wsJob = null
+            wsWatching = false
+        }
     }
 
     // ------------------------------------------------------------------
