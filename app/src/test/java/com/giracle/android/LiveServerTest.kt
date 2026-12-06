@@ -303,6 +303,35 @@ class LiveServerTest {
     }
 
     /** 絵文字 `:<code>` (Web 版 PR #254、D-095): 送った形のまま WebSocket で届き、通知などの素の文字では絵文字になる */
+    /** 素の `@<id>` はサーバーでメンションとして数えられ、ゼロ幅空白を挟んだものは数えられない (D-123) */
+    @Test fun rawMentionIsEscaped(): Unit = runBlocking {
+        assumeTrue("GIRACLE_TEST_SERVER 未指定のためスキップ", server != null)
+        val suffix = System.currentTimeMillis().toString().takeLast(6)
+        val admin = client("esc-admin")
+        admin.api.signIn(System.getenv("GIRACLE_TEST_ADMIN_USER") ?: "admin", System.getenv("GIRACLE_TEST_ADMIN_PASS") ?: "password123")
+        admin.api.createInvite("esc$suffix", 2)
+        val a = client("esc-a"); val b = client("esc-b")
+        a.api.signUp("esca$suffix", "pass1234", "esc$suffix")
+        b.api.signUp("escb$suffix", "pass1234", "esc$suffix")
+        val aId = a.api.signIn("esca$suffix", "pass1234").userId
+        b.api.signIn("escb$suffix", "pass1234")
+        val ch = admin.api.createChannel("esc-$suffix", "偽のメンションの確認").channelId
+        try {
+            a.api.joinChannel(ch); b.api.joinChannel(ch)
+            // 対照: 素のまま送ると、a への通知 (受信箱) になる
+            val raw = b.api.send(ch, "素 @<$aId>", emptyList(), null)
+            eventually { a.api.inbox().firstOrNull { it.messageId == raw.id } }
+            // 直して送ると、本文は変わらず見え、通知にならない
+            val escaped = com.giracle.android.data.RawMentionEscape.escape("偽 @<$aId>", keepComplete = false)
+            val sent = b.api.send(ch, escaped, emptyList(), null)
+            assertEquals("偽 @\u200B<$aId>", a.api.history(ch).history.first { it.id == sent.id }.content)
+            delay(1500)
+            assertTrue(a.api.inbox().none { it.messageId == sent.id })
+        } finally {
+            runCatching { admin.api.deleteChannel(ch) }
+        }
+    }
+
     @Test fun inlineEmoji(): Unit = runBlocking {
         assumeTrue("GIRACLE_TEST_SERVER 未指定のためスキップ", server != null)
         val suffix = System.currentTimeMillis().toString().takeLast(6)

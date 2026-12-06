@@ -95,6 +95,7 @@ import com.giracle.android.data.Outbox
 import com.giracle.android.data.SendLog
 import kotlinx.coroutines.Dispatchers
 import com.giracle.android.data.Emojis
+import com.giracle.android.data.RawMentionEscape
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -407,8 +408,10 @@ fun Composer(
     // 電波待ちの添付があるときも送らせない (添付が抜けたまま送られないように。外せば送れる)
     val uploading = attachments.any { (it.fileId == null && it.error == null) || it.waitingNetwork }
     val text = state.text.toString()
+    // 素の `@<`・`#<` を偽のメンションにしない (D-123)。直すと 1 つにつき 1 文字長くなる
+    val escaped = RawMentionEscape.escape(text, keepComplete = true)
     // 送るときの長さ (`:code:` を `:<code>` にすると長くなる、D-118) で上限と比べる
-    val length = com.giracle.android.data.sendLength(text, server.messageMaxLength, isKnownEmoji)
+    val length = com.giracle.android.data.sendLength(text, server.messageMaxLength, isKnownEmoji) + (escaped.length - text.length)
     val tooLong = length > server.messageMaxLength
     val canSend = !sending && !uploading && !tooLong && (text.isNotBlank() || attachments.any { it.fileId != null })
 
@@ -419,7 +422,8 @@ fun Composer(
             return
         }
         // 打った・貼った `:code:` のうち、入力欄で変わっていないもの (後から閉じた・途中を直したなど) を送る前に `:<code>` にする (#231、D-118)
-        val body = com.giracle.android.data.convertShortcodes(text, isKnownEmoji)
+        // `:<code>` への変換は `@<`・`#<` に触れないので、直す順は問わない (D-123)
+        val body = RawMentionEscape.escape(com.giracle.android.data.convertShortcodes(text, isKnownEmoji), keepComplete = true)
         if (editing != null) {
             sending = true
             // 送信と同じく、画面を離れても取り消さない (下の submit の説明)
@@ -439,7 +443,8 @@ fun Composer(
         val ids = attachments.mapNotNull { it.fileId }
         val reply = replyTo?.id
         // 送信前に入力欄を空にして、すぐ次を打てるようにする (失敗したら戻す)
-        val keep = body
+        // 失敗したときに入力欄へ戻すのは、直す前の本文 (打ったままの文字。ゼロ幅空白を入力欄に持ち込まない、D-123)
+        val keep = text
         val keepAttach = attachments.toList()
         state.clearText()
         Drafts.startSend(channelId)

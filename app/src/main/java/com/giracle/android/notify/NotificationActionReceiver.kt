@@ -9,6 +9,7 @@ import com.giracle.android.GiracleApp
 import com.giracle.android.data.ChatStore
 import com.giracle.android.data.Emojis
 import com.giracle.android.data.Outbox
+import com.giracle.android.data.RawMentionEscape
 import com.giracle.android.data.convertShortcodes
 import kotlinx.coroutines.launch
 
@@ -25,7 +26,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
         val messageId = intent.getStringExtra(EXTRA_MESSAGE)
         val tag = intent.getStringExtra(EXTRA_TAG)
-        val reply = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_REPLY)?.toString()?.trim()
+        val reply = replyText(intent)
         val graph = (context.applicationContext as GiracleApp).graph
         val pending = goAsync()
         graph.scope.launch {
@@ -93,5 +94,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val EXTRA_CHANNEL = "channelId"
         const val EXTRA_MESSAGE = "messageId"
         const val EXTRA_TAG = "tag"
+
+        /**
+         * 通知の返信欄に打たれた本文 (前後の空白を除く)。返信欄には候補が無く、打った文字はすべて素の文字なので、
+         * `@<id>` の形に閉じていても偽のメンションにならないよう直す (D-123)
+         */
+        internal fun replyText(intent: Intent): String? =
+            RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_REPLY)?.toString()?.trim()
+                ?.let { RawMentionEscape.escape(it, keepComplete = false) }
     }
 }
