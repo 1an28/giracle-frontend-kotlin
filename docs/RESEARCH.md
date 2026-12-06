@@ -490,3 +490,12 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
   このアプリは「受信が効き始めた後に取ったもの・取っている最中のもの (間に届いたものは控えに入る) は抜けない」の形に寄せ、
   効き始めより前に取り終えていたものだけを取り直す (D-124)。受信の購読を読み込みより先に始めれば Zulip の順にもっと近づくが、範囲が広いので別の作業にする
 - 確かめていないこと: Slack・Discord・Matrix のクライアントが最初の接続の前後をどうつないでいるか (読んでいない)
+### 送る前に本文の前後の空白を削るか (#139)
+- 入口: 「チャットアプリは送る前に本文を trim する」という思い込みを疑い、各アプリが本当に削っているかをソースで確かめた
+- 確かめたこと (子セッションが原文を読んだ。2026-12-06):
+  - Signal Android: `conversation/v2/ConversationFragment.kt` の `sendMessage(body: String = composeText.editableText.toString().trim(), …)`。前後の空白・改行をすべて削って送る
+  - Element Web: `apps/web/src/components/views/rooms/SendMessageComposer.tsx` は `if (!content.body.trim()) return;` で空の判定にだけ使い、本文 (`textSerialize`) は削らない
+  - Giracle Web 版: 空の判定にだけ `trim()` を使い、本文は削らない (主セッションが読んだ)
+  - Mattermost webapp: 読めた範囲 (`advanced_text_editor.tsx` の要約と `use_submit.tsx`) では、空の判定以外に削る処理は見つからなかった。送る経路の全部は読んでいないので**確かめていない**
+- 確かめていないこと: Discord・Telegram は公式の文書に記述が見つからず、利用者の報告 (Discord のフィードバック「Keep Line Breaks At The Beginning Or End Of Messages」など) と Stack Overflow の回答で「前後を削る」とあるだけ。Slack・LINE は調べていない
+- 決めたこと: D-125 (前後の空行と末尾の空白を削り、最初の行の字下げは残す)
