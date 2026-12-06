@@ -2385,6 +2385,19 @@
 - **確かめていないこと**: 次の会話で、主の変更のレビュー・判断の前の点検・足す前の見直しが抜けないか。次の振り返りで見る
 
 
+## D-122 channel::Join のチャンネル情報の取得を、一覧の更新の外に出す (#128、子セッション、2026-12-06)
+
+- **きっかけ**: Issue #128。`channels.update { it + api.channelInfo(id) }` が `update` の中で通信していた
+- **確かめたこと**:
+  - (子セッションが偽のサーバーのテストで) 直す前の main で、`channel::Join` の通信を止めている間に `channel::UpdateChannel` で同じチャンネルを一覧に入れると、
+    一覧が `[b, b]` になった (`ChatStoreChannelJoinTest`)。直した後は `[b]`。`ChatStore*` のテスト 43 件が通る
+  - (子セッションが Robolectric のテストで、使い捨てのテストを書いて) `LazyColumn` に同じ key の項目を 2 つ渡すと `IllegalArgumentException: Key "b" was already used` で落ちる。
+    `ChannelBrowserScreen` は `items(shown, key = { it.id })` なので、一覧に同じ id が重なれば開いている間に落ちる。画面そのものを組んで落ちるところまでは確かめていない (同じ使い方からの見立て)
+  - (子セッションが全 `.kt` を `update` の括弧の中の `api.` / `fetch…` / `await` などで走査して) `update` の中で通信している所は、この 1 か所だけだった
+- **判断**: 通信は `update` の外に出し、#127 で足した `fetchChannelInfo` (無ければ足し、あれば置き換える) を使う。取得の失敗は従来どおり握りつぶすが、`CancellationException` は握りつぶさずに投げ直す
+  (`runCatching` はキャンセルも飲む。`handle` は `runCatching` で呼ばれているので、失敗は結局ログに出る)
+- **確かめていないこと**: 実機・本番での再現 (起きるのは、取得の数百ミリ秒の間に同じチャンネルの別の知らせが届くときだけ)
+
 ## D-121 絵文字の候補の名前は、打った文字に合うショートコードにし、先頭一致を前に出す (#234)
 
 - **きっかけ**: #231 の子セッションが、`:smil` と打つと 😄 の候補が `grinning_face_with_closed_eyes` (最初のショートコード) と出るのを見つけた。`smile` と打った人には、どれが目当てか分かりにくい (D-095 は Web 版に合わせて最初のコードにしていた)。
