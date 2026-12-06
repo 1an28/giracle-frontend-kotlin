@@ -151,8 +151,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     var highlight by remember { mutableStateOf<String?>(null) }
     var replyTo by remember { mutableStateOf<Message?>(null) }
     var editing by remember { mutableStateOf<Message?>(null) }
-    // 返信を選んだら増やす。Composer が入力欄にフォーカスを移してキーボードを出す (D-119)
-    var replyFocusSignal by remember { mutableIntStateOf(0) }
+    // 返信・編集を選んだら増やす。Composer が入力欄にフォーカスを移してキーボードを出す (D-119)
+    var inputFocusSignal by remember { mutableIntStateOf(0) }
     var actionsFor by remember { mutableStateOf<Message?>(null) }
     var pickerFor by remember { mutableStateOf<Message?>(null) }
     var whoReacted by remember { mutableStateOf<Pair<Message, String>?>(null) }
@@ -401,7 +401,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             onImageClick = { viewing = it },
             onFileDownload = { f -> download(ctx, graph.api.fileUrl(f.id), f, graph.prefs.token) },
             onExpand = { expanded = it },
-            onSwipeReply = if (joined) { m -> replyTo = m; editing = null; replyFocusSignal++ } else null,
+            onSwipeReply = if (joined) { m -> replyTo = m; editing = null; inputFocusSignal++ } else null,
             onPickReaction = { m -> pickerFor = m },
         )
     }
@@ -517,7 +517,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             }
             if (joined) {
                 Box(Modifier.navigationBarsPadding()) {
-                    Composer(channelId, replyTo, { replyTo = null }, editing, { editing = null }, replyFocusSignal, onSent)
+                    Composer(channelId, replyTo, { replyTo = null }, editing, { editing = null }, inputFocusSignal, onSent)
                 }
             } else if (channel != null) {
                 Surface(tonalElevation = 2.dp) {
@@ -543,7 +543,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                     Box(Modifier.size(44.dp).testTag(TestTags.MESSAGE_ACTIONS_EMOJI_PICKER).clickable { pickerFor = m; actionsFor = null }, contentAlignment = Alignment.Center) { Icon(AppIcons.Mood, "絵文字を選ぶ") }
                 }
                 HorizontalDivider()
-                if (joined) Action(AppIcons.Reply, "返信", tag = TestTags.MESSAGE_ACTIONS_REPLY) { replyTo = m; editing = null; actionsFor = null; replyFocusSignal++ }
+                if (joined) Action(AppIcons.Reply, "返信", tag = TestTags.MESSAGE_ACTIONS_REPLY) { replyTo = m; editing = null; actionsFor = null; inputFocusSignal++ }
                 Action(AppIcons.Link, "リンクをコピー") {
                     scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("link", "&<${m.channelId}:${m.id}>"))) }
                     ctx.toast("リンクをコピーしました"); actionsFor = null
@@ -564,7 +564,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                 if (m.files.isNotEmpty()) Action(Icons.Default.Share, if (m.files.size == 1) "添付を共有" else "添付 (${m.files.size} 件) を共有") {
                     shareFiles(m.files); actionsFor = null
                 }
-                if (m.userId == me?.id) Action(Icons.Default.Edit, "編集") { editing = m; replyTo = null; actionsFor = null }
+                if (m.userId == me?.id) Action(Icons.Default.Edit, "編集") { editing = m; replyTo = null; actionsFor = null; inputFocusSignal++ }
                 if (m.userId == me?.id || store.can("manageUser")) Action(Icons.Default.Delete, "削除", danger = true) { confirmDelete = m; actionsFor = null }
             }
         }
