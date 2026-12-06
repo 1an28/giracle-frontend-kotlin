@@ -299,6 +299,10 @@ echo "::endgroup::"
 if grep -q "E2E-RESULT permission_tap_stuck" "$OUT/logcat.txt"; then
   echo "::warning::権限の確認画面の「許可」か「許可しない」を押しても閉じない回があった (#126)。$(grep -oE 'E2E-RESULT permission_tap_stuck .*' "$OUT/logcat.txt" | head -1)"
 fi
+# タップが捨てられ、アクセシビリティの操作で押した回 (D-128)。通っても見えるように警告にする
+if grep -q "E2E-RESULT permission_a11y_click" "$OUT/logcat.txt"; then
+  echo "::warning::権限の確認画面へのタップがシステムに捨てられ、アクセシビリティの操作で押した (#126、D-128)。$(grep -oE 'E2E-RESULT permission_a11y_click .*' "$OUT/logcat.txt" | head -1)"
+fi
 echo "::group::権限の確認画面を押しても閉じなかった回の記録 (PERM-CLUE、#126)"
 awk -v tags=' (GiracleE2E|TestRunner|ActivityTaskManager|ActivityManager|WindowManager|InputDispatcher|InputReader|InputManager|ViewRootImpl|PermissionController[A-Za-z]*|GrantPermissions[A-Za-z]*) *: |permissioncontroller' '
   function flush(note) { print buf; if (note != "") print note; print "----" }
@@ -309,13 +313,20 @@ awk -v tags=' (GiracleE2E|TestRunner|ActivityTaskManager|ActivityManager|WindowM
     next
   }
   /GiracleE2E: PERM-CLUE end/ {
-    if (inwin && ($0 ~ /ok=false/ || $0 ~ /attempts=[2-9]/)) { buf = buf "\n" $0; flush("") }
+    if (inwin && (stuck || $0 ~ /ok=false/ || $0 ~ /attempts=[2-9]/)) { buf = buf "\n" $0; flush("") }
     inwin = 0; next
   }
   inwin && ($0 ~ tags || ($3 in pids)) { buf = buf "\n" $0; if ($0 ~ /E2E-RESULT permission_tap_stuck/) stuck = 1 }
   END { if (inwin && stuck) flush("(終わりの印が無い。途中で例外が出た可能性)") }
 ' "$OUT/logcat.txt" | head -n 1500
 echo "::endgroup::"
+# 押しても閉じなかった回に残した、入力の側から見た確認画面の窓と受け皿 (dumpsys input の 1 窓 1 行。D-128)。全体は成果物の perm-*.txt
+for f in "$OUT"/screenshots/perm-*-input.txt; do
+  [ -f "$f" ] || continue
+  echo "::group::入力の側の確認画面の窓 ($(basename "$f"))"
+  grep -E "GrantPermissionsActivity|ActivityRecordInputSink" "$f" | cut -c1-1500 | head -n 20
+  echo "::endgroup::"
+done
 # 送信がサーバーで見つからなかった回の、その後の行方 (#94)。遅れて届いたか・本文が違うものが届いたか・無いままか
 if grep -q "E2E-RESULT send_server" "$OUT/logcat.txt"; then
   echo "::warning::送信がサーバーで見つからなかった (#94)。$(grep -oE 'E2E-RESULT send_server .*' "$OUT/logcat.txt" | head -1)"

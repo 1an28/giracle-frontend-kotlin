@@ -2,6 +2,7 @@ package com.giracle.e2e
 
 import android.os.SystemClock
 import android.util.Log
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -1140,7 +1141,8 @@ class ReleaseAppTest {
     /**
      * 権限の確認の「許可」([button] を変えれば「許可しない」) を押す。確認画面が出てすぐ (表示の動きの途中) に押すと、タップが下のアプリの画面に届き、
      * ホームのチャンネルの行を押してしまうことがあった (LAN の確認で、ログイン後にチャンネル画面が開いて失敗した)。
-     * 落ち着くのを待ってから押し、閉じたことを確かめる。閉じられたら true
+     * 落ち着くのを待ってから押し、閉じたことを確かめる。閉じられたら true。
+     * 押しても閉じず、タップがシステムに捨てられたと記録で分かったときだけ、ボタンをアクセシビリティの操作で押す (#126、D-128)
      */
     private fun clickAllowSettled(button: BySelector = ALLOW_BUTTON): Boolean {
         // #126: 押しても閉じない回の原因を確かめるため、logcat に始まりと終わりの印を書く (PERM-CLUE)。
@@ -1163,6 +1165,7 @@ class ReleaseAppTest {
                         "matches=${device.findObjects(button).size}"
                 }.getOrElse { "error=${it.javaClass.simpleName}" }
                 val tapAt = clock()
+                val tapAtLog = logcatClock()
                 b.click()
                 val goneStart = SystemClock.uptimeMillis()
                 if (device.wait(Until.gone(button), 5_000)) return@run true
@@ -1170,13 +1173,25 @@ class ReleaseAppTest {
                 val after = device.findObject(button)
                 val afterDesc = runCatching { "bounds=${after?.visibleBounds} enabled=${after?.isEnabled}" }.getOrElse { "gone_now" }
                 val msg = device.findObject(By.res(Pattern.compile(".*:id/permission_message")))?.text?.visible()
+                val dropped = touchDroppedAtSink(tapAtLog)
                 Log.w(
                     TAG,
                     "E2E-RESULT permission_tap_stuck id=$id button=${if (button == ALLOW_BUTTON) "allow" else "deny"} attempt=${i + 1} tap_at=$tapAt waited_ms=${SystemClock.uptimeMillis() - goneStart} " +
-                        "before=[$before] after=[$afterDesc] message=$msg",
+                        "dropped_at_sink=$dropped before=[$before] after=[$afterDesc] message=$msg",
                 )
                 logWindows(id)
+                saveSystemState("$id-${i + 1}")
                 dumpUi("権限の確認画面が押しても閉じない (id=$id attempt=${i + 1})")
+                // D-128: タップがシステムに捨てられた (確認画面の窓が画面に出ておらず、タップが窓の下の受け皿に届いた) ときは、
+                // 押し直しても同じ所に届く (2026-12-06 の例では 3 回とも)。画面の点ではなく、ボタンそのものをアクセシビリティの操作で押す
+                if (dropped) {
+                    val acted = runCatching {
+                        device.findObject(button)?.accessibilityNodeInfo?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    }.getOrElse { Log.w(TAG, "アクセシビリティの操作で押せない", it); null }
+                    val gone = acted == true && device.wait(Until.gone(button), 5_000)
+                    Log.w(TAG, "E2E-RESULT permission_a11y_click id=$id attempt=${i + 1} acted=$acted gone=$gone")
+                    if (gone) return@run true
+                }
             }
             device.findObject(button) == null
         }
@@ -1184,6 +1199,31 @@ class ReleaseAppTest {
         Log.i(TAG, "PERM-CLUE end id=$id at=${clock()} ok=$ok attempts=$attempts")
         return ok
     }
+
+    /**
+     * #126、D-128: [since] (logcat の時刻の形) より後に、InputDispatcher が権限の確認画面の受け皿 (ActivityRecordInputSink) にタップを
+     * 当てて捨てた記録があるか。確認画面の窓が入力を受けない状態 (画面に出ていない) のとき、窓の下にあるこの受け皿にタップが届く
+     */
+    private fun touchDroppedAtSink(since: String): Boolean = runCatching {
+        device.executeShellCommand("logcat -d -s InputDispatcher:W").lines().any { l ->
+            l.length > since.length && l.substring(0, since.length) >= since &&
+                "ActivityRecordInputSink" in l && "GrantPermissionsActivity" in l
+        }
+    }.getOrDefault(false)
+
+    /**
+     * #126、D-128: 窓と入力の状態を丸ごとファイルに残す (logcat の 1 行は長さで切れ、窓の属性まで残らなかったため)。
+     * 入力の側で確認画面の窓が見えない扱い (NOT_VISIBLE など) か、窓の側で描けていないか を見分ける。e2e-run.sh が成果物に取り出す
+     */
+    private fun saveSystemState(tag: String) {
+        listOf("window" to "dumpsys window windows", "input" to "dumpsys input", "activities" to "dumpsys activity activities").forEach { (name, cmd) ->
+            runCatching { File(shots, "perm-$tag-$name.txt").writeText(device.executeShellCommand(cmd)) }
+                .onFailure { Log.w(TAG, "PERM-CLUE $name を残せない", it) }
+        }
+    }
+
+    /** logcat の行の頭と同じ形の端末の時刻 (月-日 時:分:秒.ミリ秒) */
+    private fun logcatClock(): String = java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
 
     /** 前面の窓と、見えている窓の一覧 (権限の確認画面の上に別の窓が重なっていないかを見るため。#126) */
     private fun logWindows(id: String) {
