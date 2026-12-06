@@ -11,10 +11,14 @@ import com.giracle.android.ui.channel.findEmojiCandidates
 import com.giracle.android.ui.channel.EmojiCandidate
 import com.giracle.android.ui.channel.MAX_EMOJI_CANDIDATES
 import com.giracle.android.data.EmojiEntry
+import com.giracle.android.data.Emojis
+import com.giracle.android.data.InlineEmoji
+import com.giracle.android.ui.channel.pickShortcode
 import com.giracle.android.ui.channel.suggestQueryAt
 import com.giracle.android.ui.channel.suggestToken
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 入力欄の候補 (`@`・`#`・`:`) の語の見つけ方。Web 版 GiracleTextinput の getTriggerQuery と同じ決まり (D-088) */
@@ -104,14 +108,44 @@ class ComposerSuggestTest {
             EmojiEntry(0, "😄", listOf("SMILE"), ""),
         )
         val got = findEmojiCandidates(customs, "smile") { _, _ -> std }
-        // カスタムが先。標準は最初のショートコード。同じコード (大文字・小文字は区別しない) はカスタムを残す
-        assertEquals(
-            listOf(
-                EmojiCandidate("smile"), EmojiCandidate("smiley_cat2"),
-                EmojiCandidate("grinning_face_with_closed_eyes", "😄"), EmojiCandidate("grinning_face_with_big_eyes", "😃"),
-            ),
-            got,
+        // カスタムが先。標準は打った文字に合うショートコード。同じコード (大文字・小文字は区別しない) はカスタムを残す
+        assertEquals(listOf(EmojiCandidate("smile"), EmojiCandidate("smiley_cat2"), EmojiCandidate("smiley", "😃")), got)
+    }
+
+    @Test fun pickShortcodePrefersTypedText() {
+        val sc = listOf("grinning_face_with_closed_eyes", "smile")
+        // 打った文字で始まるもの > 途中に含むもの > 最初のもの (D-121)
+        assertEquals("smile", pickShortcode(sc, "smil"))
+        assertEquals("grinning_face_with_closed_eyes", pickShortcode(sc, "grin"))
+        assertEquals("grinning_face_with_closed_eyes", pickShortcode(sc, "closed"))
+        assertEquals("grinning_face_with_closed_eyes", pickShortcode(sc, "笑顔"))
+        assertEquals("smile", pickShortcode(sc, "SMIL"))
+        // `:<code>` に使えないものは選ばない。使えるものが無ければ null
+        assertEquals("ok", pickShortcode(listOf("smile.x", "ok"), "smil"))
+        assertNull(pickShortcode(listOf("a.b"), "a"))
+    }
+
+    @Test fun emojiCandidatesPrefixFirst() {
+        val std = listOf(
+            EmojiEntry(0, "A", listOf("big_cat"), ""),
+            EmojiEntry(0, "B", listOf("pet", "cat_face"), ""),
+            EmojiEntry(0, "C", listOf("catfish"), ""),
         )
+        val got = findEmojiCandidates(emptyList(), "cat") { _, _ -> std }
+        // コードが打った文字で始まるものを前に。それぞれ元の順は保つ
+        assertEquals(listOf("cat_face", "catfish", "big_cat"), got.map { it.code })
+    }
+
+    @Test fun smilFindsSmileFromRealData() {
+        val f = listOf(java.io.File("src/main/assets/emoji.tsv"), java.io.File("app/src/main/assets/emoji.tsv")).first { it.exists() }
+        f.bufferedReader().useLines { Emojis.install(it) { true } }
+        val got = findEmojiCandidates(emptyList(), "smil", Emojis::suggest)
+        assertTrue(got.toString(), EmojiCandidate("smile", "😄") in got)
+        assertTrue(got.toString(), got.none { it.code == "grinning_face_with_closed_eyes" })
+        // 選んだコードは、受け取る側 (本文の解決) でも同じ絵文字になる
+        assertEquals(InlineEmoji.Unicode("😄", true), Emojis.resolve("smile", emptyMap()))
+        // 先頭が合うものが前に並ぶ
+        assertTrue(got.toString(), got.first().code.startsWith("smil"))
     }
 
     @Test fun emojiCandidatesLimit() {

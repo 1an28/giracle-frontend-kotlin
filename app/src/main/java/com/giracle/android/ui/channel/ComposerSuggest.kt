@@ -105,10 +105,28 @@ private val EMOJI_CODE = Regex("^[A-Za-z0-9_+-]{1,64}$")
 internal data class EmojiCandidate(val code: String, val unicode: String? = null)
 
 /**
+ * 標準絵文字の候補に出すコード (D-121)。絵文字は複数のショートコードを持つので (😄 = grinning_face_with_closed_eyes・smile)、
+ * 打った文字 [query] が先頭に合うものを選び、無ければ途中に含むもの、それも無ければ `:<code>` に使える最初のもの。
+ * `:smil` と打って出る候補が `smile` になる (本文の `:<code>` はどのショートコードでも同じ絵文字に解決される)
+ */
+internal fun pickShortcode(shortcodes: List<String>, query: String): String? {
+    var contains: String? = null
+    var first: String? = null
+    for (c in shortcodes) {
+        if (!EMOJI_CODE.matches(c)) continue
+        if (c.startsWith(query, ignoreCase = true)) return c
+        if (contains == null && query.isNotEmpty() && c.contains(query, ignoreCase = true)) contains = c
+        if (first == null) first = c
+    }
+    return contains ?: first
+}
+
+/**
  * 絵文字の候補 (D-095。Web 版 PR #255 に合わせて標準絵文字も出す)。カスタム絵文字 ([filterEmojiCodes]) を先に、
- * 続けて標準絵文字 ([standard]、Web 版と同じく emojibase の順) を、合わせて [MAX_EMOJI_CANDIDATES] 件まで。
+ * 続けて標準絵文字 ([standard]) を、合わせて [MAX_EMOJI_CANDIDATES] 件まで。
  * 同じコード (大文字・小文字は区別しない) はカスタム絵文字を残す (本文の解決もカスタム絵文字が先。Web 版と同じ)。
- * 標準絵文字のコードは、ショートコードのうち `:<code>` に使える最初のもの (Web 版と同じ)
+ * 標準絵文字のコードは [pickShortcode] で選び、コードが [query] で始まるものを前に並べる (残りは emojibase の順。D-121)。
+ * [standard] には件数を絞らずに頼む (先頭一致を前に出すには、合うもの全部から選ぶ必要がある)
  */
 internal fun findEmojiCandidates(
     customs: List<CustomEmoji>,
@@ -122,10 +140,15 @@ internal fun findEmojiCandidates(
         out += EmojiCandidate(c)
         if (out.size == MAX_EMOJI_CANDIDATES) return out
     }
-    for (e in standard(query, MAX_EMOJI_CANDIDATES)) {
-        val code = e.shortcodes.firstOrNull { EMOJI_CODE.matches(it) } ?: continue
-        if (!seen.add(code.lowercase())) continue
-        out += EmojiCandidate(code, e.char)
+    val prefixed = ArrayList<EmojiCandidate>()
+    val others = ArrayList<EmojiCandidate>()
+    for (e in standard(query, Int.MAX_VALUE)) {
+        val code = pickShortcode(e.shortcodes, query) ?: continue
+        (if (code.startsWith(query, ignoreCase = true)) prefixed else others) += EmojiCandidate(code, e.char)
+    }
+    for (c in prefixed + others) {
+        if (!seen.add(c.code.lowercase())) continue
+        out += c
         if (out.size == MAX_EMOJI_CANDIDATES) break
     }
     return out

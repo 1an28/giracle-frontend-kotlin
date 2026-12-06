@@ -246,16 +246,16 @@ class UiScreenshotTest {
             click(TestTags.composerEmoji(code))
             // 入力欄では `:code:` と見せ、送るのは `:<code>` (Web 版 PR #254、D-095)
             rule.waitUntil(5_000) { shown() == "見て #$name :$code: " }
-            // 標準絵文字も候補に出る (Web 版 PR #255、D-095)。😄 の最初のショートコード
+            // 標準絵文字も候補に出る (Web 版 PR #255、D-095)。打った文字 `smil` に合うショートコード (smile。最初のものは grinning_face_with_closed_eyes。D-121)
             rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(":smil")
-            waitTag(TestTags.composerEmoji("grinning_face_with_closed_eyes")); shot("08b2_suggest_standard_emoji")
-            click(TestTags.composerEmoji("grinning_face_with_closed_eyes"))
-            rule.waitUntil(5_000) { shown() == "見て #$name :$code: :grinning_face_with_closed_eyes: " }
+            waitTag(TestTags.composerEmoji("smile")); shot("08b2_suggest_standard_emoji")
+            click(TestTags.composerEmoji("smile"))
+            rule.waitUntil(5_000) { shown() == "見て #$name :$code: :smile: " }
             shot("08c_suggest_done")
 
             click(TestTags.COMPOSER_SEND)
             rule.waitUntil(10_000) {
-                runBlocking { fixture.history(ch) }.history.any { it.content.startsWith("見て #<$ch> :<$code> :<grinning_face_with_closed_eyes>") }
+                runBlocking { fixture.history(ch) }.history.any { it.content.startsWith("見て #<$ch> :<$code> :<smile>") }
             }
             // 送ったものは本文の中で絵文字になる (カスタムは画像)
             waitInlineEmoji(code)

@@ -120,7 +120,7 @@ object Emojis {
         if (tokens.isEmpty()) return emptyList()
         val exact = tokens.dropLast(1)
         val last = tokens.last()
-        val out = ArrayList<EmojiEntry>(limit)
+        val out = ArrayList<EmojiEntry>(minOf(limit, 64))
         for (e in d.all) {
             val words = e.tokens
             if (exact.all { it in words } && words.any { it.startsWith(last) }) {
