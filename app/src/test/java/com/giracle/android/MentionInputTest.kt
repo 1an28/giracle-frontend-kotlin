@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.text.TextRange
 import com.giracle.android.ui.channel.MentionRepair
 import com.giracle.android.ui.channel.MentionSpan
+import com.giracle.android.ui.channel.ConvertTypedShortcodes
 import com.giracle.android.ui.channel.MentionTransformations
 import com.giracle.android.ui.channel.findMentions
 import com.giracle.android.ui.channel.labelOffset
@@ -176,6 +177,98 @@ class MentionInputTest {
         rule.runOnIdle { state.edit { selection = TextRange(length) } }
         rule.onNodeWithTag("f").performKeyInput { pressKey(Key.Backspace) }
         rule.runOnIdle { assertEquals("見て ", state.text.toString()) }
+    }
+
+    // ---- 打った `:code:` を `:<code>` にする (#231、D-118) ----
+
+    private fun setUpEmoji(text: String = ""): TextFieldState {
+        val state = TextFieldState(text, TextRange(text.length))
+        val label = { c: String -> if (c.lowercase() in setOf("smile", "cat")) "$c:" else null }
+        val isKnown = { c: String -> label(c) != null }
+        val t = MentionTransformations(names::get, androidx.compose.ui.text.SpanStyle(color = Color.Blue), channels::get, label)
+        rule.setContent {
+            BasicTextField(state, Modifier.testTag("f"), inputTransformation = t.input, outputTransformation = t.output)
+            ConvertTypedShortcodes(state, isKnown)
+        }
+        return state
+    }
+
+    /** Gboard のように、単語を変換中にして打ち、`:` で確定する */
+    @Test fun imeTypedClosingColonConverts() {
+        val state = setUpEmoji("見て ")
+        rule.onNodeWithTag("f").performClick()
+        val ic = inputConnection()
+        rule.runOnIdle { ic.commitText(":", 1) }
+        rule.runOnIdle { ic.setComposingText("s", 1) }
+        rule.runOnIdle { ic.setComposingText("smile", 1) }
+        rule.runOnIdle { assertEquals("見て :smile", state.text.toString()) }
+        rule.runOnIdle {
+            ic.beginBatchEdit()
+            ic.commitText("smile", 1)
+            ic.commitText(":", 1)
+            ic.endBatchEdit()
+        }
+        rule.runOnIdle {
+            assertEquals("見て :<smile>", state.text.toString())
+            assertEquals(TextRange(state.text.length), state.selection)
+            // 見た目と IME に見える文字は、打ったとおりの `:smile:`
+            assertEquals("見て :smile:", shown())
+            assertEquals("見て :smile:", ic.getTextBeforeCursor(100, 0).toString())
+        }
+        // 続けて日本語を変換しながら打てる
+        rule.runOnIdle { ic.setComposingText("か", 1) }
+        rule.runOnIdle { ic.setComposingText("かわ", 1) }
+        rule.runOnIdle { ic.commitText("可愛", 1) }
+        rule.runOnIdle { assertEquals("見て :<smile>可愛", state.text.toString()) }
+        // 1 文字ずつ確定しながら打つ IME (変換中を使わない) でも変わる
+        rule.runOnIdle { ic.commitText(" ", 1) }
+        for (ch in ":cat:") rule.runOnIdle { ic.commitText(ch.toString(), 1) }
+        rule.runOnIdle { assertEquals("見て :<smile>可愛 :<cat>", state.text.toString()) }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun typedClosingColonLeavesOthers() {
+        val state = setUpEmoji()
+        rule.onNodeWithTag("f").performClick()
+        val ic = inputConnection()
+        // 知らないコード・時刻・閉じていないコードの中は変えない
+        for (ch in ":nope: 12:30: `x :cat:") rule.runOnIdle { ic.commitText(ch.toString(), 1) }
+        rule.runOnIdle { assertEquals(":nope: 12:30: `x :cat:", state.text.toString()) }
+        // 下書きから戻した `:cat` に、閉じの `:` を打つと変わる
+        rule.runOnIdle { state.edit { replace(0, length, ":cat"); selection = TextRange(length) } }
+        rule.runOnIdle { ic.commitText(":", 1) }
+        rule.runOnIdle { assertEquals(":<cat>", state.text.toString()) }
+        // 変えた後の Backspace は、絵文字ごと消える (候補から入れたものと同じ)
+        rule.onNodeWithTag("f").performKeyInput { pressKey(Key.Backspace) }
+        rule.runOnIdle { assertEquals("", state.text.toString()) }
+    }
+
+    /** `:` を変換中の文字に含める IME。変換中は変えず、確定してから変える (変換中に変えると文字が二重になった) */
+    @Test fun composingColonConvertsAfterCommit() {
+        val state = setUpEmoji("a ")
+        rule.onNodeWithTag("f").performClick()
+        val ic = inputConnection()
+        rule.runOnIdle { ic.setComposingText(":smile:", 1) }
+        rule.runOnIdle { assertEquals("a :smile:", state.text.toString()) }
+        rule.runOnIdle { ic.setComposingText(":smile:x", 1) }
+        rule.runOnIdle { ic.setComposingText(":smile:", 1) }
+        rule.runOnIdle { ic.commitText(":smile:", 1) }
+        rule.runOnIdle {
+            assertEquals("a :<smile>", state.text.toString())
+            assertEquals("a :smile:", ic.getTextBeforeCursor(100, 0).toString())
+        }
+    }
+
+    /** 貼り付け (まとめて入る) は、カーソルの直前で閉じたものだけをその場で変える (ほかは送るときに変える) */
+    @Test fun pastedShortcodes() {
+        val state = setUpEmoji("a ")
+        rule.onNodeWithTag("f").performClick()
+        val ic = inputConnection()
+        rule.runOnIdle { ic.commitText(":smile: と :cat:", 1) }
+        rule.runOnIdle {
+            assertEquals("a :smile: と :<cat>", state.text.toString())
+            assertEquals(TextRange(state.text.length), state.selection)
+        }
     }
 
     // ---- 実際の入力欄 ----

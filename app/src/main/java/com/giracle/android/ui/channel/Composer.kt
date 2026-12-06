@@ -295,6 +295,9 @@ fun Composer(
         val style = androidx.compose.ui.text.SpanStyle(background = scheme.surfaceVariant, color = scheme.onSurface, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
         MentionTransformations(nameOf, style, channelNameOf, emojiLabelOf)
     }
+    // 閉じの `:` を打った `:code:` を、その場で絵文字にする (#231、D-118)
+    val isKnownEmoji = remember(emojiLabelOf) { { code: String -> emojiLabelOf(code) != null } }
+    ConvertTypedShortcodes(state, isKnownEmoji)
     // 名前が後から届いて表示が変わったら、入力中の IME に読み直させる (IME が古い表示の位置で編集しないように)
     val view = androidx.compose.ui.platform.LocalView.current
     val inputFocused = remember { booleanArrayOf(false) }
@@ -401,7 +404,8 @@ fun Composer(
             SendLog.log(0, "ignored", "sending=$sending uploading=$uploading tooLong=$tooLong blank=${text.isBlank()} editing=${editing != null}")
             return
         }
-        val body = text
+        // 打った・貼った `:code:` のうち、入力欄で変わっていないもの (後から閉じた・途中を直したなど) を送る前に `:<code>` にする (#231、D-118)
+        val body = com.giracle.android.data.convertShortcodes(text, isKnownEmoji)
         if (editing != null) {
             sending = true
             // 送信と同じく、画面を離れても取り消さない (下の submit の説明)

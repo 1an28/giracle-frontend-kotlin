@@ -404,3 +404,23 @@ CLAUDE.md には「本番には開発環境からつながらない」とあっ�
 - 見立て: Signal は内容を端末に持ち、起動時にサーバーから読み込むものが無いので、この点の比べる相手には向かない
 - 決めたこと: D-110 (回線の失敗と 5xx は、上限のある間隔で黙ってやり直す。Element のような回数の無制限はやめ、上限の後はきっかけを待つ)
 - 確かめていないこと: Slack・Discord・Telegram の同じ場面の動き (公式の説明に書かれている場所を探していない)
+
+## 2026-12-06
+
+### `:code:` と打った絵文字は、いつ・どこで絵文字になるのが普通か (#231、D-118)
+
+入り口: 「絵文字は候補から選ぶもの」と思っていた。持ち主は候補を選ばずに `:hogehoge:` と打ち、Web 版では絵文字になったと書いた (#231)。
+ほかのアプリで `:code:` を打ったときにどこで変わるのか、IME の変換中をどう扱うのかを見た。
+
+- 確かめたこと (2026-12-06、子セッションが原文を読ませた。web-fetch のエージェントが引用で返したもの):
+  - Zulip (「Emoji and emoticons」のヘルプ): 「Type the full emoji name followed by `:`, or select an emoji from the list of suggestions.」。閉じの `:` で入れる使い方が、候補を選ぶのと並べて書かれている
+  - Slack (「Use emoji and reactions」のヘルプ): 「type a standard emoji code in the message field, using a : colon followed by the code or emoji alias.」。閉じの `:` を打ったときに何が起きるかは書かれていない
+  - Element Web (`apps/web/src/components/views/rooms/BasicMessageComposer.tsx`、develop): 打っている間に自動で変えるのは `:)` のような顔文字だけ (`REGEX_EMOTICON_WHITESPACE`、後ろに空白を打ったとき)。`:code:` は変えない。
+    IME の変換中 (`compositionstart`〜`compositionend`) は入力の処理を飛ばし、変換が終わってから変える
+- 確かめられなかったこと: Discord の公式の説明・コミュニティの投稿は 403 で読めなかった。検索結果の題名に「emoji codes convert to emojis when inside code tags」(コードの中でも変わってしまう、という不具合の報告) があるが、本文を読んでいないので根拠にしない。
+  Mattermost の説明のページは本文が空で読めなかった
+- 見立て: Slack・Zulip・Mattermost などは本文に `:code:` を文字のまま持ち、描くときに絵文字にする作りとみられる (Zulip の例の書き方から。確かめていない)。
+  Giracle では受け取る側 (Web 版・アプリ) が `:<code>` しか絵文字として描かないので、描く側ではなく送る側で変える必要がある
+- 確かめたこと (子セッションが JVM のテストで): 入力欄の InputTransformation の中で `:code:` を変えると、IME が `:` を変換中の文字に含めていたとき (`setComposingText(":smile:")` の後に続けて打つ)、
+  変換中の文字が確定して IME の続きの編集と食い違い、本文が `:<smile>:<smile>x:smile:x` のように二重になった。Element と同じく、変換中の文字が無いときだけ変えることにした
+- 決めたこと: D-118

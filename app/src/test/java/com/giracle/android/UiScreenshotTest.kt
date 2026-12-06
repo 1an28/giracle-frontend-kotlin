@@ -264,6 +264,39 @@ class UiScreenshotTest {
         }
     }
 
+    /** 候補を選ばずに `:code:` と打っても、絵文字として送る (#231、D-118)。閉じの `:` でその場で変わり、残りは送るときに変わる */
+    @Test fun composerTypedShortcode() {
+        assumeTrue(server != null)
+        val ch = newChannel("shortcode")
+        val code = "uis_" + System.currentTimeMillis().toString().takeLast(6)
+        val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(160, 0, 255)) }
+        val png = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        runBlocking { fixture.uploadCustomEmoji(code, UploadFile("e.png", "image/png", png.toRequestBody("image/png".toMediaType()))) }
+        try {
+            startApp()
+            click(TestTags.homeChannel(ch))
+            waitTag(TestTags.COMPOSER_INPUT)
+            fun shown() = rule.onNodeWithTag(TestTags.COMPOSER_INPUT).fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text
+            click(TestTags.COMPOSER_INPUT)
+            // 1 文字ずつ打つ。打ちかけの間は候補が出ている (持ち主が候補に気づかなかった場合も、閉じの `:` で絵文字になる)
+            for (c in "やった :$code") rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(c.toString())
+            waitTag(TestTags.composerEmoji(code))
+            rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(":")
+            waitGone(TestTags.composerEmoji(code))
+            // 見た目は打ったとおりで、絵文字のまとまりになる
+            rule.waitUntil(5_000) { shown() == "やった :$code:" }
+            shot("08d_typed_shortcode")
+            // 貼り付けたもの・知らないコード・時刻・コードの中 (送るときに変わるのは、知っているコードの `:smile:` だけ)
+            rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(" :smile: :no_such_emoji_x: 12:30: `:smile:` 終わり")
+            click(TestTags.COMPOSER_SEND)
+            val want = "やった :<$code> :<smile> :no_such_emoji_x: 12:30: `:smile:` 終わり"
+            rule.waitUntil(10_000) { runBlocking { fixture.history(ch) }.history.any { it.content == want } }
+            waitInlineEmoji(code)
+        } finally {
+            runBlocking { runCatching { fixture.deleteCustomEmoji(code) } }
+        }
+    }
+
     /** 本文の `:<code>` (D-095): カスタム絵文字は画像、標準絵文字は文字、解決できないものは素の文字 */
     @Test fun inlineEmojiInBody() {
         assumeTrue(server != null)
