@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
@@ -60,6 +61,10 @@ class ComposerDraftTest {
     @Volatile private var sendFails = false
     /** 送信で届いた本文 (届いた順) */
     private val sendBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+    /** 開けるまで、アップロードへの応答を止める (初めは止めない) */
+    @Volatile private var uploadGate = CountDownLatch(0)
+    /** 届いたアップロードの数 */
+    private val uploads = java.util.concurrent.atomic.AtomicInteger()
 
     @Before fun setUp() {
         server.dispatcher = object : Dispatcher() {
@@ -69,6 +74,8 @@ class ComposerDraftTest {
                     return MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body("""{"message":"ok"}""").build()
                 }
                 if (request.url.encodedPath.endsWith("message/file/upload")) {
+                    uploads.incrementAndGet()
+                    uploadGate.await(30, TimeUnit.SECONDS)
                     return MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body("""{"message":"ok","data":{"fileId":{"id":"f1"}}}""").build()
                 }
                 if (!request.url.encodedPath.endsWith("message/send")) return MockResponse.Builder().code(404).build()
@@ -87,6 +94,7 @@ class ComposerDraftTest {
         com.giracle.android.ui.PendingShare.content = null
         com.giracle.android.ui.PendingShare.target = null
         release.countDown()
+        uploadGate.countDown()
         server.close()
         Drafts.clear(ctx)
     }
@@ -388,15 +396,98 @@ class ComposerDraftTest {
         assertTrue(sendBodies[1], sendBodies[1].contains("f1"))
     }
 
+    /** 共有から [channelId] の入力欄に添付を 1 つ入れて、入力欄を出す ([shown] を変えるとチャンネルを移る) */
+    private fun showComposerWithSharedFile(shown: () -> String) {
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        graph.setServer(server.url("/").toString(), true)
+        org.robolectric.Robolectric.setupContentProvider(MemoProvider::class.java, MemoProvider.AUTHORITY)
+        org.robolectric.Shadows.shadowOf(ctx.contentResolver).registerInputStream(MemoProvider.URI, "abc".byteInputStream())
+        com.giracle.android.ui.PendingShare.content = com.giracle.android.ui.SharedContent(listOf(MemoProvider.URI), null)
+        com.giracle.android.ui.PendingShare.target = channelId
+        rule.setContent {
+            CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
+                Composer(shown(), replyTo = null, onCancelReply = {}, editing = null, onCancelEdit = {})
+            }
+        }
+    }
+
     /**
-     * 戻すのを待っている添付は、ログアウトで捨てる (前のアカウントのファイルを次のアカウントで送らないため。D-129)
+     * 送る前に選んだ添付は、チャンネルを離れて戻っても入力欄に残る (#253、D-130)。
+     * 以前は入力欄 (画面) が持っていたので、離れると消えていた (本文は下書きに残っていた)
      */
-    @Test fun returnedAttachmentsAreDroppedOnClear() {
+    @Test fun attachmentSurvivesLeavingChannel() {
+        var shown by mutableStateOf(channelId)
+        showComposerWithSharedFile { shown }
+        val send = rule.onNodeWithTag(TestTags.COMPOSER_SEND)
+        await { uploads.get() == 1 }
+        rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput("一つ目")
+        await { runCatching { send.assertIsEnabled() }.isSuccess } // アップロードが済んだ
+
+        shown = "ch-other"
+        rule.waitForIdle()
+        rule.onNodeWithText(MemoProvider.NAME).assertDoesNotExist() // 別のチャンネルの入力欄には出さない
+        shown = channelId
+        rule.waitForIdle()
+        rule.onNodeWithText(MemoProvider.NAME).assertExists()
+
+        // 戻った添付で送れる (アップロードし直さない)
+        release.countDown()
+        send.assertIsEnabled()
+        send.performClick()
+        await { sendBodies.size == 1 }
+        assertTrue(sendBodies[0], sendBodies[0].contains("f1"))
+        assertEquals(1, uploads.get())
+    }
+
+    /**
+     * アップロードの途中でチャンネルを離れても、アップロードは続き、戻ったら済んだ添付として出る (D-130)。
+     * 同じファイルをもう一度送り直さない
+     */
+    @Test fun uploadContinuesAfterLeavingChannel() {
+        uploadGate = CountDownLatch(1)
+        var shown by mutableStateOf(channelId)
+        showComposerWithSharedFile { shown }
+        await { uploads.get() == 1 } // アップロードがサーバーに届き、応答を待っている
+
+        shown = "ch-other"
+        rule.waitForIdle()
+        uploadGate.countDown() // 離れている間に、アップロードが済む
+        await { Drafts.attachmentsOf(channelId).singleOrNull()?.fileId == "f1" }
+        shown = channelId
+        rule.waitForIdle()
+        rule.onNodeWithText(MemoProvider.NAME).assertExists()
+        rule.onNodeWithTag(TestTags.COMPOSER_SEND).assertIsEnabled()
+        assertEquals(1, uploads.get())
+    }
+
+    /** 外した添付は、離れて戻っても出ない */
+    @Test fun removedAttachmentStaysRemoved() {
+        var shown by mutableStateOf(channelId)
+        showComposerWithSharedFile { shown }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("外す").performClick()
+        rule.waitForIdle()
+        shown = "ch-other"
+        rule.waitForIdle()
+        shown = channelId
+        rule.waitForIdle()
+        rule.onNodeWithText(MemoProvider.NAME).assertDoesNotExist()
+    }
+
+    /**
+     * 送る前の添付と戻した添付は、ログアウトで捨て、続いているアップロードも止める
+     * (前のアカウントのファイルを次のアカウントで送らないため。D-129、D-130)
+     */
+    @Test fun attachmentsAreDroppedOnClear() {
         val a = com.giracle.android.ui.channel.Attachment(MemoProvider.URI, MemoProvider.NAME, 3).apply { fileId = "f1" }
         Drafts.failSend(ctx, channelId, "一つ目", listOf(a))
-        assertEquals(listOf(a), Drafts.returnedAttachments.value[channelId])
+        val uploading = com.giracle.android.ui.channel.Attachment(MemoProvider.URI, MemoProvider.NAME, 3).apply { job = kotlinx.coroutines.Job() }
+        Drafts.attachmentsOf("ch-other") += uploading
+        assertEquals(listOf(a), Drafts.attachmentsOf(channelId).toList())
         Drafts.clear(ctx)
-        assertEquals(null, Drafts.returnedAttachments.value[channelId])
+        assertEquals(emptyList<Any>(), Drafts.attachmentsOf(channelId).toList())
+        assertEquals(emptyList<Any>(), Drafts.attachmentsOf("ch-other").toList())
+        assertTrue(uploading.job!!.isCancelled)
     }
 
     /**

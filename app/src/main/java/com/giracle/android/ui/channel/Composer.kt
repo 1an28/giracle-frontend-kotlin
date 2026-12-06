@@ -51,7 +51,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,7 +104,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okio.BufferedSink
 import okio.ForwardingSink
@@ -164,30 +162,25 @@ object Drafts {
     /** [failSend] の知らせ。開いている入力欄が受け取る (開いていなければ、次に開いたとき下書きから出る) */
     val restored: kotlinx.coroutines.flow.SharedFlow<Restored> = _restored
 
-    private val _returnedAttachments = kotlinx.coroutines.flow.MutableStateFlow<Map<String, List<Attachment>>>(emptyMap())
+    private val attachmentLists = HashMap<String, androidx.compose.runtime.snapshots.SnapshotStateList<Attachment>>()
     /**
-     * 送れなかった添付 (チャンネルごと)。そのチャンネルの入力欄が [takeReturnedAttachments] で受け取るまで持つ (D-129)。
-     * 知らせ ([restored]) と違い、受け取る入力欄が無いあいだも残る。メモリだけに持つ (アプリが終わると消える)
+     * [channelId] の入力欄の添付 (送る前のもの。チャンネルごと)。入力欄 (画面) より長く生きるので、
+     * チャンネルを離れて戻っても残る (#253、D-130)。送れなかった添付もここへ戻す (D-129)。
+     * メモリだけに持つ (アプリが終わると消える)。ログアウト ([clear]) で捨てる
      */
-    val returnedAttachments: kotlinx.coroutines.flow.StateFlow<Map<String, List<Attachment>>> = _returnedAttachments
-
-    /** [channelId] の戻すのを待っている添付を受け取る (受け取ったものは、ここから外す) */
-    fun takeReturnedAttachments(channelId: String): List<Attachment> {
-        var taken: List<Attachment> = emptyList()
-        _returnedAttachments.update { m -> taken = m[channelId].orEmpty(); m - channelId }
-        return taken
-    }
+    fun attachmentsOf(channelId: String): androidx.compose.runtime.snapshots.SnapshotStateList<Attachment> =
+        synchronized(attachmentLists) { attachmentLists.getOrPut(channelId) { mutableStateListOf() } }
 
     /**
      * 送れなかった (電波以外の失敗)。送った本文を下書きの前に戻し、送信中に打った文は後ろに残す。
      * 入力欄 (画面) ではなく下書きの記録に戻すので、送信中に編集に入っていても (#97)、
      * チャンネルを開き直して入力欄が作り直されていても (#89)、戻す先を間違えない。
-     * 添付も入力欄ではなく [returnedAttachments] に戻すので、送信中にチャンネルを離れたままでも、戻ったときに出る (D-129)
+     * 添付も入力欄ではなく [attachmentsOf] に戻すので、送信中にチャンネルを離れたままでも、戻ったときに出る (D-129、D-130)
      */
     fun failSend(ctx: android.content.Context, channelId: String, text: String, attachments: List<Attachment>) {
         set(channelId, joinRestored(text, get(ctx, channelId)))
         persist(ctx, channelId)
-        if (attachments.isNotEmpty()) _returnedAttachments.update { m -> m + (channelId to m[channelId].orEmpty() + attachments) }
+        if (attachments.isNotEmpty()) attachmentsOf(channelId).addAll(attachments)
         _restored.tryEmit(Restored(channelId, text))
     }
 
@@ -201,8 +194,11 @@ object Drafts {
 
     fun clear(ctx: android.content.Context) {
         mem.clear()
-        // 前のアカウントの添付を、次のアカウントの入力欄に出さない
-        _returnedAttachments.value = emptyMap()
+        // 前のアカウントの添付を、次のアカウントの入力欄に出さない。続いているアップロードも止める
+        synchronized(attachmentLists) {
+            attachmentLists.values.forEach { l -> l.forEach { it.job?.cancel() }; l.clear() }
+            attachmentLists.clear()
+        }
         prefs(ctx).edit().clear().apply()
     }
 }
@@ -228,12 +224,12 @@ fun Composer(
     val ctx = LocalContext.current
     /** 画面より長く生きる処理 (送信) で使う。Activity を抱え込まないため */
     val appCtx = ctx.applicationContext
-    val scope = rememberCoroutineScope()
     val server by store.serverConfig.collectAsStateWithLifecycle()
     val settings by graph.prefs.settings.collectAsStateWithLifecycle()
     // 入力欄の状態。キーボードからの画像の挿入 (contentReceiver) を受けるため、TextFieldState を使う (D-020)
     val state = remember(channelId) { TextFieldState(Drafts.get(ctx, channelId)) }
-    val attachments = remember(channelId) { mutableStateListOf<Attachment>() }
+    // 添付は入力欄より長く生きる所に置く (チャンネルを離れて戻っても残る。D-130)
+    val attachments = remember(channelId) { Drafts.attachmentsOf(channelId) }
     var sending by remember { mutableStateOf(false) }
     // 送信はアプリの scope で続くので、終わったときに最新の知らせ先を呼ぶ
     val latestOnSent by rememberUpdatedState(onSent)
@@ -255,13 +251,6 @@ fun Composer(
             Drafts.set(channelId, it)
             delay(500) // 打つたびに書かないよう、手が止まってから保存する
             Drafts.persist(ctx, channelId)
-        }
-    }
-
-    // 送れなかった添付を受け取る (Drafts.failSend)。送信中にチャンネルを離れていても、戻って入力欄ができたときに受け取る (D-129)
-    LaunchedEffect(attachments) {
-        Drafts.returnedAttachments.collect { m ->
-            if (m[channelId] != null) attachments.addAll(Drafts.takeReturnedAttachments(channelId))
         }
     }
 
@@ -360,13 +349,16 @@ fun Composer(
     }
 
     // ---- 添付 ----
+    // アップロードはアプリの scope で行い、途中でチャンネルを離れても続ける (済んだら、戻ったときに済んだ添付として出る。D-130)。
+    // 外したとき (a.job の取り消し) とログアウト (Drafts.clear) で止める。画面を抱え込まないよう appCtx を使う
+    val uploadChannel = channelId
     fun upload(a: Attachment) {
-        a.job = scope.launch {
+        a.job = graph.scope.launch(Dispatchers.Main.immediate) {
             try {
-                var base = ctx.uploadFileFrom(a.uri)
+                var base = appCtx.uploadFileFrom(a.uri)
                 // 写真は送る前に縮める (#28、D-025)。縮めた方が小さいときだけ差し替える
                 if (graph.prefs.settings.value.shrinkImages && ImageShrinker.isTarget(base.mime)) {
-                    val shrunk = withContext(Dispatchers.Default) { ImageShrinker.shrink(ctx.contentResolver, a.uri, base.mime, a.size) }
+                    val shrunk = withContext(Dispatchers.Default) { ImageShrinker.shrink(appCtx.contentResolver, a.uri, base.mime, a.size) }
                     if (shrunk != null) base = UploadFile(ImageShrinker.jpegName(base.name), "image/jpeg", shrunk.bytes.toRequestBody("image/jpeg".toMediaType()))
                 }
                 if (base.body.contentLength() >= server.messageMaxFileSize) {
@@ -374,7 +366,7 @@ fun Composer(
                     return@launch
                 }
                 val counting = UploadFile(base.name, base.mime, ProgressBody(base.body) { a.progress = it })
-                a.fileId = graph.api.uploadFile(channelId, counting)
+                a.fileId = graph.api.uploadFile(uploadChannel, counting)
                 a.progress = 1f
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
