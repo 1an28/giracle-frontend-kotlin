@@ -22,7 +22,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * 他の人がアイコンを変えたら表示を替える (#148、D-082)。
+ * 他の人がアイコン・バナーを変えたら表示を替える (#148・#152、D-082・D-126)。
  * サーバーと同じく `cache-control: public, max-age=86400, immutable` を付けて返し、
  * OkHttp の HTTP キャッシュが残っていても新しいアイコンに替わることを確かめる。
  */
@@ -127,6 +127,44 @@ class AvatarFreshnessTest {
         f.check(url)
         awaitVersion(f, url, 1)
         assertEquals(2, server.requestCount)
+    }
+
+    /** バナーを置いていない人は 404 (#152)。替わったと扱わず、期限まで確かめ直さない */
+    @Test fun notFoundWithoutLocalImageIsNotAChange() {
+        val url = server.url("/api/user/banner/none").toString()
+        val cache = FakeCache()
+        server.enqueue(MockResponse.Builder().code(404).build())
+        val f = freshness(client(), cache)
+        f.check(url)
+        awaitRequests(1)
+        Thread.sleep(100)
+        repeat(5) { f.check(url) }
+        Thread.sleep(100)
+        assertEquals(1, server.requestCount)
+        assertEquals(0, cache.evicted)
+        assertEquals(0, f.versionOf(url))
+    }
+
+    /** 前に表示した画像がサーバーから消えていたら (404)、手元の古い画像を捨てて読み込み直させる */
+    @Test fun notFoundEvictsOldImage() {
+        val url = server.url("/api/user/banner/gone").toString()
+        val cache = FakeCache().apply { disk[url] = byteArrayOf(3) }
+        server.enqueue(MockResponse.Builder().code(404).build())
+        val f = freshness(client(), cache)
+        f.check(url)
+        awaitVersion(f, url, 1)
+        assertTrue(url !in cache.disk)
+    }
+
+    /** バナーはサーバーで縮められないので、アイコンより大きくても比べる (以前の上限 4MB を超える大きさ) */
+    @Test fun largeBannerIsCompared() {
+        val url = server.url("/api/user/banner/big").toString()
+        val old = ByteArray(5 * 1024 * 1024) { 1 }
+        val cache = FakeCache().apply { disk[url] = old }
+        server.enqueue(icon(ByteArray(old.size) { 2 }))
+        val f = freshness(client(), cache)
+        f.check(url)
+        awaitVersion(f, url, 1)
     }
 
     @Test fun forceChecksEvenWithinTtl() {

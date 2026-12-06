@@ -121,7 +121,7 @@ private fun ColumnScope.ProfileTab() {
         if (uri != null) act { graph.api.changeIcon(ctx.uploadFileFrom(uri)); graph.avatars.check(graph.api.iconUrl(u.id), force = true) }
     }
     val pickBanner = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) act { graph.api.changeBanner(ctx.uploadFileFrom(uri)); clearImageCache(ctx, graph.api.bannerUrl(u.id)) }
+        if (uri != null) act { graph.api.changeBanner(ctx.uploadFileFrom(uri)); graph.avatars.check(graph.api.bannerUrl(u.id), force = true) }
     }
 
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -162,13 +162,6 @@ private fun ColumnScope.ProfileTab() {
             dismissButton = { TextButton(onClick = { pw = false }) { Text("キャンセル") } },
         )
     }
-}
-
-/** アイコン変更後に古い画像が残らないよう、Coil のキャッシュから消す */
-private fun clearImageCache(ctx: android.content.Context, url: String) {
-    val loader = coil3.SingletonImageLoader.get(ctx)
-    loader.diskCache?.remove(url)
-    loader.memoryCache?.keys?.filter { it.key.startsWith(url) }?.forEach { loader.memoryCache?.remove(it) }
 }
 
 @Composable

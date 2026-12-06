@@ -2,6 +2,7 @@ package com.giracle.android
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.giracle.android.data.AvatarFreshness
 import com.giracle.android.data.ChatStore
 import com.giracle.android.data.Prefs
 import com.giracle.android.data.model.Message
@@ -42,7 +43,7 @@ class LiveServerTest {
     private val server = System.getenv("GIRACLE_TEST_SERVER")
     private val scopes = mutableListOf<CoroutineScope>()
 
-    class Client(val api: GiracleApi, val ws: WsClient, val store: ChatStore, val prefs: Prefs)
+    class Client(val api: GiracleApi, val ws: WsClient, val store: ChatStore, val prefs: Prefs, val http: okhttp3.OkHttpClient)
 
     private fun client(name: String): Client {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
@@ -53,7 +54,7 @@ class LiveServerTest {
         val http = buildOkHttp(prefs, null)
         val api = GiracleApi(http, ep)
         val ws = WsClient(http, scope) { ep }
-        return Client(api, ws, ChatStore(api, ws, prefs, scope), prefs)
+        return Client(api, ws, ChatStore(api, ws, prefs, scope), prefs, http)
     }
 
     @After fun tearDown() { scopes.forEach { it.cancel() } }
@@ -435,6 +436,72 @@ class LiveServerTest {
         } finally {
             runCatching { admin.api.deleteChannel(ch) }
         }
+    }
+
+    /**
+     * バナーの変更 (#152、D-126): 変えても URL は同じで、`immutable` のまま、知らせも来ない (ので古いまま残りうる)。
+     * [AvatarFreshness] で確かめると、替わったと分かる。置いていない人は 404 で、替わったと扱わない
+     */
+    @Test fun bannerChangeIsDetected() = runBlocking {
+        assumeTrue("GIRACLE_TEST_SERVER 未指定のためスキップ", server != null)
+        val suffix = System.currentTimeMillis().toString().takeLast(6)
+        val admin = client("admin-banner")
+        admin.api.signIn(System.getenv("GIRACLE_TEST_ADMIN_USER") ?: "admin", System.getenv("GIRACLE_TEST_ADMIN_PASS") ?: "password123")
+        admin.api.createInvite("ban$suffix", 1)
+        val g = client("grace")
+        g.api.signUp("grace$suffix", "pass1234", "ban$suffix")
+        val gId = g.api.signIn("grace$suffix", "pass1234").userId
+        val url = g.api.bannerUrl(gId)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
+        // Coil のキャッシュの代わり
+        val cache = object : AvatarFreshness.IconCache {
+            val disk = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+            @Volatile var reads = 0
+            override fun diskBytes(url: String): ByteArray? { reads++; return disk[url] }
+            override fun inMemory(url: String) = false
+            override fun evict(url: String) { disk.remove(url) }
+        }
+        val fresh = AvatarFreshness(g.http, scope, cache)
+        fun get() = g.http.newCall(okhttp3.Request.Builder().url(url).build()).execute()
+
+        // まだ置いていない: 404。替わったとは扱わない
+        assertEquals(404, get().use { it.code })
+        fresh.check(url)
+        eventually { cache.reads.takeIf { it > 0 } }
+        assertEquals(0, fresh.versionOf(url))
+
+        // 1 枚目を置いて、表示した (手元に残った) ことにする
+        g.api.changeBanner(UploadFile("a.png", "image/png", png(0xFF0000).toRequestBody("image/png".toMediaType())))
+        val first = get().use { res ->
+            assertTrue("immutable でなくなっている: ${res.header("cache-control")}", res.header("cache-control")?.contains("immutable") == true)
+            res.body.bytes()
+        }
+        cache.disk[url] = first
+        // 2 枚目に変えても URL は同じで、中身だけが変わる
+        g.api.changeBanner(UploadFile("b.png", "image/png", png(0x0000FF).toRequestBody("image/png".toMediaType())))
+        val second = get().use { it.body.bytes() }
+        assertTrue("2 枚目に変えても中身が同じ", !first.contentEquals(second))
+        fresh.check(url, force = true)
+        eventually { fresh.versionOf(url).takeIf { it >= 1 } }
+        assertTrue("古いバナーが手元に残っている", !cache.disk.containsKey(url))
+    }
+
+    /** 8x8 の単色の PNG */
+    private fun png(rgb: Int): ByteArray {
+        fun chunk(type: String, data: ByteArray): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            val t = type.toByteArray()
+            out.write(java.nio.ByteBuffer.allocate(4).putInt(data.size).array()); out.write(t); out.write(data)
+            val crc = java.util.zip.CRC32().apply { update(t); update(data) }.value.toInt()
+            out.write(java.nio.ByteBuffer.allocate(4).putInt(crc).array())
+            return out.toByteArray()
+        }
+        val row = byteArrayOf(0) + ByteArray(8 * 3) { i -> (rgb shr (16 - 8 * (i % 3)) and 0xFF).toByte() }
+        val raw = ByteArray(0).let { var r = it; repeat(8) { r += row }; r }
+        val ihdr = java.nio.ByteBuffer.allocate(13).putInt(8).putInt(8).put(8).put(2).put(0).put(0).put(0).array()
+        val deflater = java.util.zip.Deflater().apply { setInput(raw); finish() }
+        val buf = ByteArray(1024); val idat = buf.copyOf(deflater.deflate(buf))
+        return byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) + chunk("IHDR", ihdr) + chunk("IDAT", idat) + chunk("IEND", ByteArray(0))
     }
 
     @Suppress("unused") private fun dummy(m: Message) = m
