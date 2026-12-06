@@ -467,4 +467,7 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
 - 公式の文書 (別のエージェントが原文を読み、該当の文を引用した): Bun.serve は既定 10 秒 (bun.sh/docs/api/http)。Elysia は `serve.idleTimeout` の既定を 30 秒にする (elysiajs.com/patterns/configuration。測った 32 秒と合う)。
   Cloudflare は利用者との間の HTTP/1.1 の keep-alive・HTTP/2 の idle とも 400 秒で、変えられない (developers.cloudflare.com/fundamentals/reference/connection-limits/)
 - アプリの OkHttp 5.5.1 は `ConnectionPool` を設定しておらず、既定は 5 分 (主が javap で `ConnectionPool()` を読んだ)
-- 見立て (確かめていない): #189 は e2e の経路 (vite が約 5 秒で閉じる) によるもので、本番 (Cloudflare が 400 秒保つ。OkHttp は 300 秒で捨てる) では起きにくい。携帯の回線の途中が先に切る場合は別
+- e2e の slowLoad (#189 が起きた回) の経路は、端末 → adb reverse → `latency-proxy.py` (3336、片道 1000ms) → vite (3333) → backend (3000)。
+  中継は空いた接続を自分では閉じず、上流が閉じた知らせを片道ぶん遅らせて端末へ伝えるだけ (主が `.github/scripts/latency-proxy.py` を読んだ、レビュー役も同じ)。
+  遅れて届く間に送った問い合わせが失われる、という #189 の見立ての仕組みは、この中継が作っている
+- 見立て (確かめていない。#189 の記録の時刻と vite が閉じた時刻は突き合わせていない): #189 は e2e の経路 (vite が約 6 秒で閉じる) によるもので、本番 (Cloudflare が 400 秒保つ。OkHttp は 300 秒で捨てる) では起きにくい。携帯の回線の途中が先に切る場合は別
