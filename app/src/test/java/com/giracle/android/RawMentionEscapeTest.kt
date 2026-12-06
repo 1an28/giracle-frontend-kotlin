@@ -71,7 +71,7 @@ class RawMentionEscapeTest {
 
     @Test fun `通知からの返信 - 閉じていても直す`() {
         val intent = Intent()
-        val b = Bundle().apply { putCharSequence(NotificationActionReceiver.KEY_REPLY, "  @<$id> #<$id> 了解 \n") }
+        val b = Bundle().apply { putCharSequence(NotificationActionReceiver.KEY_REPLY, "\n  \n@<$id> #<$id> 了解 \n") }
         RemoteInput.addResultsToIntent(
             arrayOf(RemoteInput.Builder(NotificationActionReceiver.KEY_REPLY).build()), intent, b,
         )
