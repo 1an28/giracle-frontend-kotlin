@@ -7,6 +7,7 @@ import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import com.giracle.android.data.findShortcodes
 
 /*
  * 入力欄のメンションを `@名前` で見せる (#143、D-081)。
@@ -286,6 +287,40 @@ internal fun OnMentionNamesChanged(
             if (ids == prevIds && names != prevNames) latest.value()
             prevIds = ids
             prevNames = names
+        }
+    }
+}
+
+/**
+ * 閉じの `:` を打って `:code:` になったら、その場で `:<code>` にする (#231、D-118)。見た目は `:code:` のまま、絵文字のまとまりになる。
+ * カーソルの直前で閉じた `:code:` だけを見る (ほかの `:code:`・貼り付けたものは、送るときに変える)。
+ * [isKnown] は、入力欄の見せ方と同じ決め方にする (見せ方が無いと `:<code>` がそのまま見えるため)。
+ *
+ * InputTransformation では変えない: IME が `:` を変換中の文字に含めていると、本文を変えた時点で変換中の文字が確定し、
+ * IME の続きの編集と食い違って文字が二重になる (JVM のテストで確かめた)。変換中かどうかは InputTransformation からは見えないので、
+ * 編集の後に、変換中の文字が無いときだけ変える
+ */
+@androidx.compose.runtime.Composable
+internal fun ConvertTypedShortcodes(
+    state: androidx.compose.foundation.text.input.TextFieldState,
+    isKnown: (String) -> Boolean,
+) {
+    androidx.compose.runtime.LaunchedEffect(state, isKnown) {
+        androidx.compose.runtime.snapshotFlow {
+            val sel = state.selection
+            val text = state.text
+            val end = sel.start
+            // 大半の編集はここで終わる (カーソルの直前が `:` でない)
+            if (state.composition != null || !sel.collapsed || end == 0 || end > text.length || text[end - 1] != ':') return@snapshotFlow null
+            findShortcodes(text, isKnown, unclosedCodeIsCode = true).lastOrNull { it.end == end }
+        }.collect { c ->
+            if (c == null) return@collect
+            state.edit {
+                // 集めた後に本文が変わっていたら何もしない
+                if (c.end > length || asCharSequence().subSequence(c.start, c.end).toString() != ":${c.code}:") return@edit
+                replace(c.start, c.end, ":<${c.code}>")
+                selection = TextRange(c.end + 1)
+            }
         }
     }
 }
