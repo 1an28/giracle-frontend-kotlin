@@ -55,6 +55,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
@@ -66,6 +68,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -99,6 +103,7 @@ import com.giracle.android.ui.common.userMessage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okio.BufferedSink
 import okio.ForwardingSink
@@ -190,6 +195,11 @@ fun Composer(
     onCancelReply: () -> Unit,
     editing: Message?,
     onCancelEdit: () -> Unit,
+    /**
+     * 増えるたびに入力欄へフォーカスを移し、キーボードを出す (返信を選んだとき。D-119)。
+     * 最初に渡された値は「まだ頼まれていない」ものとして扱う (Composer を作り直したときに、前の頼みで開かないため)
+     */
+    focusSignal: Int = 0,
     /** 送れた (サーバーが受け取った) メッセージの ID を知らせる。画面がそこまで送る (#58) */
     onSent: (String) -> Unit = {},
 ) {
@@ -301,6 +311,8 @@ fun Composer(
     // 名前が後から届いて表示が変わったら、入力中の IME に読み直させる (IME が古い表示の位置で編集しないように)
     val view = androidx.compose.ui.platform.LocalView.current
     val inputFocused = remember { booleanArrayOf(false) }
+    val inputFocusRequester = remember { FocusRequester() }
+    FocusOnSignal(focusSignal, inputFocusRequester)
     OnMentionNamesChanged(state, nameOf, channelNameOf, emojiLabelOf) {
         if (inputFocused[0]) view.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.restartInput(view)
     }
@@ -557,7 +569,7 @@ fun Composer(
                     state = state,
                     inputTransformation = mentionTransform.input,
                     outputTransformation = mentionTransform.output,
-                    modifier = Modifier.weight(1f).heightIn(max = 180.dp).testTag(TestTags.COMPOSER_INPUT).onFocusChanged { inputFocused[0] = it.isFocused }.onPreviewKeyEvent { e ->
+                    modifier = Modifier.weight(1f).heightIn(max = 180.dp).testTag(TestTags.COMPOSER_INPUT).focusRequester(inputFocusRequester).onFocusChanged { inputFocused[0] = it.isFocused }.onPreviewKeyEvent { e ->
                         // ハードウェアキーボード: Enter で送信 (設定 ON 時)、Shift+Enter で改行
                         if (settings.sendWithEnter && e.type == KeyEventType.KeyDown && e.key == Key.Enter && !e.isShiftPressed) { submit(); true } else false
                     }.then(
@@ -576,6 +588,25 @@ fun Composer(
                 }
             }
         }
+    }
+}
+
+/**
+ * [signal] が増えたら [requester] の入力欄にフォーカスを移し、キーボードを出す。
+ * 操作の画面 (ModalBottomSheet) から返信を選んだときは、画面が閉じて元のウィンドウにフォーカスが戻るまで待つ
+ * (戻る前に頼むと、キーボードが出ないことがある。推測。手元では確かめられない)。
+ */
+@Composable
+private fun FocusOnSignal(signal: Int, requester: FocusRequester) {
+    val initial = remember { signal }
+    val windowInfo = LocalWindowInfo.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(signal) {
+        if (signal == initial) return@LaunchedEffect
+        snapshotFlow { windowInfo.isWindowFocused }.first { it }
+        // 入力欄がまだ組まれていない (FocusRequester が付いていない) ときは、何もしない
+        try { requester.requestFocus() } catch (_: IllegalStateException) { return@LaunchedEffect }
+        keyboard?.show()
     }
 }
 
