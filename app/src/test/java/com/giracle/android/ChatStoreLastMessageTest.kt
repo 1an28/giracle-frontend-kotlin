@@ -59,6 +59,10 @@ class ChatStoreLastMessageTest {
     /** チャンネルごとに、履歴の問い合わせに返す id (新しい順に並べて返す)。最新まで (atEnd) として返す */
     private val serverHistory = java.util.concurrent.ConcurrentHashMap<String, List<Int>>()
 
+    /** チャンネルごとの、応答の atTop・atEnd (既定は両方 true)。続きの読み込みを試すとき、端に着いていない応答を返すために使う */
+    private val serverAtTop = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val serverAtEnd = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
     /**
      * 履歴の問い合わせを止める門 (取り直しの最中に新着・削除が届く場合を作る)。[historyEntered] は止まった問い合わせの数を数える。
      * 応答の中身は、止まる前 (問い合わせが届いた時点) の [serverHistory] で作る
@@ -97,7 +101,7 @@ class ChatStoreLastMessageTest {
                             .joinToString(",") { AppJson.encodeToString(Message.serializer(), msg(it, ch)) }
                         val reqBody = request.body?.utf8().orEmpty()
                         historyGate?.takeIf { gateIf(reqBody) }?.let { g -> historyEntered.release(); check(g.await(10, java.util.concurrent.TimeUnit.SECONDS)) { "門が開かない" } }
-                        """{"message":"ok","data":{"history":[$history],"atTop":true,"atEnd":true}}"""
+                        """{"message":"ok","data":{"history":[$history],"atTop":${serverAtTop[ch] ?: true},"atEnd":${serverAtEnd[ch] ?: true}}}"""
                     }
                     path.contains("message/send") -> {
                         val m = Message(id = "50", channelId = "ch", userId = "u1", content = "送った", createdAt = t(50))
@@ -207,8 +211,82 @@ class ChatStoreLastMessageTest {
         assertEquals("2", store.lastId())
         gate.countDown()
         withTimeout(10_000) { job.await() }
-        println("deletedDuringFetch: history=${store.history("ch").value.messages.map { it.id }}")
         assertEquals("2", store.lastId())
+        assertEquals(listOf("2", "1"), store.ids())
+    }
+
+    private fun ChatStore.ids(ch: String = "ch") = history(ch).value.messages.map { it.id }
+
+    /** 止めた問い合わせの間に [id] の削除を流してから、門を開けて [block] の終わりを待つ。応答は削除の前の中身 */
+    private suspend fun <T> deleteWhileFetching(store: ChatStore, id: String, gateWhen: (String) -> Boolean = { true }, start: suspend () -> T): T {
+        gateIf = gateWhen
+        val gate = java.util.concurrent.CountDownLatch(1).also { historyGate = it }
+        val job = kotlinx.coroutines.CoroutineScope(Dispatchers.Default).async { start() }
+        check(historyEntered.tryAcquire(1, 10, java.util.concurrent.TimeUnit.SECONDS))
+        store.ws("message::MessageDeleted", buildJsonObject { put("messageId", id); put("channelId", "ch") })
+        gate.countDown()
+        return withTimeout(10_000) { job.await() }
+    }
+
+    /** チャンネルを開く取り直し (キャッシュから) の間に消された発言が、一覧に戻らない */
+    @Test fun deletedDuringOpenChannelIsNotRestored() = runBlocking {
+        serverHistory["ch"] = listOf(1, 2, 3)
+        val store = store(
+            Snapshot(userId = "u1", me = User(id = "u1", name = "me"), histories = mapOf("ch" to listOf(msg(2), msg(1)))),
+        )
+        deleteWhileFetching(store, "3") { store.openChannel("ch") }
+        assertEquals(listOf("2", "1"), store.ids())
+        assertEquals("2", store.lastId())
+    }
+
+    /** 初めて開く取り直しの間に消された発言が、一覧に戻らない */
+    @Test fun deletedDuringFirstOpenIsNotRestored() = runBlocking {
+        serverHistory["ch"] = listOf(1, 2, 3)
+        val store = store()
+        deleteWhileFetching(store, "3") { store.openChannel("ch") }
+        assertEquals(listOf("2", "1"), store.ids())
+        assertEquals("2", store.lastId())
+    }
+
+    /** メッセージへ飛ぶ読み込みの間に消された発言が、一覧に戻らない。飛び先そのものが消されたら「見つからない」 */
+    @Test fun deletedDuringJumpToMessageIsNotRestored() = runBlocking {
+        serverHistory["ch"] = listOf(1, 2, 3)
+        val store = store()
+        val found = deleteWhileFetching(store, "3", { it.contains("\"newer\"") }) { store.jumpToMessage("ch", "2") }
+        assertEquals(true, found)
+        assertEquals(listOf("2", "1"), store.ids())
+        assertEquals("2", store.lastId())
+
+        val store2 = store()
+        val found2 = deleteWhileFetching(store2, "2", { it.contains("\"newer\"") }) { store2.jumpToMessage("ch", "2") }
+        assertEquals(false, found2)
+        assertEquals(listOf("3", "1"), store2.ids())
+    }
+
+    /** 新しい側の続きの読み込みの間に消された発言が、一覧に戻らない */
+    @Test fun deletedDuringLoadNewerIsNotRestored() = runBlocking {
+        serverHistory["ch"] = listOf(1, 2, 3)
+        serverAtEnd["ch"] = false
+        val store = store()
+        withTimeout(10_000) { store.jumpToLatest("ch") }
+        assertEquals(listOf("3", "2", "1"), store.ids())
+        serverHistory["ch"] = listOf(1, 2, 3, 4, 5)
+        serverAtEnd["ch"] = true
+        deleteWhileFetching(store, "5") { store.loadNewer("ch") }
+        assertEquals(listOf("4", "3", "2", "1"), store.ids())
+        assertEquals("4", store.lastId())
+    }
+
+    /** 古い側の続きの読み込みの間に消された発言が、一覧に戻らない */
+    @Test fun deletedDuringLoadOlderIsNotRestored() = runBlocking {
+        serverHistory["ch"] = listOf(11, 12, 13)
+        serverAtTop["ch"] = false
+        val store = store()
+        withTimeout(10_000) { store.jumpToLatest("ch") }
+        assertEquals(listOf("13", "12", "11"), store.ids())
+        serverHistory["ch"] = listOf(1, 2, 11, 12, 13)
+        deleteWhileFetching(store, "1") { store.loadOlder("ch") }
+        assertEquals(listOf("13", "12", "11", "2"), store.ids())
     }
 
     /** 前回の内容の履歴が、保存した最後の発言より新しければ、そちらにする */

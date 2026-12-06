@@ -267,8 +267,10 @@ class ChatStore(
     }
 
     /**
-     * 消された発言の id (最近のものだけ)。取っている間に消された発言が、消される前の応答から最後の発言に戻らないようにする (D-105)。
-     * 一覧そのものは今は戻ってしまう (別の Issue)
+     * 消された発言の id (最近の 500 件だけ、チャンネルをまたいで 1 つ)。取っている間に消された発言が、消される前の応答から
+     * 最後の発言 (D-105) にも履歴の一覧 (D-120) にも戻らないようにする。
+     * 応答に入りうるのは、取りに行って応答が返るまでの間 (数百ミリ秒) に消されたものだけなので、古いものは忘れてよい。
+     * 消された発言は二度と応答に入らないので、覚えすぎても取り違えは起きない (覚える数の上限は、メモリのためだけ)
      */
     private val deletedIds: MutableSet<String> = java.util.Collections.synchronizedSet(
         java.util.Collections.newSetFromMap(object : LinkedHashMap<String, Boolean>() {
@@ -281,6 +283,12 @@ class ChatStore(
         ensureUser(m.userId)
         if (m.content.contains("@<")) MENTION.findAll(m.content).forEach { ensureUser(it.groupValues[1]) }
     }
+    /**
+     * 取った応答 [this] から、消された発言 ([deletedIds]) を除く (D-120)。削除の知らせは、一覧から消す前に [deletedIds] に入れるので、
+     * 一覧を作る `update` の中で呼べば、知らせが応答の前でも後でも消えたものが戻らない (後なら、知らせの `update` が一覧から消す)
+     */
+    private fun List<Message>.withoutDeleted(): List<Message> = if (deletedIds.isEmpty()) this else filter { it.id !in deletedIds }
+
     private fun lock(channelId: String) = historyLocks.getOrPut(channelId) { Mutex() }
 
     /**
@@ -303,11 +311,12 @@ class ChatStore(
         // 外さないと、応答が返るまで二重に見える (#118 のレビュー)。突き合わせるのは前の一覧に無かったものだけ
         // (前からある昔の同じ本文、例えば「ok」と取り違えないため)
         flow.update { old ->
-            val pend = if (state.atEnd) old.messages.filter { it.pending } else emptyList()
-            if (pend.isEmpty()) state else {
+            val fetched = state.copy(messages = state.messages.withoutDeleted())
+            val pend = if (fetched.atEnd) old.messages.filter { it.pending } else emptyList()
+            if (pend.isEmpty()) fetched else {
                 val oldIds = old.messages.mapTo(HashSet()) { it.id }
-                val left = withoutConfirmed(pend, state.messages.filter { it.id !in oldIds })
-                if (left.isEmpty()) state else state.copy(messages = left + state.messages)
+                val left = withoutConfirmed(pend, fetched.messages.filter { it.id !in oldIds })
+                if (left.isEmpty()) fetched else fetched.copy(messages = left + fetched.messages)
             }
         }
         if (state.atEnd) {
@@ -640,10 +649,12 @@ class ChatStore(
                 val newer = api.history(channelId, messageIdFrom = messageId, fetchLength = 30, direction = "newer")
                 mergeSizes(older.imageDimensions); mergeSizes(newer.imageDimensions)
                 notePinSupport(older.history + newer.history)
-                flow.value = HistoryState(
-                    messages = mergeNewer(older.history, newer.history),
-                    atTop = older.atTop, atEnd = newer.atEnd, loaded = true, version = flow.value.version + 1,
-                )
+                flow.update { cur ->
+                    HistoryState(
+                        messages = mergeNewer(older.history, newer.history).withoutDeleted(),
+                        atTop = older.atTop, atEnd = newer.atEnd, loaded = true, version = cur.version + 1,
+                    )
+                }
                 syncLast(channelId, before)
                 flow.value.messages.forEach { ensureUser(it.userId) }
                 flow.value.messages.any { it.id == messageId }
@@ -672,7 +683,7 @@ class ChatStore(
                 mergeSizes(r.imageDimensions)
                 notePinSupport(r.history)
                 flow.update { cur ->
-                    val merged = mergeOlder(cur.messages, r.history)
+                    val merged = mergeOlder(cur.messages, r.history.withoutDeleted())
                     // メモリを抑えるため、極端に長くなったら新しい側を捨てる
                     if (merged.size > MAX_IN_MEMORY) cur.copy(messages = merged.takeLast(KEEP_AFTER_TRIM), atTop = r.atTop, atEnd = false, loadingOlder = false, version = cur.version + 1)
                     else cur.copy(messages = merged, atTop = r.atTop, loadingOlder = false, version = cur.version + 1)
@@ -703,7 +714,7 @@ class ChatStore(
                 mergeSizes(r.imageDimensions)
                 notePinSupport(r.history)
                 flow.update { cur ->
-                    val merged = mergeNewer(cur.messages, r.history)
+                    val merged = mergeNewer(cur.messages, r.history.withoutDeleted())
                     if (merged.size > MAX_IN_MEMORY) cur.copy(messages = merged.take(KEEP_AFTER_TRIM), atEnd = r.atEnd, atTop = false, loadingNewer = false, version = cur.version + 1)
                     else cur.copy(messages = merged, atEnd = r.atEnd, loadingNewer = false, version = cur.version + 1)
                 }
