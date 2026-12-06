@@ -1074,7 +1074,9 @@ class ChatStore(
             "channel::Join" -> {
                 val id = str(d, "channelId") ?: return
                 me.update { u -> u?.takeIf { x -> x.channelJoin.none { it.channelId == id } }?.copy(channelJoin = u.channelJoin + ChannelRef(id)) ?: u }
-                if (channels.value.none { it.id == id }) runCatching { channels.update { it + api.channelInfo(id) } }
+                // 通信は一覧の更新 (`update`) の外で行う。中でやると、待つ間に一覧が変わったときに更新がやり直され、
+                // 通信し直して同じチャンネルを重ねて足す (#128)
+                if (channels.value.none { it.id == id }) try { fetchChannelInfo(id) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             }
             "channel::Left" -> {
                 val id = str(d, "channelId") ?: return

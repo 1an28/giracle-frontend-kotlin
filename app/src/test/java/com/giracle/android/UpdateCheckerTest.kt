@@ -161,6 +161,8 @@ class UpdateCheckerTest {
         c.dismiss("0.9.4")
         waitUntil { c.state.value.dismissedVersion == "0.9.4" }
         assertNull(c.notice())
+        // 保存は Dispatchers.IO で後から行う。読み直す前に、保存先に入るまで待つ (先に読むと閉じた版が無く、たまに落ちた)
+        waitUntil { store.json?.contains("\"dismissedVersion\":\"0.9.4\"") == true }
         // 設定の画面では出す (閉じたのはホームの知らせだけ)
         assertEquals("0.9.4", c.newVersion(c.state.value)!!.version)
         // 保存先から読み直しても出さない
