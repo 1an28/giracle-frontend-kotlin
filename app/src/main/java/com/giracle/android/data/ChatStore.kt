@@ -8,6 +8,7 @@ import com.giracle.android.data.net.AppJson
 import com.giracle.android.data.net.GiracleApi
 import com.giracle.android.data.net.WsClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -22,8 +23,10 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -372,10 +375,20 @@ class ChatStore(
             val job = SupervisorJob(scope.coroutineContext[Job])
             wsJob = job
             val s = CoroutineScope(scope.coroutineContext + job)
-            s.launch { ws.frames.collect { runCatching { handle(it) }.onFailure { e -> Log.w(TAG, "ws handle", e) } } }
+            // 受信の購読が始まったこと。これより前に届いた知らせは、誰にも渡らずに捨てられる ([refreshAfterFirstConnect])
+            val framesReady = CompletableDeferred<Unit>()
+            s.launch {
+                ws.frames.onSubscription { framesReady.complete(Unit) }
+                    .collect { runCatching { handle(it) }.onFailure { e -> Log.w(TAG, "ws handle", e) } }
+            }
             s.launch {
                 var last = ws.reconnects.value
                 ws.reconnects.collect { n -> if (n != last) { last = n; resync() } }
+            }
+            s.launch {
+                framesReady.await()
+                ws.state.first { it == WsClient.State.Connected }
+                refreshAfterFirstConnect()
             }
             s.launch {
                 ws.state.collect { s ->
@@ -432,6 +445,44 @@ class ChatStore(
         }
         // 手がかり: つなぎ直した後に、どのチャンネルの履歴をどう扱ったか。e2e はこの行で再同期の終わりを待つ (D-046)
         Log.i(SYNC_TAG, "resync: current=$current others=$others kept=${histories.count { (id, f) -> id != current && f.value.loaded }}")
+    }
+
+    /**
+     * 受信 (WebSocket) が最初に効き始めた (つながっていて、知らせの購読も始まった) ときに 1 回だけ呼ぶ (#242、D-124)。
+     * それより前に取り終えていた履歴は、取った後から今までに届いた発言が抜けているかもしれない (WebSocket では届かない)。
+     * 以前は、つなぎ直し ([resync]) でだけ取り直しており、最初の接続の前に開いたチャンネルは、開き直すまで新着が出なかった。
+     *
+     * 取り直しを増やさないよう、抜けがありうる履歴だけを扱う:
+     * - 今取っている最中の履歴は扱わない。終わるのはこの後で、この後に届いた発言は取得中の控え ([arrivedWhileFetching]) に入る。
+     *   ふだんの起動 (前回のチャンネルを、読み込みと並べて取り直す) はこの形で、問い合わせを足さない
+     * - 開いているチャンネルは、最新側まで取り終えていれば取り直す。古い側を読んでいるなら、新しい側は後で続きを読むときに取るので扱わない
+     * - 開いていないチャンネルは、その場では取らず「キャッシュから」の印を付ける ([keepAsCache])。開いたときに取り直す
+     */
+    private suspend fun refreshAfterFirstConnect() {
+        val current = currentChannelId
+        var marked = 0
+        for ((id, flow) in histories) {
+            if (id == current || arrivedWhileFetching.containsKey(id) || !flow.value.loaded || flow.value.fromCache) continue
+            flow.update(::keepAsCache)
+            marked++
+        }
+        var refetch = false
+        if (current != null && !arrivedWhileFetching.containsKey(current)) {
+            val h = histories[current]?.value
+            if (h != null && h.loaded && (h.fromCache || h.atEnd)) {
+                refetch = true
+                histories[current]?.update { if (it.loaded) it.copy(fromCache = true) else it }
+                try {
+                    openChannel(current)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "first connect: reopen failed", e)
+                }
+            }
+        }
+        // 手がかり: ふだんの起動で取り直しが増えていないか (refetch=false が多いはず)。e2e のログで読む
+        Log.i(SYNC_TAG, "firstConnect: current=$current refetch=$refetch marked=$marked")
     }
 
     /** 再接続の後、開いていないチャンネルの履歴を、件数を抑えて「キャッシュから」として残す ([resync]) */
