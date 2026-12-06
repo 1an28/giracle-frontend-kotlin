@@ -7,8 +7,10 @@ import android.util.Log
 import androidx.core.app.RemoteInput
 import com.giracle.android.GiracleApp
 import com.giracle.android.data.ChatStore
+import com.giracle.android.data.Emojis
 import com.giracle.android.data.Outbox
 import com.giracle.android.data.RawMentionEscape
+import com.giracle.android.data.convertShortcodes
 import kotlinx.coroutines.launch
 
 /**
@@ -35,12 +37,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 if (intent.action == ACTION_REPLY && !reply.isNullOrEmpty()) {
                     // 返信した会話の通知は残す (#38)。この後に既読時刻が進んでも、既読による消去 (#49) の対象にしない
                     Notifier.keepAfterReply(channelId)
+                    val body = convertReply(store, reply)
                     try {
-                        store.send(channelId, reply, emptyList(), messageId)
+                        store.send(channelId, body, emptyList(), messageId)
                     } catch (e: Exception) {
                         if (!Outbox.isNetworkFailure(e)) throw e
                         // 電波が無いときは送信待ちに入れ、次につながったときに送る (#30)
-                        graph.outbox.add(channelId, reply, emptyList(), messageId, userId = replyUser)
+                        graph.outbox.add(channelId, body, emptyList(), messageId, userId = replyUser)
                         Notifier.postError(context, "返信を送信待ちにしました", tag, "次にアプリがつながったときに送ります")
                         return@launch
                     }
@@ -68,6 +71,18 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 pending.finish()
             }
         }
+    }
+
+    /**
+     * 返信の `:code:` も、入力欄から送るときと同じく `:<code>` にする (#231、D-118)。
+     * 通知から起きた直後は標準絵文字の表を読んでいる途中のことがあるので、少しだけ待つ。
+     * カスタム絵文字は、読み込み済みの一覧にあるものだけ (起きた直後で一覧が無ければ変えない)
+     */
+    private suspend fun convertReply(store: ChatStore, text: String): String {
+        if (!text.contains(':')) return text
+        kotlinx.coroutines.withTimeoutOrNull(2_000) { Emojis.await() }
+        val customs = Emojis.customIndex(store.customEmoji.value.map { it.code })
+        return convertShortcodes(text) { Emojis.resolve(it, customs) != null }
     }
 
     companion object {

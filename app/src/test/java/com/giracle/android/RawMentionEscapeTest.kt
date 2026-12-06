@@ -42,6 +42,15 @@ class RawMentionEscapeTest {
         assertEquals("`@${z}<` と `@<$id>`", input("`@<` と `@<$id>`"))
     }
 
+    @Test fun `絵文字の変換と組み合わせても、どちらの順でも同じ`() {
+        val known = { c: String -> c == "smile" }
+        val t = "@< :smile: #<$id> #<"
+        val a = RawMentionEscape.escape(com.giracle.android.data.convertShortcodes(t, known), keepComplete = true)
+        val b = com.giracle.android.data.convertShortcodes(RawMentionEscape.escape(t, keepComplete = true), known)
+        assertEquals("@${z}< :<smile> #<$id> #${z}<", a)
+        assertEquals(a, b)
+    }
+
     @Test fun `何度通しても同じ・無いときは同じ文字列`() {
         val once = input("@< #<")
         assertEquals(once, input(once))

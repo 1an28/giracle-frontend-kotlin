@@ -306,6 +306,9 @@ fun Composer(
         val style = androidx.compose.ui.text.SpanStyle(background = scheme.surfaceVariant, color = scheme.onSurface, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
         MentionTransformations(nameOf, style, channelNameOf, emojiLabelOf)
     }
+    // 閉じの `:` を打った `:code:` を、その場で絵文字にする (#231、D-118)
+    val isKnownEmoji = remember(emojiLabelOf) { { code: String -> emojiLabelOf(code) != null } }
+    ConvertTypedShortcodes(state, isKnownEmoji)
     // 名前が後から届いて表示が変わったら、入力中の IME に読み直させる (IME が古い表示の位置で編集しないように)
     val view = androidx.compose.ui.platform.LocalView.current
     val inputFocused = remember { booleanArrayOf(false) }
@@ -405,9 +408,11 @@ fun Composer(
     // 電波待ちの添付があるときも送らせない (添付が抜けたまま送られないように。外せば送れる)
     val uploading = attachments.any { (it.fileId == null && it.error == null) || it.waitingNetwork }
     val text = state.text.toString()
-    // 送る本文 (素の `@<`・`#<` を偽のメンションにしない。D-123)。長さの上限もこちらで見る
-    val sendText = RawMentionEscape.escape(text, keepComplete = true)
-    val tooLong = sendText.length > server.messageMaxLength
+    // 素の `@<`・`#<` を偽のメンションにしない (D-123)。直すと 1 つにつき 1 文字長くなる
+    val escaped = RawMentionEscape.escape(text, keepComplete = true)
+    // 送るときの長さ (`:code:` を `:<code>` にすると長くなる、D-118) で上限と比べる
+    val length = com.giracle.android.data.sendLength(text, server.messageMaxLength, isKnownEmoji) + (escaped.length - text.length)
+    val tooLong = length > server.messageMaxLength
     val canSend = !sending && !uploading && !tooLong && (text.isNotBlank() || attachments.any { it.fileId != null })
 
     fun submit() {
@@ -416,7 +421,9 @@ fun Composer(
             SendLog.log(0, "ignored", "sending=$sending uploading=$uploading tooLong=$tooLong blank=${text.isBlank()} editing=${editing != null}")
             return
         }
-        val body = sendText
+        // 打った・貼った `:code:` のうち、入力欄で変わっていないもの (後から閉じた・途中を直したなど) を送る前に `:<code>` にする (#231、D-118)
+        // `:<code>` への変換は `@<`・`#<` に触れないので、直す順は問わない (D-123)
+        val body = RawMentionEscape.escape(com.giracle.android.data.convertShortcodes(text, isKnownEmoji), keepComplete = true)
         if (editing != null) {
             sending = true
             // 送信と同じく、画面を離れても取り消さない (下の submit の説明)
@@ -577,7 +584,7 @@ fun Composer(
                     placeholder = { Text("メッセージを入力") },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
-                    supportingText = if (tooLong) ({ Text("${text.length} / ${server.messageMaxLength} 文字", color = MaterialTheme.colorScheme.error) }) else null,
+                    supportingText = if (tooLong) ({ Text("$length / ${server.messageMaxLength} 文字", color = MaterialTheme.colorScheme.error) }) else null,
                 )
                 IconButton(onClick = ::submit, enabled = canSend, modifier = Modifier.testTag(TestTags.COMPOSER_SEND)) {
                     if (sending || uploading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
