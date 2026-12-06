@@ -3,6 +3,7 @@ package com.giracle.android
 import com.giracle.android.data.Shortcode
 import com.giracle.android.data.convertShortcodes
 import com.giracle.android.data.findShortcodes
+import com.giracle.android.data.sendLength
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -60,5 +61,14 @@ class EmojiShortcodesTest {
         assertEquals(s, conv(s))
         assertEquals("", conv(""))
         assertEquals("::", conv("::"))
+    }
+
+    @Test fun lengthAfterConversion() {
+        // 変えると 1 つにつき 1 文字長くなる。知らないコード・コードの中は数えない
+        val s = "a :smile: :nope: `:cat:` :cat:"
+        assertEquals(conv(s).length, sendLength(s, s.length, isKnown))
+        assertEquals(s.length + 2, sendLength(s, s.length, isKnown))
+        // 増えても上限に届かないときは、変換前の長さ (上限との比べ方は同じ)
+        assertEquals(s.length, sendLength(s, s.length + 10, isKnown))
     }
 }

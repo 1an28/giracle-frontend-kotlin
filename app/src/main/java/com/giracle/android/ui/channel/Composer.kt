@@ -395,7 +395,9 @@ fun Composer(
     // 電波待ちの添付があるときも送らせない (添付が抜けたまま送られないように。外せば送れる)
     val uploading = attachments.any { (it.fileId == null && it.error == null) || it.waitingNetwork }
     val text = state.text.toString()
-    val tooLong = text.length > server.messageMaxLength
+    // 送るときの長さ (`:code:` を `:<code>` にすると長くなる、D-118) で上限と比べる
+    val length = com.giracle.android.data.sendLength(text, server.messageMaxLength, isKnownEmoji)
+    val tooLong = length > server.messageMaxLength
     val canSend = !sending && !uploading && !tooLong && (text.isNotBlank() || attachments.any { it.fileId != null })
 
     fun submit() {
@@ -566,7 +568,7 @@ fun Composer(
                     placeholder = { Text("メッセージを入力") },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
-                    supportingText = if (tooLong) ({ Text("${text.length} / ${server.messageMaxLength} 文字", color = MaterialTheme.colorScheme.error) }) else null,
+                    supportingText = if (tooLong) ({ Text("$length / ${server.messageMaxLength} 文字", color = MaterialTheme.colorScheme.error) }) else null,
                 )
                 IconButton(onClick = ::submit, enabled = canSend, modifier = Modifier.testTag(TestTags.COMPOSER_SEND)) {
                     if (sending || uploading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)

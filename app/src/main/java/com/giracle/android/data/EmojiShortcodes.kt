@@ -66,3 +66,13 @@ internal fun convertShortcodes(text: String, isKnown: (String) -> Boolean): Stri
     }
     return sb.append(text, pos, text.length).toString()
 }
+
+/**
+ * 送るときの本文の長さ ([convertShortcodes] の後の長さ)。上限 [limit] と比べるために使う。
+ * `:code:` を変えると 1 つにつき 1 文字長くなるので、変換前の長さで比べると、送れる表示のままサーバーに断られる。
+ * 増えうる分を足しても上限以下なら、本文を調べずに変換前の長さを返す (打つたびに本文全体を調べないため。上限との比べ方は同じになる)
+ */
+internal fun sendLength(text: String, limit: Int, isKnown: (String) -> Boolean): Int {
+    if (text.length + text.count { it == ':' } / 2 <= limit) return text.length
+    return text.length + findShortcodes(text, isKnown).size
+}

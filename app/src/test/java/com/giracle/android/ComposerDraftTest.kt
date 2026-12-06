@@ -10,6 +10,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -139,6 +143,33 @@ class ComposerDraftTest {
         rule.waitForIdle()
         assertEquals("", Drafts.get(ctx, channelId))
         assertEquals(null, persistedDraft())
+    }
+
+    /**
+     * 上限は、送るときの長さ (`:code:` を `:<code>` にした後) で比べる (#231、D-118)。
+     * 変換前の長さで比べると、送れる表示のままサーバーに上限超えで断られる
+     */
+    @Test fun maxLengthCountsConvertedShortcodes() {
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        graph.setServer(server.url("/").toString(), true)
+        java.io.File("src/main/assets/emoji.tsv").bufferedReader().useLines { com.giracle.android.data.Emojis.install(it) { true } }
+        // 貼り付けたように、カーソルの直前でない `:smile:` (入力欄では変わらず、送るときに変わる)
+        val text = "ab :smile: x"
+        graph.store.serverConfig.value = com.giracle.android.data.model.ServerConfig(messageMaxLength = text.length)
+        rule.setContent {
+            CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
+                Composer(channelId, replyTo = null, onCancelReply = {}, editing = null, onCancelEdit = {})
+            }
+        }
+        rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(text)
+        rule.waitForIdle()
+        assertEquals(text, inputText())
+        rule.onNodeWithTag(TestTags.COMPOSER_SEND).assertIsNotEnabled()
+        rule.onNodeWithText("${text.length + 1} / ${text.length} 文字").assertExists()
+        // 1 文字消すと送れる
+        rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextReplacement("a :smile: x")
+        rule.waitForIdle()
+        rule.onNodeWithTag(TestTags.COMPOSER_SEND).assertIsEnabled()
     }
 
     /** 入力欄に今出ている本文 */
