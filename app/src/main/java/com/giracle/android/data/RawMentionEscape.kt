@@ -16,7 +16,7 @@ package com.giracle.android.data
  * 入力欄で `@<id>` を全部手で打ったり貼ったりしたものは、候補で入れたものと区別できないので、メンションとして送る (入力欄にも `@名前` と見える)。
  */
 object RawMentionEscape {
-    private const val ZWSP = "​"
+    private const val ZWSP = "\u200B"
 
     /** 後ろに `識別子>` が続く (閉じている) `@<`・`#<` は対象にしない。識別子の文字は入力欄の MENTION_OR_CHANNEL と同じ */
     private val OPEN_ONLY = Regex("""([@#])<(?![a-zA-Z0-9-]+>)""")

@@ -443,6 +443,7 @@ fun Composer(
         val ids = attachments.mapNotNull { it.fileId }
         val reply = replyTo?.id
         // 送信前に入力欄を空にして、すぐ次を打てるようにする (失敗したら戻す)
+        // 失敗したときに入力欄へ戻すのは、直す前の本文 (打ったままの文字。ゼロ幅空白を入力欄に持ち込まない、D-123)
         val keep = text
         val keepAttach = attachments.toList()
         state.clearText()

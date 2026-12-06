@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class RawMentionEscapeTest {
     private val id = "0b6f6c2e-1111-4a2b-9c3d-000000000001"
-    private val z = "​"
+    private val z = "\u200B"
 
     private fun input(s: String) = RawMentionEscape.escape(s, keepComplete = true)
 
