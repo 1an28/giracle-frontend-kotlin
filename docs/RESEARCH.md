@@ -405,20 +405,6 @@ CLAUDE.md には「本番には開発環境からつながらない」とあっ�
 - 決めたこと: D-110 (回線の失敗と 5xx は、上限のある間隔で黙ってやり直す。Element のような回数の無制限はやめ、上限の後はきっかけを待つ)
 - 確かめていないこと: Slack・Discord・Telegram の同じ場面の動き (公式の説明に書かれている場所を探していない)
 
-### 絵文字の候補に出す名前は、打った文字に合うものか・先頭一致は前に出すか (#234、D-121)
-
-入り口: Web 版と同じ「最初のショートコード」を出すのが当たり前だと思っていた。`:smil` と打って `grinning_face_with_closed_eyes` が出たのを見て、
-Web 版に合わせること自体を疑い、まず「受け取る側が 2 番目以降のコードも描くか」を確かめ、次にほかのチャットアプリの作りを読んだ。
-
-- 確かめたこと (2026-12-06、子セッションが原文を取得して読んだ):
-  - Web 版 (giracle-frontend-solid `a873d77`) の受け取り側は `emojiDB.getEmojiByShortcode(code)` (`RenderEmoji.tsx`・`pmEmojiNodeView.ts`・`CustomEmoji.store.ts`)。
-    emoji-picker-element 1.30.x の `database.js` の `getEmojiByShortcode` は、`getEmojiBySearchQuery` の結果から **`shortcodes` のどれかが一致する**ものを返す (最初のコードだけではない)。
-    → Web 版は `:smile` も `:grinning_face_with_closed_eyes` も同じ 😄 に描く。アプリも `Emojis.install` が全ショートコードを `byCode` に入れる (`EmojisTest` の `resolve("smile")` = 😄 で確かめた)
-  - Mattermost (`emoticon_provider.tsx`・`emoji_utils.tsx`、`5ce5eb3`): 標準絵文字の `short_names` を順に見て、**打った文字を含む最初の名前**を候補の名前にする (`matchedArray.push({name: alias, emoji})`)。
-    並べ替え (`compareEmojis`) は、名前が打った文字で**始まるものを先に**。残りは自前の規則
-  - Slack・Discord: 公式のヘルプ・フィードバックの検索 (2026-12-06) では、候補が別名のどれを出すかの記述は見つからなかった。Discord の利用者の要望には「先頭一致を先に」「別名で探したい」があるが、今の動作の説明ではない。**確かめていない**
-- 決めたこと: D-121 (候補の名前と入れるコードは、打った文字で始まるショートコード → 含むもの → 最初のもの。コードが打った文字で始まる候補を前に、残りは emojibase の順)
-- 確かめていないこと: Slack・Discord の実際の動き (製品を動かして見ていない)
 ## 2026-12-06
 
 ### `:code:` と打った絵文字は、いつ・どこで絵文字になるのが普通か (#231、D-118)
@@ -460,3 +446,17 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
 - 見立て: 読めた 2 つが割れている (Signal は返信で入力欄を押した扱い、Telegram は返信の関数ではキーボードを出さない作り)。「良いとされるアプリはどれも出す」とは言えない。
   それでも、返信は打つために選ぶ操作で、出さなければ入力欄を押す 1 手が増える (UI_PRINCIPLES 9 章の手数) ので、このアプリは Signal 側に倣う (D-119)
 
+### 絵文字の候補に出す名前は、打った文字に合うものか・先頭一致は前に出すか (#234、D-121)
+
+入り口: Web 版と同じ「最初のショートコード」を出すのが当たり前だと思っていた。`:smil` と打って `grinning_face_with_closed_eyes` が出たのを見て、
+Web 版に合わせること自体を疑い、まず「受け取る側が 2 番目以降のコードも描くか」を確かめ、次にほかのチャットアプリの作りを読んだ。
+
+- 確かめたこと (2026-12-06、子セッションが原文を取得して読んだ):
+  - Web 版 (giracle-frontend-solid `a873d77`) の受け取り側は `emojiDB.getEmojiByShortcode(code)` (`RenderEmoji.tsx`・`pmEmojiNodeView.ts`・`CustomEmoji.store.ts`)。
+    emoji-picker-element 1.30.x の `database.js` の `getEmojiByShortcode` は、`getEmojiBySearchQuery` の結果から **`shortcodes` のどれかが一致する**ものを返す (最初のコードだけではない)。
+    → Web 版は `:smile` も `:grinning_face_with_closed_eyes` も同じ 😄 に描く。アプリも `Emojis.install` が全ショートコードを `byCode` に入れる (`EmojisTest` の `resolve("smile")` = 😄 で確かめた)
+  - Mattermost (`emoticon_provider.tsx`・`emoji_utils.tsx`、`5ce5eb3`): 標準絵文字の `short_names` を順に見て、**打った文字を含む最初の名前**を候補の名前にする (`matchedArray.push({name: alias, emoji})`)。
+    並べ替え (`compareEmojis`) は、名前が打った文字で**始まるものを先に**。残りは自前の規則
+  - Slack・Discord: 公式のヘルプ・フィードバックの検索 (2026-12-06) では、候補が別名のどれを出すかの記述は見つからなかった。Discord の利用者の要望には「先頭一致を先に」「別名で探したい」があるが、今の動作の説明ではない。**確かめていない**
+- 決めたこと: D-121 (候補の名前と入れるコードは、打った文字で始まるショートコード → 含むもの → 最初のもの。コードが打った文字で始まる候補を前に、残りは emojibase の順)
+- 確かめていないこと: Slack・Discord の実際の動き (製品を動かして見ていない)
