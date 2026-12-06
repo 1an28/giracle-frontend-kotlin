@@ -11,7 +11,7 @@
   (`devtools/start-local-stack.sh`、手順は docs/DEVELOPMENT.md)。
 - 開発環境には実機もエミュレータも無い。確認は JVM 上のテスト (`LiveServerTest` / `UiScreenshotTest`) と、
   CI のエミュレータで配布版 (R8 適用後) を外から操作する確認 (`e2e.yml`、D-018) で行う。実機での操作感は未確認。
-- CI の成果物 (zip) はこの環境から取得できない。失敗の手がかりは CI のログに出すようにしてある。
+- CI の成果物 (zip) は `gh api repos/1an28/giracle-frontend-kotlin/actions/artifacts/<id>/zip` で取れる (2026-12-06 に #126 の子セッションと主セッションが取って確かめた。前はここに「取得できない」と書いていた)。失敗の手がかりは CI のログにも出すようにしてある。
 - 配布 APK は CI (release.yml) が Secrets の鍵で署名する。署名鍵はリポジトリに入れない。
   この環境からはタグを push できないので、リリースは release ワークフローの手動実行で出す。
 - applicationId は `io.github.u1an28.giracle.kotlin` (D-015)。変えると、入れてあるアプリに上書き更新できなくなる。
