@@ -2932,7 +2932,7 @@
 - **数え方**: JVM のテスト `RowRecomposeCountTest` (Robolectric、400×860dp)。ChannelScreen の `itemsIndexed` の中身と同じ形の一覧に 60 行を出し、先頭に 1 行足す。
   Compose の `CompositionObserver` (`ExperimentalComposeRuntimeApi`) で、組み立てに入った範囲ごとの呼び出し元の関数を数えた。
   `MessageItem` は中身を飛ばすときも範囲には入るので、中身を組み立てたかは、中の `SwipeToReply` に入ったかで見る。
-  ChannelScreen そのものはサーバーが要るので使っていない (新着線・強調の引数は false で固定)。
+  ChannelScreen そのものはサーバーが要るので使っていない (新着線・強調の引数は false で固定)。写しなので、ChannelScreen の行の組み立て方が変わってもテストは追わない (変えたときはテストも合わせる)。
 - **確かめたこと (子セッション、テストを動かした)**:
   - 1 行足すと、行の式 (`itemsIndexed` に渡した中身) は 17 回走り直した (見えている行と増えた行。番号 i がずれるため)。
     でも中身を組み立てたのは増えた行 (`m61`) だけだった。ほかの 16 行の `MessageItem` は飛ばされた (`Message` は `@Immutable`、`cb` は remember 済みで、ほかの引数も変わらないため)。
