@@ -46,7 +46,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Restore previous release APK
         id: prev-cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: prev-apk/
           key: e2e-prev-${{ steps.prev.outputs.tag }}-v2
@@ -58,7 +58,7 @@ jobs:
       # e2e が失敗しても残す (actions/cache の後片付けは、ジョブが通ったときしか保存しない)
       - name: Save previous release APK
         if: steps.prev-cache.outputs.cache-hit != 'true' && hashFiles('prev-apk/app-release.apk') != ''
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: prev-apk/
           key: e2e-prev-${{ steps.prev.outputs.tag }}-v2
