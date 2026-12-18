@@ -54,6 +54,8 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.BuildConfig
@@ -302,8 +304,9 @@ private fun ColumnScope.SessionTab() {
                 }
                 Text(fullTime(s.createdAt), style = MaterialTheme.typography.labelSmall)
             }
-            TextButton(onClick = { renaming = s }) { Text("名前") }
-            if (!s.thisIsYou) TextButton(onClick = { scope.launch { runCatching { graph.api.deleteSession(s.id) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("削除", color = MaterialTheme.colorScheme.error) }
+            // 行ごとに同じ文字のボタンが並ぶので、読み上げでどの端末のものか分かるようにする (ATF の確認、D-142)
+            TextButton(onClick = { renaming = s }, Modifier.semantics { contentDescription = "${s.name} の名前を変える" }) { Text("名前") }
+            if (!s.thisIsYou) TextButton(modifier = Modifier.semantics { contentDescription = "${s.name} を削除" }, onClick = { scope.launch { runCatching { graph.api.deleteSession(s.id) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("削除", color = MaterialTheme.colorScheme.error) }
         }
     }
     if (more) TextButton(onClick = { scope.launch { load(false) } }) { Text("さらに表示") }
@@ -351,8 +354,9 @@ private fun ColumnScope.BotTab() {
                 }
             }
             Row {
-                TextButton(onClick = { editing = b }) { Text("編集") }
-                TextButton(onClick = { deleting = b }) { Text("削除", color = MaterialTheme.colorScheme.error) }
+                val botName = b.remoteUserName ?: "(名前なし)"
+                TextButton(onClick = { editing = b }, Modifier.semantics { contentDescription = "$botName を編集" }) { Text("編集") }
+                TextButton(onClick = { deleting = b }, Modifier.semantics { contentDescription = "$botName を削除" }) { Text("削除", color = MaterialTheme.colorScheme.error) }
             }
             HorizontalDivider()
         }
