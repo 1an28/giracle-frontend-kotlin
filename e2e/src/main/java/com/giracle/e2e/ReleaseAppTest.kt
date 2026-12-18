@@ -221,8 +221,8 @@ class ReleaseAppTest {
         wait(res("screen.settings"), 10_000, "設定画面")
         wait(By.text("通知"), 5_000, "通知タブ").click()
         val keep = res("settings.keep_connection")
-        findScrolling(keep, "常時接続の設定").let { it.findObject(By.checkable(true)) ?: it }.click()
-        waitFor("常時接続の設定が ON になる") { device.findObject(keep)?.findObject(By.checkable(true))?.isChecked == true }
+        findScrolling(keep, "常時接続の設定").let { it.checkableSelfOrChild() ?: it }.click()
+        waitFor("常時接続の設定が ON になる") { device.findObject(keep)?.checkableSelfOrChild()?.isChecked == true }
         shot("keep_connection")
         waitFor("前面サービスが動く", 15_000) { shell("dumpsys activity services $pkg").contains("isForeground=true") }
         assertAlive("常時接続を ON にした後")
@@ -246,8 +246,8 @@ class ReleaseAppTest {
         launch()
         wait(res("screen.settings"), 10_000, "設定画面に戻る")
         wait(By.text("通知"), 5_000, "通知タブ").click()
-        findScrolling(keep, "常時接続の設定").let { it.findObject(By.checkable(true)) ?: it }.click()
-        waitFor("常時接続の設定が OFF になる") { device.findObject(keep)?.findObject(By.checkable(true))?.isChecked == false }
+        findScrolling(keep, "常時接続の設定").let { it.checkableSelfOrChild() ?: it }.click()
+        waitFor("常時接続の設定が OFF になる") { device.findObject(keep)?.checkableSelfOrChild()?.isChecked == false }
         waitFor("前面サービスが止まる", 15_000) { !shell("dumpsys activity services $pkg").contains("isForeground=true") }
         val status = res("settings.push_status")
         findScrolling(status, "プッシュ通知の状態")
@@ -1092,7 +1092,8 @@ class ReleaseAppTest {
                 wait(res("home.settings"), 5_000, "設定ボタン").click()
                 wait(res("screen.settings"), 10_000, "設定画面")
                 wait(By.text(SETTING_TAB), 5_000, "チャットのタブ").click()
-                settingKept = switchFor(By.text(SETTING_LABEL), "写真の縮小の設定").isChecked == settingAfter
+                // 今の版はスイッチの行が名前と説明をまとめて持つ (D-142) ので、名前で始まるもので探す
+                settingKept = switchFor(By.textStartsWith(SETTING_LABEL), "写真の縮小の設定").isChecked == settingAfter
                 shot("upgrade_setting")
                 device.pressBack()
                 wait(res("screen.home"), 10_000, "ホーム画面に戻る")
@@ -1142,6 +1143,8 @@ class ReleaseAppTest {
     /** 設定の 1 行 (文字 [label]) のスイッチ。文字から親へたどって、同じ行のスイッチを探す (設定の行には testTag が無い) */
     private fun switchFor(label: BySelector, what: String): UiObject2 {
         var o: UiObject2? = wait(label, 5_000, what)
+        // 行全体が 1 つのスイッチの作り (D-142) では、名前を持つ要素そのものがスイッチ
+        o?.takeIf { it.isCheckable }?.let { return it }
         repeat(4) {
             o = o?.parent ?: return@repeat
             o?.findObject(By.checkable(true))?.let { return it }
@@ -1185,6 +1188,9 @@ class ReleaseAppTest {
     }
 
     private fun res(tag: String): BySelector = By.res(tag)
+
+    /** 自分が切り替えられる要素ならそれを、でなければ中の切り替えられる要素を返す (行全体が 1 つのスイッチの作り、D-142) */
+    private fun UiObject2.checkableSelfOrChild(): UiObject2? = if (isCheckable) this else findObject(By.checkable(true))
 
     /** ランチャーから開くのと同じ画面を起動する (起動画面のクラス名は端末に問い合わせる) */
     private fun launch() {

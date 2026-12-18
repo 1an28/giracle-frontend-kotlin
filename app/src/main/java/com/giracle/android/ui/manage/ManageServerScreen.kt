@@ -21,7 +21,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -74,6 +73,7 @@ import com.giracle.android.ui.common.toast
 import com.giracle.android.ui.common.uploadFileFrom
 import com.giracle.android.ui.common.userMessage
 import com.giracle.android.ui.settings.SwitchRow
+import com.giracle.android.ui.settings.CheckboxRow
 import kotlinx.coroutines.launch
 
 /** サーバー管理 (Web 版 routes/manage-server.tsx)。権限に応じてタブを出す */
@@ -155,12 +155,12 @@ private fun ColumnScope.CommunityTab() {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(announce.isEmpty(), { announce = "" }, label = { Text("なし") })
     }
-    channels.forEach { c -> Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(announce == c.id, { if (it) announce = c.id else if (announce == c.id) announce = "" }); Text("#" + c.name) } }
+    channels.forEach { c -> CheckboxRow(announce == c.id, { if (it) announce = c.id else if (announce == c.id) announce = "" }) { Text("#" + c.name) } }
     // サーバーが返さないとき (backend 90f67fb 以降) は欄を出さず、保存でも送らない。空で上書きしないため (#260、D-133)
     val showDefaults = s.defaultJoinChannel != null
     if (showDefaults) {
         Text("新規ユーザーが自動で参加するチャンネル", style = MaterialTheme.typography.titleSmall)
-        channels.forEach { c -> Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(c.id in defaults, { on -> if (on) defaults.add(c.id) else defaults.remove(c.id) }); Text("#" + c.name) } }
+        channels.forEach { c -> CheckboxRow(c.id in defaults, { on -> if (on) defaults.add(c.id) else defaults.remove(c.id) }) { Text("#" + c.name) } }
     }
     Button(onClick = {
         act { graph.api.changeServerConfig(regAvail, regInvite, announce, maxLen.toIntOrNull() ?: s.messageMaxLength, maxFile.toLongOrNull() ?: s.messageMaxFileSize, if (showDefaults) defaults.toList() else null, botEnabled); store.serverConfig.value = graph.api.serverConfig() }

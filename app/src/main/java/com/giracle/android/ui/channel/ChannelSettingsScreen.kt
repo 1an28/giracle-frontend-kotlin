@@ -13,12 +13,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SecondaryTabRow
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,6 +46,8 @@ import com.giracle.android.ui.common.toast
 import com.giracle.android.ui.common.userMessage
 import com.giracle.android.ui.members.UserRow
 import com.giracle.android.ui.members.UserSheet
+import com.giracle.android.ui.settings.CheckboxRow
+import com.giracle.android.ui.settings.SwitchRow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -89,21 +89,12 @@ fun ChannelSettingsScreen(channelId: String) {
                     OutlinedTextField(name, { name = it }, label = { Text("名前") }, enabled = canManage, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(desc, { desc = it }, label = { Text("説明") }, enabled = canManage, modifier = Modifier.fillMaxWidth())
                     if (canManage) Button(onClick = { act { graph.api.updateChannel(channelId, name = name.trim(), description = desc) } }, enabled = name.isNotBlank()) { Text("名前と説明を保存") }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("通知をミュート", Modifier.weight(1f))
-                        Switch(checked = channelId in muted, onCheckedChange = { on -> scope.launch { runCatching { store.setMuted(channelId, on) }.onFailure { ctx.toast(it.userMessage()) } } })
-                    }
+                    SwitchRow("通知をミュート", channelId in muted) { on -> scope.launch { runCatching { store.setMuted(channelId, on) }.onFailure { ctx.toast(it.userMessage()) } } }
                     if (canManage) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("アーカイブ (書き込み停止)", Modifier.weight(1f))
-                            Switch(checked = c.isArchived, onCheckedChange = { on -> act { graph.api.updateChannel(channelId, isArchived = on) } })
-                        }
+                        SwitchRow("アーカイブ (書き込み停止)", c.isArchived) { on -> act { graph.api.updateChannel(channelId, isArchived = on) } }
                         Text("閲覧できるロール (未選択なら全員)", style = MaterialTheme.typography.titleSmall)
                         roles.values.filter { it.id != "HOST" }.sortedBy { it.name }.forEach { r ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(r.id in viewable, { on -> viewable = if (on) viewable + r.id else viewable - r.id })
-                                RoleChip(r)
-                            }
+                            CheckboxRow(r.id in viewable, { on -> viewable = if (on) viewable + r.id else viewable - r.id }) { RoleChip(r) }
                         }
                         OutlinedButton(onClick = { act { graph.api.updateChannel(channelId, viewableRole = viewable.toList()) } }) { Text("閲覧ロールを保存") }
                     }
