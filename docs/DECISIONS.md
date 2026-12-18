@@ -2739,5 +2739,6 @@
 
 - **きっかけ**: backend 90f67fb (#187) で `GET /server/config` が `defaultJoinChannel` を返さなくなった。`POST /server/change-config` は `DefaultJoinChannel` を渡されると参加チャンネルを全部入れ直す。アプリは返らないと空を初期値にして常に送るので、保存で空に上書きする見込みだった (Issue の本文。主セッションが原文を読んだ)
 - **判断**: `ServerConfig.defaultJoinChannel` を `List<Channel>?` (既定 null) にして「返さない」と「空で返す」を分ける。null のとき管理画面は欄を出さず、`changeServerConfig` に null を渡して `DefaultJoinChannel` を送らない (`obj` は null の項目を入れない)。返す古いサーバーは今までどおり
-- **確かめたこと** (子セッション、JVM のテスト `ServerConfigBodyTest`): 返さない設定は null・返す設定は保持される。null を渡すと送る本文に `DefaultJoinChannel` が入らず、リストを渡すと入る
+- **WS の設定更新**: `server::ConfigUpdate` の知らせには `defaultJoinChannel` が入らない (主セッションが backend の原文を読んだ見立て。子は backend を読んでいない)。受け取った設定で丸ごと置き換えると、返す古いサーバーでも誰かの保存の後に欄が消えるので、知らせに無いときは前の値を残す
+- **確かめたこと** (子セッション、JVM のテスト `ServerConfigBodyTest`・`ChatStoreConfigUpdateTest`): 返さない設定は null・返す設定は保持される。null を渡すと送る本文に `DefaultJoinChannel` が入らず、リストを渡すと入る
 - **確かめていないこと**: 実機・実サーバーでの画面表示。本番の backend が 90f67fb 以降か

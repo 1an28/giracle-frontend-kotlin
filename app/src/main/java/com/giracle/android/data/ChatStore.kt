@@ -1224,7 +1224,7 @@ class ChatStore(
                 users.update { m -> m[uid]?.let { m + (uid to apply(it)) } ?: m }
                 if (uid == me.value?.id) me.update { it?.let(::apply) }
             }
-            "server::ConfigUpdate" -> decode(ServerConfig.serializer(), d)?.let { c -> serverConfig.update { c.copy(isFirstUser = it.isFirstUser) } }
+            "server::ConfigUpdate" -> decode(ServerConfig.serializer(), d)?.let { c -> serverConfig.update { c.copy(isFirstUser = it.isFirstUser, defaultJoinChannel = c.defaultJoinChannel ?: it.defaultJoinChannel) } }
             "server::CustomEmojiUploaded" -> decode(CustomEmoji.serializer(), d)?.let { e -> customEmoji.update { l -> l.filterNot { it.code == e.code } + e } }
             "server::CustomEmojiDeleted" -> decode(CustomEmoji.serializer(), d)?.let { e -> customEmoji.update { l -> l.filterNot { it.code == e.code } } }
         }
