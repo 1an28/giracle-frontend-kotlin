@@ -89,9 +89,10 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
     suspend fun changeServerInfo(name: String, introduction: String) =
         callUnit("POST", "server/change-info", obj("name" to name, "introduction" to introduction))
 
+    /** [defaultJoinChannel] が null なら `DefaultJoinChannel` を送らない (送ると、サーバーは参加チャンネルを入れ直す。D-133) */
     suspend fun changeServerConfig(
         registerAvailable: Boolean, registerInviteOnly: Boolean, announceChannelId: String,
-        messageMaxLength: Int, messageMaxFileSize: Long, defaultJoinChannel: List<String>, botEnabled: Boolean,
+        messageMaxLength: Int, messageMaxFileSize: Long, defaultJoinChannel: List<String>?, botEnabled: Boolean,
     ) = callUnit(
         "POST", "server/change-config",
         obj(

@@ -2735,6 +2735,13 @@
   同期の e2e を足す (振り返りで決めることではなく作業の候補)。Stop hook に時刻を見させる (返事は確かめ役より先に画面に出るので防げず、読む量が増える)
 - **確かめていないこと**: 持ち主の画面に返事の送信時刻が出るか
 
+## D-133 サーバーが `defaultJoinChannel` を返さないとき、管理画面はその欄を出さず保存でも送らない (#260、子セッション、2026-12-18)
+
+- **きっかけ**: backend 90f67fb (#187) で `GET /server/config` が `defaultJoinChannel` を返さなくなった。`POST /server/change-config` は `DefaultJoinChannel` を渡されると参加チャンネルを全部入れ直す。アプリは返らないと空を初期値にして常に送るので、保存で空に上書きする見込みだった (Issue の本文。主セッションが原文を読んだ)
+- **判断**: `ServerConfig.defaultJoinChannel` を `List<Channel>?` (既定 null) にして「返さない」と「空で返す」を分ける。null のとき管理画面は欄を出さず、`changeServerConfig` に null を渡して `DefaultJoinChannel` を送らない (`obj` は null の項目を入れない)。返す古いサーバーは今までどおり
+- **WS の設定更新**: `server::ConfigUpdate` の知らせには `defaultJoinChannel` が入らない (主セッションが backend の原文を読んだ見立て。子は backend を読んでいない)。受け取った設定で丸ごと置き換えると、返す古いサーバーでも誰かの保存の後に欄が消えるので、知らせに無いときは前の値を残す
+- **確かめたこと** (子セッション、JVM のテスト `ServerConfigBodyTest`・`ChatStoreConfigUpdateTest`): 返さない設定は null・返す設定は保持される。null を渡すと送る本文に `DefaultJoinChannel` が入らず、リストを渡すと入る
+- **確かめていないこと**: 実機・実サーバーでの画面表示。本番の backend が 90f67fb 以降か
 ## D-134 メッセージ中のリンクは、受け持つブラウザ以外のアプリがちょうど 1 つなら、そのアプリで開く (#258、子セッション、2026-12-18)
 
 - **きっかけ**: 持ち主が Issue #258 で「Twitter の URL を開いたときにブラウザを経由する。そのままアプリに遷移したら嬉しい」と書いた。
