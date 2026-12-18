@@ -523,3 +523,46 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
   代わりに、長押しの後に **押したものを見せる** (要約を出す・押した行だけを幕の上に出す) 作りが揃っている。押し間違いを減らすのではなく、操作の前に気づかせる方を選んでいる
 - 決めたこと: D-131 (高さを変えず、メニューに本文を出し、選んだ行の色を変える)
 - 確かめていないこと: Slack・Discord の実際の動き (製品を動かして見ていない)。3 つのアプリの 1 行の吹き出しの高さ (dp)
+
+## 2026-12-18
+
+### 「ブラウザ以外のアプリがあればそのアプリで開く」は、`REQUIRE_NON_BROWSER` で足りるか (#258)
+
+入り口: 主セッションは「`FLAG_ACTIVITY_REQUIRE_NON_BROWSER` で試し、`ActivityNotFoundException` なら今の開き方」を定石とみていた。
+定石と呼ばれる理由 (何のための仕組みか) を原文で確かめずに作ると、効かないものを入れるおそれがあるので、先に仕組みを読んだ。
+
+- 確かめたこと (2026-12-18、子セッションが developer.android.com の原文を取得して読んだ):
+  - `Intent` のリファレンス: 「`FLAG_ACTIVITY_REQUIRE_NON_BROWSER` (API 30 で追加)。`startActivity()` に渡す Intent にこの旗があると、**ブラウザではない結果に解決されるときだけ**起動する。
+    無ければ `ActivityNotFoundException`」
+  - 「Package visibility: use cases」(training/package-visibility/use-cases): 旗があると、(1) ブラウザを直接起動するはずだったとき、(2) 選択ダイアログの選択肢がブラウザだけのとき、に例外になる。
+    例外のあとは Custom Tabs で開く例が載っている (旗の目的は「ブラウザ以外が受け持つなら任せ、ブラウザだけなら Custom Tabs で自前に開く」)。
+    `FLAG_ACTIVITY_REQUIRE_DEFAULT` (API 30) を足すと、選択ダイアログが出るはずのときも例外にできる
+  - 同じ頁: URL を開く `startActivity()` は**パッケージの可視性を要らない**ので、`<queries>` は足さなくてよい (暗黙・明示のどちらの Intent も)。
+    `<queries>` が要るのは `queryIntentActivities()` などで事前に調べるとき
+  - 「Behavior changes: all apps」(Android 12): 「Android 12 以降、一般的な web Intent は、**そのドメインについてアプリが承認されているときだけ**そのアプリの Activity に解決される。
+    承認されていなければ、ユーザーの既定のブラウザに解決される」。承認は App Links の検証、またはユーザーが設定でドメインを結び付けること
+  - Compose の `AndroidUriHandler.openUri` (androidx-main のソース): `Intent(ACTION_VIEW, uri)` を作って `startActivity` するだけ (Activity の外なら `FLAG_ACTIVITY_NEW_TASK` を足す)。旗は付けていない
+- 確かめたこと (Firefox for Android の `AppLinksUseCases.kt`、main を読んだ): リンクを外のアプリへ渡すかどうかは、`queryIntentActivities` と `resolveActivity(MATCH_DEFAULT_ONLY)` の結果から、
+  既定の受け持ちがブラウザかどうかを見て決めている。システムの「既定」を尊重する作り
+- 見立て (原文からの推論。実機では確かめていない):
+  - **今のアプリは、システムが「アプリが受け持つ」と解決したリンクを、すでにそのアプリで開いている** (Compose が旗なしで `ACTION_VIEW` を投げるため)。
+    `REQUIRE_NON_BROWSER` を付けて、例外のときに今と同じ `ACTION_VIEW` へ戻すだけでは、**結果は今と変わらない** (旗が例外にするのは、今の開き方でもブラウザが開く場面だけで、その後の動きが同じなので)。
+    旗が効くのは、例外のときに Custom Tabs など別の開き方へ変える場合だけ
+  - したがって、X のリンクがブラウザで開く原因は、Android 12 以降なら「X がそのドメイン (twitter.com / x.com / t.co) について承認されていない」(App Links の検証が通っていない、
+    または設定「既定で開く」でリンクを追加していない) 見込みが高い。Android 11 以下なら、既定がブラウザに決まっている見込み。どちらも、アプリ側の旗では変わらない
+  - アプリ側で変えるなら、システムの解決を飛ばして、パッケージを指定して明示的に投げる (`setPackage`) しかない。ただし (a) どのアプリが受け持つかを、承認されていないアプリも含めて調べる方法が要る (下の AOSP の確かめで、見つかった)、
+    (b) 調べて見つけても、ユーザーが設定で選んだ既定 (ブラウザ) を上書きすることになる
+- 確かめたこと (2026-12-18、子セッションが AOSP の `android16-release` のソースを取得して読んだ。`CrossProfileIntentResolverEngine.java` の `filterCandidatesWithDomainPreferredActivitiesLPrBody` と
+  `DomainVerificationUtils.java` の `isDomainVerificationIntent`):
+  - 受け持つアプリの絞り込みは、`isDomainVerificationIntent(intent, flags)` が true のときだけ行う。true になるのは、web Intent (ホスト付き) で、
+    カテゴリが無い・BROWSABLE だけのときは `MATCH_DEFAULT_ONLY` を付けて問い合わせたとき、カテゴリが DEFAULT + BROWSABLE のとき、など
+  - true のとき、承認されたアプリが無ければ**ブラウザだけ**を返す (`filterToApprovedApp` の結果が空なら `includeBrowser`)。これが暗黙の `startActivity` の解決
+  - false のとき (カテゴリ BROWSABLE だけ + `MATCH_DEFAULT_ONLY` を付けない、など) は、特定のドメインを受け持つアプリ (`undefinedList`) を承認に関わらず全部返し、ブラウザも足す
+    (`MATCH_ALL` ならブラウザは全部)。つまり、**`queryIntentActivities` に `MATCH_DEFAULT_ONLY` を付けなければ、承認されていないアプリも返る** (ソースからの読み取り。Android 16 のもの。実機では動かしていない)
+  - ブラウザの見分け方: ソース内部では、どのホストでも受け持つフィルター (`handleAllWebDataURI`) のアプリを「ブラウザ」としている。`ResolveInfo.handleAllWebDataURI` は公開 API にあるか確かめていないので、
+    アプリ側では「ホストが無関係な URL (`https://app-links.invalid/`) の問い合わせに出るアプリ」を、ブラウザの集まりとみなす
+- 確かめたこと (「Declare package visibility needs」の原文): `<queries>` の `<intent>` には `<data android:scheme android:host>` を書け、`scheme` と `host` には `*` が使える (path・port は書けず、`*` 扱い)
+- 確かめていないこと: 持ち主の端末の Android の版・X の版・設定の状態。実機で X のリンクがなぜブラウザになるか。
+  Android 11 以下の `queryIntentActivities` の挙動 (ソースを読んでいない。承認の絞り込みはそもそも Android 12 から)。
+  `<queries>` の `host="*"` が、ホストを特定したフィルター (twitter.com) のアプリを実際に見えるようにするか (原文は `host` に `*` を使えると書くだけで、この組み合わせの例は読んでいない)
+- 決めたこと: D-134 (問い合わせでブラウザ以外の受け持つアプリがちょうど 1 つなら、そのパッケージを指定して開く)
