@@ -2734,3 +2734,10 @@
 - **選ばなかった案** (点検役の指摘で外したものを含む): 同期とそれ以外を別の版に分けて出す (入れ直しが 2 回になり D-090 の物差しに逆らう)。
   同期の e2e を足す (振り返りで決めることではなく作業の候補)。Stop hook に時刻を見させる (返事は確かめ役より先に画面に出るので防げず、読む量が増える)
 - **確かめていないこと**: 持ち主の画面に返事の送信時刻が出るか
+
+## D-133 サーバーが `defaultJoinChannel` を返さないとき、管理画面はその欄を出さず保存でも送らない (#260、子セッション、2026-12-18)
+
+- **きっかけ**: backend 90f67fb (#187) で `GET /server/config` が `defaultJoinChannel` を返さなくなった。`POST /server/change-config` は `DefaultJoinChannel` を渡されると参加チャンネルを全部入れ直す。アプリは返らないと空を初期値にして常に送るので、保存で空に上書きする見込みだった (Issue の本文。主セッションが原文を読んだ)
+- **判断**: `ServerConfig.defaultJoinChannel` を `List<Channel>?` (既定 null) にして「返さない」と「空で返す」を分ける。null のとき管理画面は欄を出さず、`changeServerConfig` に null を渡して `DefaultJoinChannel` を送らない (`obj` は null の項目を入れない)。返す古いサーバーは今までどおり
+- **確かめたこと** (子セッション、JVM のテスト `ServerConfigBodyTest`): 返さない設定は null・返す設定は保持される。null を渡すと送る本文に `DefaultJoinChannel` が入らず、リストを渡すと入る
+- **確かめていないこと**: 実機・実サーバーでの画面表示。本番の backend が 90f67fb 以降か
