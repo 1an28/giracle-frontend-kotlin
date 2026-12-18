@@ -2942,6 +2942,7 @@
 - **判断**: 直さない。行の中身の組み立て直しは 1 行だけで、少ない。行の式の 64 回の解析は `remember(m, older)` で消せるが、効果は D-141 と同じく小さい見込み。
   送信直後の止まり (約 180ms、描画の受け渡し) にこの経路が効く見込みも小さい (見立て)。テストは残し、行の中身が全部組み立て直されるように変わったら落ちるようにした。
 - **確かめていないこと**: ChannelScreen そのものの数 (テストは同じ形を写したもの)。エミュレータ・実機での数。足した行が同じ人の続き (見出しの出し方が変わる) の場合も数えていない。
+
 ## D-143 主な画面のアクセシビリティを、e2e で ATF を直接使って数える。名前の無いスイッチ・チェックボックス・ボタンを直す (子セッション、2026-12-18)
 
 - **問い**: ROADMAP の「アクセシビリティ」の項。`enableAccessibilityChecks` は Robolectric で動かないので、CI のエミュレータで主な画面に当て、問題 (押せる範囲の小ささ・ラベル無し・コントラスト) を数える。
@@ -2993,3 +2994,32 @@
   「この端末はログアウトされ、使うにはまたログインが必要になります」と書く。確定の「削除」を押して初めて `deleteSession` を呼ぶ。
 - **e2e**: `grep -rn 削除 e2e .github` で、この削除ボタンを押している箇所は無かった (`ReleaseAppTest.kt` は「セッション」のタブを開くだけ)。直す必要なし。
 - **確かめていないこと**: ビルド・実機での見え方 (この環境では Gradle を動かしていない)。Web 版が消した端末で実際にログアウトになるかは読んでいない。
+## D-144 配色の抜けを埋める。シートの地などに残っていた Material 3 の既定の紫系を、zinc の灰色に揃える (#277。子セッション、2026-12-18)
+
+- **問い**: シート (`ModalBottomSheet`) の地が、アプリの配色 (zinc の灰色) に無い薄紫 #F7F2FA に見える (D-143 の ATF の見積もり)。`Theme.kt` が決めていない色が Material 3 の既定のまま残っているか。
+- **確かめたこと (子セッション。material3 1.5.0 (Compose BOM 2026.12.00 の版) のソース jar を Google Maven から取って読んだ)**:
+  - シートの既定の地は `SheetDefaults.ContainerColor` = `SheetBottomTokens.DockedContainerColor` = `surfaceContainerLow`
+  - `lightColorScheme` の既定の `surfaceContainerLow` は `PaletteTokens.Neutral96` = (247, 242, 250) = #F7F2FA。暗い配色の既定は `Neutral10` = #1D1B20
+  - ほかに既定のまま使われていたもの: 文字の色 `onSurface`・`onBackground` (明るい配色 #1D1B20、暗い配色 #E6E0E9。部品の文字の既定の色)、
+    スイッチの切れているときの溝 `surfaceContainerHighest` (#E6E0E9)。メニューの地は `surfaceContainer`、ダイアログの地は `surfaceContainerHigh` で、どちらも決めてあった。`surfaceTint` の既定は `primary` なので決めなくてよい
+  - ダイアログの本文の既定の色は `onSurfaceVariant` (`DialogTokens.SupportingTextColor`)
+- **判断**: Light・Dark とも、surface 系と、その上の文字の色を全部決める。壁紙の色 (dynamicColor) のときは触らない。
+  | 色 | Light | Dark | 考え |
+  |---|---|---|---|
+  | surfaceContainerLowest | #FFFFFF | #050505 | surface と同じか、それより外側 |
+  | surfaceContainerLow (シート) | #FAFAFA (zinc-50) | #111113 | surface と surfaceContainer の間 |
+  | surfaceContainerHighest (スイッチの溝・塗った入力欄) | #E4E4E7 (zinc-200) | #27272A (zinc-800) | surfaceContainerHigh より 1 段濃い。outlineVariant と同じ |
+  | surfaceDim / surfaceBright | #E4E4E7 / #FFFFFF | #0A0A0A / #2A2A2E | アプリの中では使っていない。並びが崩れない値にしただけ |
+  | onSurface・onBackground | #18181B (zinc-900) | #FAFAFA (zinc-50) | primary と同じ |
+  | inverseSurface / inverseOnSurface | #27272A / #FAFAFA | #E4E4E7 / #18181B | Snackbar の色。このアプリは今 Snackbar を使っていない |
+  | onSurfaceVariant (Light だけ) | #71717A → #6C6C75 | (#A1A1AA のまま) | 下の比 |
+- **薄い灰色の文字の比 (子セッションが WCAG の相対輝度の式で計算した)**:
+  - 地を変えただけ (#71717A のまま) だと、シート #FAFAFA で 4.63 になり足りるが、`surfaceVariant` #F4F4F5 は 4.40、ダイアログの地 #F1F1F3 は 4.28 のまま足りない。
+    ダイアログは 19 か所あり、本文の既定の色が `onSurfaceVariant` なので、ここも同じ不足 (ATF では開いたダイアログが少なく、D-143 の表には出ていなかった)
+  - そこで zinc-500 と zinc-600 の間を少しずつ濃くし、#F1F1F3 で 4.5 に届く最初の値の少し上 #6C6C75 (zinc-500 から zinc-600 へ 15%) にした。
+    比は 白 5.20・#FAFAFA 4.98・#F7F7F8 4.86・#F4F4F5 4.73・#F1F1F3 4.61。D-143 が挙げた #66666E より薄く、見た目の変わりを小さくした
+  - 暗い配色の #A1A1AA は、新しいシートの地 #111113 で 7.36、#27272A でも 5.81 で足りている
+- **前後の画面 (子セッションが UiScreenshotTest の walkThrough・pinMessages・longText・settingsDisplaySliders を手元のサーバーで動かし、画像の画素を数えた)**:
+  - 紫に寄った画素 (青 − 緑 ≥ 6 かつ 赤 − 緑 ≥ 3) は、シートの画面 (長押しのメニュー・絵文字・ピン留め) で 17〜41% → 0%。残ったのは絵文字の字形の色だけ (0.3%)
+  - 暗い配色も、テストの間だけ `Theme.kt` を暗い配色に固定して撮った (この変更はコミットしていない)。シートの地は #1D1B20 → #111113、文字の #E6E0E9 は消えた
+- **確かめていないこと**: 実機での見え方。壁紙の色を使うときは変えていないので見ていない。ATF の数え直し (e2e の CI) はこの変更ではまだ見ていない
