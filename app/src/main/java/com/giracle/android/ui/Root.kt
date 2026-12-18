@@ -61,6 +61,8 @@ import com.giracle.android.ui.channel.ChannelSettingsScreen
 import com.giracle.android.ui.common.AppLinkUriHandler
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
+import com.giracle.android.ui.common.LocalToday
+import com.giracle.android.ui.common.rememberToday
 import com.giracle.android.ui.common.TestTags
 import com.giracle.android.ui.common.exposeTestTags
 import com.giracle.android.ui.home.HomeScreen
@@ -86,7 +88,9 @@ fun Root(graph: AppGraph, pendingOpen: MutableState<Pair<String, String?>?>) {
             val ctx = LocalContext.current
             val defaultUri = LocalUriHandler.current
             val uriHandler = remember(ctx, defaultUri) { AppLinkUriHandler(ctx, defaultUri) }
-            CompositionLocalProvider(LocalGraph provides graph, LocalStore provides store, LocalUriHandler provides uriHandler) {
+            // 時刻の出し分けの「今日」。日付かタイムゾーンが変わったときだけ、ここから下の読んでいる所が組み直される (D-139)
+            val today by rememberToday()
+            CompositionLocalProvider(LocalGraph provides graph, LocalStore provides store, LocalUriHandler provides uriHandler, LocalToday provides today) {
                 when (val p = phase) {
                     AppPhase.Starting -> Unit
                     AppPhase.SignedOut -> Box(Modifier.fillMaxSize().testTag(TestTags.SCREEN_LOGIN)) { LoginScreen() }
