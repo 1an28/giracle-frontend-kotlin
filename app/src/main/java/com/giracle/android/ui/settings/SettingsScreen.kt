@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -25,6 +28,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.foundation.text.input.TextFieldState
 import com.giracle.android.ui.common.PasswordField
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -49,6 +53,9 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.BuildConfig
@@ -92,14 +99,37 @@ fun SettingsScreen() {
     }
 }
 
+/**
+ * 名前付きのスイッチの行。行全体を 1 つのスイッチにして、TalkBack が名前と状態を一緒に読む
+ * (スイッチだけを押せる作りでは「オン」とだけ読まれ、何のスイッチか分からなかった。ATF の確認で見つけた、D-143)。
+ * 行のどこを押しても切り替わる
+ */
 @Composable
 fun SwitchRow(label: String, checked: Boolean, description: String? = null, tag: String? = null, onChange: (Boolean) -> Unit) {
-    Row(Modifier.then(if (tag != null) Modifier.testTag(tag) else Modifier), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.then(if (tag != null) Modifier.testTag(tag) else Modifier)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            // スイッチが押せる部品でなくなると最小の高さ (48dp) を持たなくなるので、行で持つ
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
             Text(label)
             description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        Switch(checked, onChange)
+        Switch(checked, onCheckedChange = null)
+    }
+}
+
+/** 名前付きのチェックボックスの行。[SwitchRow] と同じく、行全体を 1 つのチェックボックスにする (D-143) */
+@Composable
+fun CheckboxRow(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, label: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier.toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked, onCheckedChange = null, Modifier.padding(horizontal = 14.dp))
+        label()
     }
 }
 
@@ -274,8 +304,11 @@ private fun ColumnScope.SessionTab() {
                 }
                 Text(fullTime(s.createdAt), style = MaterialTheme.typography.labelSmall)
             }
-            TextButton(onClick = { renaming = s }) { Text("名前") }
-            if (!s.thisIsYou) TextButton(onClick = { scope.launch { runCatching { graph.api.deleteSession(s.id) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("削除", color = MaterialTheme.colorScheme.error) }
+            // 行ごとに同じ文字のボタンが並ぶので、読み上げでどの端末のものか分かるようにする (ATF の確認、D-143)。
+            // 名前は既定のまま (どれも同じ) のことが多いので、ログインした時刻も入れる
+            val which = "${s.name} (${fullTime(s.createdAt)})"
+            TextButton(onClick = { renaming = s }, Modifier.semantics { contentDescription = "$which の名前を変える" }) { Text("名前") }
+            if (!s.thisIsYou) TextButton(modifier = Modifier.semantics { contentDescription = "$which を削除" }, onClick = { scope.launch { runCatching { graph.api.deleteSession(s.id) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("削除", color = MaterialTheme.colorScheme.error) }
         }
     }
     if (more) TextButton(onClick = { scope.launch { load(false) } }) { Text("さらに表示") }
@@ -323,8 +356,9 @@ private fun ColumnScope.BotTab() {
                 }
             }
             Row {
-                TextButton(onClick = { editing = b }) { Text("編集") }
-                TextButton(onClick = { deleting = b }) { Text("削除", color = MaterialTheme.colorScheme.error) }
+                val botName = b.remoteUserName ?: "(名前なし)"
+                TextButton(onClick = { editing = b }, Modifier.semantics { contentDescription = "$botName を編集" }) { Text("編集") }
+                TextButton(onClick = { deleting = b }, Modifier.semantics { contentDescription = "$botName を削除" }) { Text("削除", color = MaterialTheme.colorScheme.error) }
             }
             HorizontalDivider()
         }
