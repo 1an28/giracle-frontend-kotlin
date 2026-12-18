@@ -304,9 +304,11 @@ private fun ColumnScope.SessionTab() {
                 }
                 Text(fullTime(s.createdAt), style = MaterialTheme.typography.labelSmall)
             }
-            // 行ごとに同じ文字のボタンが並ぶので、読み上げでどの端末のものか分かるようにする (ATF の確認、D-143)
-            TextButton(onClick = { renaming = s }, Modifier.semantics { contentDescription = "${s.name} の名前を変える" }) { Text("名前") }
-            if (!s.thisIsYou) TextButton(modifier = Modifier.semantics { contentDescription = "${s.name} を削除" }, onClick = { scope.launch { runCatching { graph.api.deleteSession(s.id) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("削除", color = MaterialTheme.colorScheme.error) }
+            // 行ごとに同じ文字のボタンが並ぶので、読み上げでどの端末のものか分かるようにする (ATF の確認、D-143)。
+            // 名前は既定のまま (どれも同じ) のことが多いので、ログインした時刻も入れる
+            val which = "${s.name} (${fullTime(s.createdAt)})"
+            TextButton(onClick = { renaming = s }, Modifier.semantics { contentDescription = "$which の名前を変える" }) { Text("名前") }
+            if (!s.thisIsYou) TextButton(modifier = Modifier.semantics { contentDescription = "$which を削除" }, onClick = { scope.launch { runCatching { graph.api.deleteSession(s.id) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("削除", color = MaterialTheme.colorScheme.error) }
         }
     }
     if (more) TextButton(onClick = { scope.launch { load(false) } }) { Text("さらに表示") }
