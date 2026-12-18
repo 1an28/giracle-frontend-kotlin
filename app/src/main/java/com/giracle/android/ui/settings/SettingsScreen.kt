@@ -287,6 +287,7 @@ private fun ColumnScope.SessionTab() {
     var page by remember { mutableIntStateOf(1) }
     var more by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Session?>(null) }
+    var deleting by remember { mutableStateOf<Session?>(null) }
     suspend fun load(reset: Boolean) {
         val p = if (reset) 1 else page + 1
         val got = runCatching { graph.api.sessions(p) }.getOrDefault(emptyList())
@@ -308,10 +309,18 @@ private fun ColumnScope.SessionTab() {
             // 名前は既定のまま (どれも同じ) のことが多いので、ログインした時刻も入れる
             val which = "${s.name} (${fullTime(s.createdAt)})"
             TextButton(onClick = { renaming = s }, Modifier.semantics { contentDescription = "$which の名前を変える" }) { Text("名前") }
-            if (!s.thisIsYou) TextButton(modifier = Modifier.semantics { contentDescription = "$which を削除" }, onClick = { scope.launch { runCatching { graph.api.deleteSession(s.id) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("削除", color = MaterialTheme.colorScheme.error) }
+            if (!s.thisIsYou) TextButton(modifier = Modifier.semantics { contentDescription = "$which を削除" }, onClick = { deleting = s }) { Text("削除", color = MaterialTheme.colorScheme.error) }
         }
     }
     if (more) TextButton(onClick = { scope.launch { load(false) } }) { Text("さらに表示") }
+    deleting?.let { s ->
+        AlertDialog(
+            onDismissRequest = { deleting = null }, title = { Text("この端末のログインを切りますか？") },
+            text = { Text("${s.name} (${fullTime(s.createdAt)} にログイン)\nこの端末はログアウトされ、使うにはまたログインが必要になります。") },
+            confirmButton = { TextButton(onClick = { deleting = null; scope.launch { runCatching { graph.api.deleteSession(s.id) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("削除", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("キャンセル") } },
+        )
+    }
     renaming?.let { s ->
         var name by remember { mutableStateOf(s.name) }
         AlertDialog(
