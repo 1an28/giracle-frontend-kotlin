@@ -19,7 +19,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.util.TimeZone
 
 /**
  * 「今日」(D-138)。日付と、その日付を決めたタイムゾーン。表示が「今日なら時刻、それ以外は日付」のように今日で変わる画面は、
@@ -58,8 +57,6 @@ fun rememberToday(): State<Today> {
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
-                // Java の既定のタイムゾーンは一度読むと覚えられている。変更の知らせでは消して読み直す
-                if (intent?.action == Intent.ACTION_TIMEZONE_CHANGED) TimeZone.setDefault(null)
                 recheck.trySend(Unit)
             }
         }
