@@ -50,16 +50,17 @@ class MessageParserTest {
     @Test fun endpointProduction() {
         val e = Endpoint.parse("chat.example.com")!!
         assertEquals("https://chat.example.com/api/", e.apiBase.toString())
-        assertEquals("wss://chat.example.com/ws", e.wsUrl)
+        assertEquals(listOf("wss://chat.example.com/api/ws", "wss://chat.example.com/ws"), e.wsUrls)
         assertEquals("https://chat.example.com", e.originHeader)
     }
 
     @Test fun endpointFlutterStyleAndPort() {
         val e = Endpoint.parse("http://192.168.0.5:3333/api/")!!
         assertEquals("http://192.168.0.5:3333/api/", e.apiBase.toString())
-        assertEquals("ws://192.168.0.5:3333/ws", e.wsUrl)
+        assertEquals(listOf("ws://192.168.0.5:3333/api/ws", "ws://192.168.0.5:3333/ws"), e.wsUrls)
         assertEquals("http://192.168.0.5:3333", e.originHeader)
         val d = Endpoint.parse("http://localhost:3000", direct = true)!!
         assertEquals("http://localhost:3000/", d.apiBase.toString())
+        assertEquals("直接つなぐときはバックエンドの /ws だけ", listOf("ws://localhost:3000/ws"), d.wsUrls)
     }
 }

@@ -6,8 +6,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /**
  * 接続先サーバーの URL 群。
  *
- * 本番構成では Web 版と同じホストに `/api/` (HTTP) と `/ws` (WebSocket) がリバースプロキシされる
- * (giracle-frontend-solid の vite.config.ts と同じ配置)。ユーザーは `https://chat.example.com`
+ * 本番構成では Web 版と同じホストに `/api/` (HTTP) と WebSocket (`/api/ws` か `/ws`、[wsUrls]) がリバースプロキシされる
+ * (giracle-frontend-solid の nginx・vite.config.ts と同じ配置)。ユーザーは `https://chat.example.com`
  * のようにホストだけ入れればよい。開発時など、バックエンドへ直接つなぐ場合は [direct] を true にする。
  */
 data class Endpoint(
@@ -21,9 +21,17 @@ data class Endpoint(
         if (direct) origin.newBuilder().encodedPath("/").build()
         else origin.newBuilder().encodedPath("/api/").build()
 
-    /** WebSocket の URL (ws:// または wss://) */
-    val wsUrl: String = origin.newBuilder().encodedPath("/ws").build().toString()
-        .replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+    /**
+     * WebSocket の URL (ws:// または wss://) の候補。先に試す順。
+     * Web 版は 2026-12-13 (5fec920) から `/api/ws` につなぎ、Web 版の新しい nginx の構成は `/api/ws` だけを
+     * バックエンドの `/ws` へ転送する (`/ws` は Web 版の画面へ流れる)。古い構成は `/ws` を転送する。
+     * サーバーがどちらか分からないので、[WsClient] が順に試し、つながった方を覚える (#259、D-135)。
+     * バックエンドへ直接つなぐ ([direct]) ときは、バックエンドの `/ws` だけ
+     */
+    val wsUrls: List<String> = (if (direct) listOf("/ws") else listOf("/api/ws", "/ws")).map { path ->
+        origin.newBuilder().encodedPath(path).build().toString()
+            .replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+    }
 
     /** WebSocket 接続時に送る Origin ヘッダ。サーバーの CORS_ORIGIN に一致する必要がある */
     val originHeader: String = buildString {

@@ -39,7 +39,7 @@ keyPassword=...
 ## ローカルでの動作確認
 
 ```bash
-devtools/start-local-stack.sh   # バックエンド :3000 と Web 版 :3333 (/api と /ws を転送) を起動。VAPID 鍵も作って入れる
+devtools/start-local-stack.sh   # バックエンド :3000 と Web 版 :3333 (/api を転送。WebSocket は /api/ws) を起動。VAPID 鍵も作って入れる
 devtools/seed-demo.sh           # デモデータ (admin / password123 を先に Web 版かアプリで作る)
 ```
 

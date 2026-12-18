@@ -55,7 +55,13 @@ class AppGraph(context: Context) {
         private set
 
     val api = GiracleApi(http, endpoint)
-    val ws = WsClient(http, scope) { endpoint }
+    val ws = WsClient(
+        http, scope,
+        urlMemory = object : WsClient.UrlMemory {
+            override fun load(): String? = prefs.wsUrl
+            override fun save(url: String) { prefs.wsUrl = url }
+        },
+    ) { endpoint }
 
     /** プッシュ通知の登録が一時的に失敗したときのやり直し (#93、D-077) */
     val pushRetry = com.giracle.android.notify.PushRegistrationRetry(scope) { vapid ->
