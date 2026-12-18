@@ -10,6 +10,21 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
+    <!-- メッセージ中のリンクを、ブラウザ以外の受け持つアプリで開くために、http(s) の VIEW を受け持つアプリを調べる (#258、D-134)。
+         `<queries>` の host は * で、ドメインを特定したアプリ (X など) も見える (原文: Declare package visibility needs) -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" android:host="*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" android:host="*" />
+        </intent>
+    </queries>
+
     <application
         android:name=".GiracleApp"
         android:allowBackup="false"

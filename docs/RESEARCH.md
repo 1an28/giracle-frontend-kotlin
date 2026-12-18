@@ -550,7 +550,19 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
     旗が効くのは、例外のときに Custom Tabs など別の開き方へ変える場合だけ
   - したがって、X のリンクがブラウザで開く原因は、Android 12 以降なら「X がそのドメイン (twitter.com / x.com / t.co) について承認されていない」(App Links の検証が通っていない、
     または設定「既定で開く」でリンクを追加していない) 見込みが高い。Android 11 以下なら、既定がブラウザに決まっている見込み。どちらも、アプリ側の旗では変わらない
-  - アプリ側で変えるなら、システムの解決を飛ばして、パッケージを指定して明示的に投げる (`setPackage`) しかない。ただし (a) どのアプリが受け持つかを、承認されていないアプリも含めて調べる確かな方法を原文で見つけていない
-    (Android 12 以降の `queryIntentActivities` が承認されていないアプリを返すかは未確認)、(b) 調べて見つけても、ユーザーが設定で選んだ既定 (ブラウザ) を上書きすることになる
-- 確かめていないこと: 持ち主の端末の Android の版・X の版・設定の状態。実機で X のリンクがなぜブラウザになるか。`queryIntentActivities` の Android 12 以降の挙動。
-  Android SDK の `ComputerEngine.java` (android16-release) は取得して読んだが、承認の絞り込みの呼び出し場所までは追えなかった
+  - アプリ側で変えるなら、システムの解決を飛ばして、パッケージを指定して明示的に投げる (`setPackage`) しかない。ただし (a) どのアプリが受け持つかを、承認されていないアプリも含めて調べる方法が要る (下の AOSP の確かめで、見つかった)、
+    (b) 調べて見つけても、ユーザーが設定で選んだ既定 (ブラウザ) を上書きすることになる
+- 確かめたこと (2026-12-18、子セッションが AOSP の `android16-release` のソースを取得して読んだ。`CrossProfileIntentResolverEngine.java` の `filterCandidatesWithDomainPreferredActivitiesLPrBody` と
+  `DomainVerificationUtils.java` の `isDomainVerificationIntent`):
+  - 受け持つアプリの絞り込みは、`isDomainVerificationIntent(intent, flags)` が true のときだけ行う。true になるのは、web Intent (ホスト付き) で、
+    カテゴリが無い・BROWSABLE だけのときは `MATCH_DEFAULT_ONLY` を付けて問い合わせたとき、カテゴリが DEFAULT + BROWSABLE のとき、など
+  - true のとき、承認されたアプリが無ければ**ブラウザだけ**を返す (`filterToApprovedApp` の結果が空なら `includeBrowser`)。これが暗黙の `startActivity` の解決
+  - false のとき (カテゴリ BROWSABLE だけ + `MATCH_DEFAULT_ONLY` を付けない、など) は、特定のドメインを受け持つアプリ (`undefinedList`) を承認に関わらず全部返し、ブラウザも足す
+    (`MATCH_ALL` ならブラウザは全部)。つまり、**`queryIntentActivities` に `MATCH_DEFAULT_ONLY` を付けなければ、承認されていないアプリも返る** (ソースからの読み取り。Android 16 のもの。実機では動かしていない)
+  - ブラウザの見分け方: ソース内部では、どのホストでも受け持つフィルター (`handleAllWebDataURI`) のアプリを「ブラウザ」としている。`ResolveInfo.handleAllWebDataURI` は公開 API にあるか確かめていないので、
+    アプリ側では「ホストが無関係な URL (`https://app-links.invalid/`) の問い合わせに出るアプリ」を、ブラウザの集まりとみなす
+- 確かめたこと (「Declare package visibility needs」の原文): `<queries>` の `<intent>` には `<data android:scheme android:host>` を書け、`scheme` と `host` には `*` が使える (path・port は書けず、`*` 扱い)
+- 確かめていないこと: 持ち主の端末の Android の版・X の版・設定の状態。実機で X のリンクがなぜブラウザになるか。
+  Android 11 以下の `queryIntentActivities` の挙動 (ソースを読んでいない。承認の絞り込みはそもそも Android 12 から)。
+  `<queries>` の `host="*"` が、ホストを特定したフィルター (twitter.com) のアプリを実際に見えるようにするか (原文は `host` に `*` を使えると書くだけで、この組み合わせの例は読んでいない)
+- 決めたこと: D-134 (問い合わせでブラウザ以外の受け持つアプリがちょうど 1 つなら、そのパッケージを指定して開く)

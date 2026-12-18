@@ -44,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +58,7 @@ import com.giracle.android.notify.PushRegistrar
 import com.giracle.android.ui.browser.ChannelBrowserScreen
 import com.giracle.android.ui.channel.ChannelScreen
 import com.giracle.android.ui.channel.ChannelSettingsScreen
+import com.giracle.android.ui.common.AppLinkUriHandler
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.TestTags
@@ -80,7 +82,11 @@ fun Root(graph: AppGraph, pendingOpen: MutableState<Pair<String, String?>?>) {
         Surface(Modifier.fillMaxSize().exposeTestTags(), color = MaterialTheme.colorScheme.background) {
             val phase by graph.phase.collectAsStateWithLifecycle()
             val store by graph.storeFlow.collectAsStateWithLifecycle()
-            CompositionLocalProvider(LocalGraph provides graph, LocalStore provides store) {
+            // リンクは、受け持つブラウザ以外のアプリがあればそのアプリで開く (#258、D-134)
+            val ctx = LocalContext.current
+            val defaultUri = LocalUriHandler.current
+            val uriHandler = remember(ctx, defaultUri) { AppLinkUriHandler(ctx, defaultUri) }
+            CompositionLocalProvider(LocalGraph provides graph, LocalStore provides store, LocalUriHandler provides uriHandler) {
                 when (val p = phase) {
                     AppPhase.Starting -> Unit
                     AppPhase.SignedOut -> Box(Modifier.fillMaxSize().testTag(TestTags.SCREEN_LOGIN)) { LoginScreen() }
