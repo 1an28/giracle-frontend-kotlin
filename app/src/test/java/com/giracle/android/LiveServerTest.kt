@@ -43,7 +43,10 @@ class LiveServerTest {
     private val server = System.getenv("GIRACLE_TEST_SERVER")
     private val scopes = mutableListOf<CoroutineScope>()
 
-    class Client(val api: GiracleApi, val ws: WsClient, val store: ChatStore, val prefs: Prefs, val http: okhttp3.OkHttpClient)
+    class Client(
+        val api: GiracleApi, val ws: WsClient, val store: ChatStore, val prefs: Prefs, val http: okhttp3.OkHttpClient,
+        val ep: Endpoint, val wsMemory: WsClient.UrlMemory,
+    )
 
     private fun client(name: String): Client {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
@@ -53,8 +56,9 @@ class LiveServerTest {
         val ep = Endpoint.parse(server!!)!!
         val http = buildOkHttp(prefs, null)
         val api = GiracleApi(http, ep)
-        val ws = WsClient(http, scope) { ep }
-        return Client(api, ws, ChatStore(api, ws, prefs, scope), prefs, http)
+        val wsMemory = WsClient.UrlMemory.InProcess()
+        val ws = WsClient(http, scope, urlMemory = wsMemory) { ep }
+        return Client(api, ws, ChatStore(api, ws, prefs, scope), prefs, http, ep, wsMemory)
     }
 
     @After fun tearDown() { scopes.forEach { it.cancel() } }
@@ -87,6 +91,8 @@ class LiveServerTest {
         // 初期読み込み + WebSocket 接続
         a.store.initialLoad(aId); b.store.initialLoad(bId)
         eventually { if (a.ws.state.value == WsClient.State.Connected && b.ws.state.value == WsClient.State.Connected) true else null }
+        // start-local-stack.sh の Web 版 (最新) は /api だけを転送する。/ws に戻らず /api/ws でつながる (#259、D-135)
+        assertEquals(a.ep.wsUrls.first(), a.wsMemory.load())
         assertTrue(a.store.me.value!!.channelJoin.any { it.channelId == ch })
 
         // 履歴を開き、B の送信を A が WS で受け取る
