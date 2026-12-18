@@ -221,8 +221,8 @@ class ReleaseAppTest {
         wait(res("screen.settings"), 10_000, "設定画面")
         wait(By.text("通知"), 5_000, "通知タブ").click()
         val keep = res("settings.keep_connection")
-        findScrolling(keep, "常時接続の設定").let { it.findObject(By.checkable(true)) ?: it }.click()
-        waitFor("常時接続の設定が ON になる") { device.findObject(keep)?.findObject(By.checkable(true))?.isChecked == true }
+        findScrolling(keep, "常時接続の設定").let { it.checkableSelfOrChild() ?: it }.click()
+        waitFor("常時接続の設定が ON になる") { device.findObject(keep)?.checkableSelfOrChild()?.isChecked == true }
         shot("keep_connection")
         waitFor("前面サービスが動く", 15_000) { shell("dumpsys activity services $pkg").contains("isForeground=true") }
         assertAlive("常時接続を ON にした後")
@@ -246,8 +246,8 @@ class ReleaseAppTest {
         launch()
         wait(res("screen.settings"), 10_000, "設定画面に戻る")
         wait(By.text("通知"), 5_000, "通知タブ").click()
-        findScrolling(keep, "常時接続の設定").let { it.findObject(By.checkable(true)) ?: it }.click()
-        waitFor("常時接続の設定が OFF になる") { device.findObject(keep)?.findObject(By.checkable(true))?.isChecked == false }
+        findScrolling(keep, "常時接続の設定").let { it.checkableSelfOrChild() ?: it }.click()
+        waitFor("常時接続の設定が OFF になる") { device.findObject(keep)?.checkableSelfOrChild()?.isChecked == false }
         waitFor("前面サービスが止まる", 15_000) { !shell("dumpsys activity services $pkg").contains("isForeground=true") }
         val status = res("settings.push_status")
         findScrolling(status, "プッシュ通知の状態")
@@ -314,6 +314,96 @@ class ReleaseAppTest {
         }
         Log.i(TAG, "E2E-RESULT push_urgency_setup enabled=true via=$via failures=${pushFailures()}")
         device.pressHome()
+    }
+
+    /**
+     * 主な画面のアクセシビリティを ATF で調べ、見つかった問題を数える (D-143、[A11yScan])。a11y=scan のときだけ動く。
+     * 数えるだけで失敗にはしない。画面への移動に失敗したときは、その画面を飛ばして印 (a11y_skip) を残し、次の画面へ進む
+     */
+    @Test fun accessibilityScan() {
+        assumeTrue("a11y=scan ではない", args.getString("a11y") == "scan")
+        val scan = A11yScan(instr, pkg, shots)
+        // 一覧と受信箱に中身があるように、相手の投稿 (メンション付き) を置いておく
+        bob.send(channelId, "アクセシビリティの確認 $suffix")
+        bob.send(channelId, "メンション @<${admin.userId}> $suffix")
+        fun at(screen: String, go: () -> Unit) {
+            runCatching { go(); SystemClock.sleep(800); scan.scan(screen) }
+                .onFailure { Log.w(TAG, "E2E-RESULT a11y_skip screen=$screen error=${it.message?.take(120)?.visible()}") }
+        }
+        fun backTo(sel: BySelector, what: String) {
+            hideKeyboard()
+            repeat(3) { if (device.findObject(sel) == null) device.pressBack() }
+            wait(sel, 10_000, what)
+        }
+
+        shell("pm clear $pkg")
+        launch()
+        at("login_server") { wait(res("login.server_url"), 30_000, "ログイン画面") }
+        at("login_credentials") {
+            device.findObject(res("login.server_url")).text = server
+            wait(res("login.connect"), 5_000, "接続ボタン").click()
+            wait(res("login.username"), 30_000, "ユーザー名の欄")
+            hideKeyboard()
+        }
+        device.findObject(res("login.username")).text = adminUser
+        wait(res("login.password"), 5_000, "パスワード欄").text = adminPass
+        hideKeyboard()
+        wait(res("login.submit"), 5_000, "ログインボタン").click()
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            if (device.wait(Until.findObject(ALLOW_BUTTON), 20_000) != null) clickAllowSettled()
+        }
+        at("home") { wait(res("screen.home"), 20_000, "ホーム画面") }
+
+        at("channel") {
+            findScrolling(res("home.channel:$channelId"), "確認用チャンネル").click()
+            wait(res("channel.messages").hasDescendant(By.textContains("メンション")), 15_000, "チャンネルの一覧")
+            hideKeyboard()
+        }
+        at("composer_typing") {
+            wait(res("composer.input"), 5_000, "入力欄").apply { click(); text = "入力中 $suffix" }
+        }
+        hideKeyboard()
+        runCatching { device.findObject(res("composer.input"))?.text = "" }
+        at("message_actions") {
+            val id = admin.recent(channelId).first { it.content.startsWith("アクセシビリティの確認") }.id
+            wait(res("channel.message:$id"), 5_000, "相手のメッセージ").longClick()
+            wait(res("message_actions"), 5_000, "操作シート")
+        }
+        at("emoji_picker") {
+            wait(res("message_actions.emoji_picker"), 5_000, "リアクションボタン").click()
+            wait(res("emoji_picker"), 5_000, "絵文字ピッカー")
+        }
+        runCatching { backTo(res("screen.channel"), "チャンネル画面に戻る") }
+        at("channel_settings") {
+            wait(By.desc("チャンネル情報"), 5_000, "チャンネル情報ボタン").click()
+            wait(res("screen.channel_settings"), 10_000, "チャンネル設定")
+        }
+        runCatching { backTo(res("screen.home"), "ホームに戻る") }
+
+        // ホームから行ける画面。それぞれ開いて調べ、ホームに戻る
+        listOf(
+            Triple("inbox", "home.inbox", "screen.inbox"),
+            Triple("search", "home.search", "screen.search"),
+            Triple("channel_browser", "home.channel_browser", "screen.channel_browser"),
+            Triple("members", "home.members", "screen.members"),
+            Triple("manage_server", "home.manage_server", "screen.manage_server"),
+        ).forEach { (screen, button, target) ->
+            at(screen) {
+                findScrolling(res(button), "ホームの $button").click()
+                wait(res(target), 10_000, screen)
+                hideKeyboard()
+            }
+            runCatching { backTo(res("screen.home"), "ホームに戻る") }
+        }
+
+        at("settings_profile") {
+            wait(res("home.settings"), 5_000, "設定ボタン").click()
+            wait(res("screen.settings"), 10_000, "設定画面")
+        }
+        listOf("表示", "チャット", "通知", "セッション", "Bot", "このアプリ").forEach { tab ->
+            at("settings_$tab") { wait(By.text(tab), 5_000, "設定の $tab タブ").click() }
+        }
+        Log.i(TAG, "E2E-RESULT a11y_test=done sdk=${android.os.Build.VERSION.SDK_INT}")
     }
 
     /**
@@ -1002,7 +1092,8 @@ class ReleaseAppTest {
                 wait(res("home.settings"), 5_000, "設定ボタン").click()
                 wait(res("screen.settings"), 10_000, "設定画面")
                 wait(By.text(SETTING_TAB), 5_000, "チャットのタブ").click()
-                settingKept = switchFor(By.text(SETTING_LABEL), "写真の縮小の設定").isChecked == settingAfter
+                // 今の版はスイッチの行が名前と説明をまとめて持つ (D-143) ので、名前で始まるもので探す
+                settingKept = switchFor(By.textStartsWith(SETTING_LABEL), "写真の縮小の設定").isChecked == settingAfter
                 shot("upgrade_setting")
                 device.pressBack()
                 wait(res("screen.home"), 10_000, "ホーム画面に戻る")
@@ -1052,6 +1143,8 @@ class ReleaseAppTest {
     /** 設定の 1 行 (文字 [label]) のスイッチ。文字から親へたどって、同じ行のスイッチを探す (設定の行には testTag が無い) */
     private fun switchFor(label: BySelector, what: String): UiObject2 {
         var o: UiObject2? = wait(label, 5_000, what)
+        // 行全体が 1 つのスイッチの作り (D-143) では、名前を持つ要素そのものがスイッチ
+        o?.takeIf { it.isCheckable }?.let { return it }
         repeat(4) {
             o = o?.parent ?: return@repeat
             o?.findObject(By.checkable(true))?.let { return it }
@@ -1095,6 +1188,9 @@ class ReleaseAppTest {
     }
 
     private fun res(tag: String): BySelector = By.res(tag)
+
+    /** 自分が切り替えられる要素ならそれを、でなければ中の切り替えられる要素を返す (行全体が 1 つのスイッチの作り、D-143) */
+    private fun UiObject2.checkableSelfOrChild(): UiObject2? = if (isCheckable) this else findObject(By.checkable(true))
 
     /** ランチャーから開くのと同じ画面を起動する (起動画面のクラス名は端末に問い合わせる) */
     private fun launch() {

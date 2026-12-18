@@ -15,7 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -45,6 +44,7 @@ import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.userMessage
 import com.giracle.android.ui.common.rememberLocalNetworkGate
 import com.giracle.android.ui.common.openAppSettings
+import com.giracle.android.ui.settings.CheckboxRow
 import com.giracle.android.data.net.LocalNetwork
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
@@ -107,8 +107,7 @@ fun LoginScreen() {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { probe() }),
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = direct, onCheckedChange = { direct = it; server = null })
+            CheckboxRow(direct, { direct = it; server = null }) {
                 Text("バックエンドに直接接続する (/api を付けない・開発用)", style = MaterialTheme.typography.bodySmall)
             }
             if (server == null) {

@@ -190,6 +190,16 @@ echo "e2e (極端に遅い回線の読み込み): $(( $(date +%s) - t2 ))s"
 kill $VSLOW_PID 2>/dev/null || true
 logcat_stop "$OUT/logcat.txt" vslow
 "$ADB" logcat -b crash -d >> "$OUT/crash.txt" 2>&1
+
+# 主な画面のアクセシビリティを ATF で調べ、問題を数える (accessibilityScan、D-143)。数えるだけなので、失敗しても警告にとどめる
+logcat_start "$OUT/logcat.txt" a11y
+t3=$(date +%s)
+"$ADB" shell am instrument -w -e appPackage "$APP_PKG" -e server http://localhost:3333 -e a11y scan \
+  -e class com.giracle.e2e.ReleaseAppTest#accessibilityScan \
+  "$TEST_PKG/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$OUT/instrument-a11y.txt"
+echo "e2e (アクセシビリティの確認): $(( $(date +%s) - t3 ))s"
+logcat_stop "$OUT/logcat.txt" a11y
+"$ADB" logcat -b crash -d >> "$OUT/crash.txt" 2>&1
 "$ADB" pull "/sdcard/Android/data/$TEST_PKG/files/screenshots" "$OUT/" > /dev/null 2>&1 || true
 
 status=0
@@ -354,6 +364,16 @@ fi
 if ! grep -q "E2E-RESULT slow_load_test=done net=very_slow" "$OUT/logcat.txt"; then
   echo "::warning::極端に遅い回線での読み込みの測定 (slowLoad、D-093) が最後まで動いていない。instrument-vslow.txt の終わり:"
   tail -n 30 "$OUT/instrument-vslow.txt"
+fi
+# 画面のアクセシビリティ (D-143)。画面ごとの数と、同じ要素・同じ確認をまとめた問題の一覧 (全部は成果物の screenshots/a11y.txt)
+echo "::group::アクセシビリティ (a11y、ATF)"
+grep -oE "E2E-RESULT a11y screen=.*|E2E-RESULT a11y_skip .*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"
+echo "--- 問題 (種類 確認 結果の番号 要素。画面をまたいで同じものは 1 つにまとめ、出た回数を前に付ける)"
+grep -oE "E2E-RESULT a11y_issue .*" "$OUT/logcat.txt" | sed -E 's/.*a11y_issue screen=[^ ]+ //; s/ bounds=[^ ]+//' | sort | uniq -c | sort -rn | head -n 200
+echo "::endgroup::"
+if ! grep -q "E2E-RESULT a11y_test=done" "$OUT/logcat.txt"; then
+  echo "::warning::アクセシビリティの確認 (accessibilityScan、D-143) が最後まで動いていない。instrument-a11y.txt の終わり:"
+  tail -n 30 "$OUT/instrument-a11y.txt"
 fi
 # 電波が無いときの起動 (#82、P-2)。前回の内容が見え続けるか・電波が戻ったら操作なしで最新になるか
 echo "::group::電波が無いときの起動 (offline_start)"

@@ -18,6 +18,9 @@ uiautomator = "2.4.1"
 testRunner = "1.7.0"
 testExtJunit = "1.3.0"
 benchmark = "1.5.0"
+accessibilityTestFramework = "4.1.1"
+# ATF が実行時に使う版 (ATF の pom の値)。型を見るためだけに compileOnly で入れる
+atfGuava = "31.0.1-android"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -49,6 +52,8 @@ unifiedpush-embedded-fcm = { module = "org.unifiedpush.android:embedded-fcm-dist
 androidx-test-uiautomator = { module = "androidx.test.uiautomator:uiautomator", version.ref = "uiautomator" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "testRunner" }
 androidx-benchmark-macro-junit4 = { module = "androidx.benchmark:benchmark-macro-junit4", version.ref = "benchmark" }
+accessibility-test-framework = { module = "com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework", version.ref = "accessibilityTestFramework" }
+atf-guava = { module = "com.google.guava:guava", version.ref = "atfGuava" }
 androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "testExtJunit" }
 
 [plugins]

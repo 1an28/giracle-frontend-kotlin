@@ -25,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -72,6 +71,7 @@ import com.giracle.android.ui.common.rememberFreshImageRequest
 import com.giracle.android.ui.common.rememberUser
 import com.giracle.android.ui.common.toast
 import com.giracle.android.ui.common.userMessage
+import com.giracle.android.ui.settings.CheckboxRow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -238,15 +238,12 @@ fun UserSheet(userId: String, onDismiss: () -> Unit) {
                     // HOST / MEMBER / BOT は既定ロールなので操作しない (サーバー側でも拒否される)
                     roles.values.filter { it.id !in setOf("HOST", "MEMBER", "BOT") }.sortedBy { it.name }.forEach { r ->
                         val has = u.roleLink.any { it.roleId == r.id }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = has, onCheckedChange = { on ->
-                                scope.launch {
-                                    runCatching { if (on) graph.api.linkRole(userId, r.id) else graph.api.unlinkRole(userId, r.id) }
-                                        .onFailure { ctx.toast(it.userMessage()) }
-                                }
-                            })
-                            RoleChip(r)
-                        }
+                        CheckboxRow(has, { on ->
+                            scope.launch {
+                                runCatching { if (on) graph.api.linkRole(userId, r.id) else graph.api.unlinkRole(userId, r.id) }
+                                    .onFailure { ctx.toast(it.userMessage()) }
+                            }
+                        }) { RoleChip(r) }
                     }
                 }
             },
