@@ -36,7 +36,7 @@ dependencies {
     implementation(libs.androidx.test.runner)
     implementation(libs.androidx.test.ext.junit)
     implementation(libs.junit)
-    // 画面のアクセシビリティの確認 (accessibilityScan、D-142)
+    // 画面のアクセシビリティの確認 (accessibilityScan、D-143)
     implementation(libs.accessibility.test.framework)
     // ATF の API が返す型 (ImmutableSet など)。ATF は guava を実行時 (runtime) の依存にしか書いていないので、型を見るために足す
     compileOnly(libs.atf.guava)

@@ -101,7 +101,7 @@ fun SettingsScreen() {
 
 /**
  * 名前付きのスイッチの行。行全体を 1 つのスイッチにして、TalkBack が名前と状態を一緒に読む
- * (スイッチだけを押せる作りでは「オン」とだけ読まれ、何のスイッチか分からなかった。ATF の確認で見つけた、D-142)。
+ * (スイッチだけを押せる作りでは「オン」とだけ読まれ、何のスイッチか分からなかった。ATF の確認で見つけた、D-143)。
  * 行のどこを押しても切り替わる
  */
 @Composable
@@ -121,7 +121,7 @@ fun SwitchRow(label: String, checked: Boolean, description: String? = null, tag:
     }
 }
 
-/** 名前付きのチェックボックスの行。[SwitchRow] と同じく、行全体を 1 つのチェックボックスにする (D-142) */
+/** 名前付きのチェックボックスの行。[SwitchRow] と同じく、行全体を 1 つのチェックボックスにする (D-143) */
 @Composable
 fun CheckboxRow(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, label: @Composable RowScope.() -> Unit) {
     Row(
@@ -304,7 +304,7 @@ private fun ColumnScope.SessionTab() {
                 }
                 Text(fullTime(s.createdAt), style = MaterialTheme.typography.labelSmall)
             }
-            // 行ごとに同じ文字のボタンが並ぶので、読み上げでどの端末のものか分かるようにする (ATF の確認、D-142)
+            // 行ごとに同じ文字のボタンが並ぶので、読み上げでどの端末のものか分かるようにする (ATF の確認、D-143)
             TextButton(onClick = { renaming = s }, Modifier.semantics { contentDescription = "${s.name} の名前を変える" }) { Text("名前") }
             if (!s.thisIsYou) TextButton(modifier = Modifier.semantics { contentDescription = "${s.name} を削除" }, onClick = { scope.launch { runCatching { graph.api.deleteSession(s.id) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("削除", color = MaterialTheme.colorScheme.error) }
         }

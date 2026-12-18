@@ -13,7 +13,7 @@ import java.io.File
 import java.util.Locale
 
 /**
- * 画面のアクセシビリティを Accessibility Test Framework (ATF) で調べる (D-142)。
+ * 画面のアクセシビリティを Accessibility Test Framework (ATF) で調べる (D-143)。
  *
  * Compose の enableAccessibilityChecks と Espresso の AccessibilityChecks は、テストと同じプロセスの画面にしか当たらない。
  * この確認は配布版を別のプロセスから操作するので、ATF を直接使い、UiAutomation から取った画面の要素の木

@@ -378,10 +378,10 @@ CLAUDE.md には「本番には開発環境からつながらない」とあっ�
   このアプリの画面のテスト (`UiScreenshotTest`) は Robolectric なので入れられない。使うなら CI のエミュレータで動く計測器のテスト (androidTest) を新しく作ることになる。押せる範囲は既に `TouchTargetCheckTest` で見ている
 - コードで見たこと: アイコンボタンの多くにはラベルがある。メッセージの行は `combinedClickable(onClick = {}, onLongClick = …)` で、押しても何もしない「押す」が付き、長押しで何が起きるかの説明 (`onLongClickLabel`) が無い
 - 確かめていないこと: TalkBack で、メッセージの行・リアクション・すべらせて返す動きが読み上げ・操作できるか
-- 続き (2026-12-18、子セッション、D-142): 入り口は「`enableAccessibilityChecks` を当てるには androidTest が要る」という前の見立てを疑ったこと。
+- 続き (2026-12-18、子セッション、D-143): 入り口は「`enableAccessibilityChecks` を当てるには androidTest が要る」という前の見立てを疑ったこと。
   Compose・Espresso の検査はテストと同じプロセスの画面にしか当たらず、配布版を外から操作する e2e には当てられない。その下の ATF (4.1.1) は
   `AccessibilityHierarchyAndroid.newBuilder(AccessibilityNodeInfo, Context)` で、UiAutomation が取った別のアプリの要素の木を受け付ける (jar を `javap` で見た。
-  Accessibility Scanner と同じ使い方とみられるが、Scanner の作りは読んでいない)。e2e で 20 画面に当て、スイッチの名前が読まれない問題などを見つけた (数と一覧は D-142)
+  Accessibility Scanner と同じ使い方とみられるが、Scanner の作りは読んでいない)。e2e で 20 画面に当て、スイッチの名前が読まれない問題などを見つけた (数と一覧は D-143)
 
 ### ミュートしたチャンネルでも、自分宛ての数は出すか・未読の印と並べるか (#212、D-107)
 

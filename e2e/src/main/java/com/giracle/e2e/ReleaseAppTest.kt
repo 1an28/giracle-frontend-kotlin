@@ -317,7 +317,7 @@ class ReleaseAppTest {
     }
 
     /**
-     * 主な画面のアクセシビリティを ATF で調べ、見つかった問題を数える (D-142、[A11yScan])。a11y=scan のときだけ動く。
+     * 主な画面のアクセシビリティを ATF で調べ、見つかった問題を数える (D-143、[A11yScan])。a11y=scan のときだけ動く。
      * 数えるだけで失敗にはしない。画面への移動に失敗したときは、その画面を飛ばして印 (a11y_skip) を残し、次の画面へ進む
      */
     @Test fun accessibilityScan() {
@@ -1092,7 +1092,7 @@ class ReleaseAppTest {
                 wait(res("home.settings"), 5_000, "設定ボタン").click()
                 wait(res("screen.settings"), 10_000, "設定画面")
                 wait(By.text(SETTING_TAB), 5_000, "チャットのタブ").click()
-                // 今の版はスイッチの行が名前と説明をまとめて持つ (D-142) ので、名前で始まるもので探す
+                // 今の版はスイッチの行が名前と説明をまとめて持つ (D-143) ので、名前で始まるもので探す
                 settingKept = switchFor(By.textStartsWith(SETTING_LABEL), "写真の縮小の設定").isChecked == settingAfter
                 shot("upgrade_setting")
                 device.pressBack()
@@ -1143,7 +1143,7 @@ class ReleaseAppTest {
     /** 設定の 1 行 (文字 [label]) のスイッチ。文字から親へたどって、同じ行のスイッチを探す (設定の行には testTag が無い) */
     private fun switchFor(label: BySelector, what: String): UiObject2 {
         var o: UiObject2? = wait(label, 5_000, what)
-        // 行全体が 1 つのスイッチの作り (D-142) では、名前を持つ要素そのものがスイッチ
+        // 行全体が 1 つのスイッチの作り (D-143) では、名前を持つ要素そのものがスイッチ
         o?.takeIf { it.isCheckable }?.let { return it }
         repeat(4) {
             o = o?.parent ?: return@repeat
@@ -1189,7 +1189,7 @@ class ReleaseAppTest {
 
     private fun res(tag: String): BySelector = By.res(tag)
 
-    /** 自分が切り替えられる要素ならそれを、でなければ中の切り替えられる要素を返す (行全体が 1 つのスイッチの作り、D-142) */
+    /** 自分が切り替えられる要素ならそれを、でなければ中の切り替えられる要素を返す (行全体が 1 つのスイッチの作り、D-143) */
     private fun UiObject2.checkableSelfOrChild(): UiObject2? = if (isCheckable) this else findObject(By.checkable(true))
 
     /** ランチャーから開くのと同じ画面を起動する (起動画面のクラス名は端末に問い合わせる) */
