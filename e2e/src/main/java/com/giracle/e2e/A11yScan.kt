@@ -63,12 +63,13 @@ class A11yScan(private val instr: Instrumentation, private val pkg: String, priv
     private fun describe(screen: String, r: AccessibilityHierarchyCheckResult): String {
         val e = r.element
         fun String.one(max: Int = 40) = replace("\n", "\\n").replace("\t", " ").take(max)
-        val msg = runCatching { r.getShortMessage(Locale.ENGLISH).toString() }.getOrDefault("?").one(160)
+        // 短い文には比や重なった文字が入らないので、長い方を出す
+        val msg = runCatching { r.getMessage(Locale.ENGLISH).toString() }.getOrDefault("?").one(240)
         val density = instr.context.resources.displayMetrics.density
         val size = e?.boundsInScreen?.let { "${(it.width / density).toInt()}x${(it.height / density).toInt()}dp" } ?: "-"
         return "screen=$screen type=${r.type} check=${r.sourceCheckClass.simpleName} result=${r.resultId} " +
             "id=${e?.resourceName ?: "-"} cls=${e?.className ?: "-"} text=${e?.text?.toString()?.one() ?: "-"} " +
-            "desc=${e?.contentDescription?.toString()?.one() ?: "-"} bounds=${e?.boundsInScreen?.toShortString() ?: "-"} size=$size msg=$msg"
+            "desc=${e?.contentDescription?.toString()?.one() ?: "-"} enabled=${e?.isEnabled} bounds=${e?.boundsInScreen?.toShortString() ?: "-"} size=$size msg=$msg"
     }
 
     companion object {
