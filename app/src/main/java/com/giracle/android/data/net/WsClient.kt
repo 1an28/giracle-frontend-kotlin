@@ -290,6 +290,17 @@ class WsClient(
             if (!_frames.tryEmit(frame)) runBlocking { _frames.emit(frame) }
         }
 
+        /**
+         * サーバーが閉じる合図 (close フレーム) を送ってきた。OkHttp は自動では閉じ返さず、読み取りも止めるので、
+         * ここで閉じ返さないと [onClosed] が来ない。サーバーの pong も読まれなくなり、OkHttp の ping が 2 回続けて失敗する
+         * (25 秒 × 2、約 50 秒) まで切れたと気づけず、その間は新着が届かなかった (#264、D-137)。
+         * 閉じ返せば、サーバーから受けた合図でも [onClosed] がすぐ呼ばれ、つなぎ直しに入る。
+         * 合図の番号は返さない (1005 など、送れない番号を受けても例外にしないため)
+         */
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(1000, null)
+        }
+
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = onEnd(webSocket)
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
