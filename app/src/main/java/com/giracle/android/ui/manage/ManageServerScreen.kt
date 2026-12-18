@@ -130,7 +130,7 @@ private fun ColumnScope.CommunityTab() {
     var maxLen by remember(s) { mutableStateOf(s.messageMaxLength.toString()) }
     var maxFile by remember(s) { mutableStateOf(s.messageMaxFileSize.toString()) }
     var botEnabled by remember(s) { mutableStateOf(s.botEnabled) }
-    val defaults = remember(s) { mutableStateListOf<String>().apply { addAll(s.defaultJoinChannel.map { it.id }) } }
+    val defaults = remember(s) { mutableStateListOf<String>().apply { addAll(s.defaultJoinChannel.orEmpty().map { it.id }) } }
     var storage by remember { mutableStateOf<Long?>(null) }
     var storageReload by remember { mutableIntStateOf(0) }
     LaunchedEffect(storageReload) { storage = runCatching { graph.api.storageUsage() }.getOrNull() }
@@ -156,10 +156,14 @@ private fun ColumnScope.CommunityTab() {
         FilterChip(announce.isEmpty(), { announce = "" }, label = { Text("なし") })
     }
     channels.forEach { c -> Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(announce == c.id, { if (it) announce = c.id else if (announce == c.id) announce = "" }); Text("#" + c.name) } }
-    Text("新規ユーザーが自動で参加するチャンネル", style = MaterialTheme.typography.titleSmall)
-    channels.forEach { c -> Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(c.id in defaults, { on -> if (on) defaults.add(c.id) else defaults.remove(c.id) }); Text("#" + c.name) } }
+    // サーバーが返さないとき (backend 90f67fb 以降) は欄を出さず、保存でも送らない。空で上書きしないため (#260、D-133)
+    val showDefaults = s.defaultJoinChannel != null
+    if (showDefaults) {
+        Text("新規ユーザーが自動で参加するチャンネル", style = MaterialTheme.typography.titleSmall)
+        channels.forEach { c -> Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(c.id in defaults, { on -> if (on) defaults.add(c.id) else defaults.remove(c.id) }); Text("#" + c.name) } }
+    }
     Button(onClick = {
-        act { graph.api.changeServerConfig(regAvail, regInvite, announce, maxLen.toIntOrNull() ?: s.messageMaxLength, maxFile.toLongOrNull() ?: s.messageMaxFileSize, defaults.toList(), botEnabled); store.serverConfig.value = graph.api.serverConfig() }
+        act { graph.api.changeServerConfig(regAvail, regInvite, announce, maxLen.toIntOrNull() ?: s.messageMaxLength, maxFile.toLongOrNull() ?: s.messageMaxFileSize, if (showDefaults) defaults.toList() else null, botEnabled); store.serverConfig.value = graph.api.serverConfig() }
     }) { Text("サーバー設定を保存") }
 }
 

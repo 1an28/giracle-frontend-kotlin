@@ -28,7 +28,8 @@ data class ServerConfig(
     @SerialName("MessageMaxFileSize") val messageMaxFileSize: Long = 512_000,
     @SerialName("BotEnabled") val botEnabled: Boolean = false,
     val isFirstUser: Boolean = false,
-    val defaultJoinChannel: List<Channel> = emptyList(),
+    /** サーバーが返さないとき null。backend 90f67fb (#187) 以降は返らない (D-133) */
+    val defaultJoinChannel: List<Channel>? = null,
 )
 
 @Immutable
