@@ -37,7 +37,6 @@ Issue にラベル `人間の作業` を付けて置く (https://github.com/1an2
   - API 37 で、18 行先へ一気に送る動き (`scrollToItem`) が 61〜169ms かかる (API 35 は 17〜66ms)。新しく描く行の組み立てとみられる (推測)
   - Web 版と配置を揃える価値を決める (#77。Discord が 2024-05 にタブを戻した理由)。見た目の作り直しに入る前に
 - ホームの行の残りに、日付が変わったときの時刻の書き換え
-- backend で添付ファイルの `Cache-Control` が `public` から `private` に変わった。アプリの OkHttp の手元のキャッシュは効くままの見込みで、確かめていない
 - アクセシビリティ: TalkBack の実機での確かめはできない。自動の確かめ `enableAccessibilityChecks` は Robolectric で動かず、API 34 以上のエミュレータの androidTest が要る
 - 原文を開けていない出典 (Viget 2017・VentureBeat・Discord の掲示板) は「(要約)」のまま。viget.com・venturebeat.com はボットの確認で止まる。
   P-1 の「スケルトンは使わない」は Viget に頼っているので、別の出典 (論文など) で確かめられれば強くなる

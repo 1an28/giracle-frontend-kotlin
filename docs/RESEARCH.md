@@ -566,3 +566,17 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
   Android 11 以下の `queryIntentActivities` の挙動 (ソースを読んでいない。承認の絞り込みはそもそも Android 12 から)。
   `<queries>` の `host="*"` が、ホストを特定したフィルター (twitter.com) のアプリを実際に見えるようにするか (原文は `host` に `*` を使えると書くだけで、この組み合わせの例は読んでいない)
 - 決めたこと: D-134 (問い合わせでブラウザ以外の受け持つアプリがちょうど 1 つなら、そのパッケージを指定して開く)
+
+### 添付の `Cache-Control` が `private` になっても、アプリの手元のキャッシュは効くか
+
+入り口: ROADMAP に「backend で添付ファイルの `Cache-Control` が `public` から `private` に変わった。アプリの OkHttp の手元のキャッシュは効くままの見込みで、確かめていない」が残っていた。
+「`private` は手元に置かない」と思い込みやすいので、アプリの画像が実際にどこに置かれるかから確かめた。
+
+- 確かめたこと (2026-12-18、主セッションが原文を読んだ):
+  - backend `b2f70b2` の `src/components/Message/message.module.ts`: 添付 (`GET /message/file/:fileId`) は `private, max-age=604800`、URL のプレビューの画像 (`/message/url-thumbnail`) は `public, max-age=604800` (どちらも 1 週間)。`server.module.ts` の画像は `public, max-age=259200`
+  - アプリの画像は Coil 3.6.3 の disk cache (`GiracleApp.kt`、`cacheDir/img`、256MB) に置く。`cacheStrategy` は設定していない (`grep` で確かめた)
+  - Coil 3.6.3 (タグ `3.6.3`) の `DefaultCacheStrategy`: 読むときは「いつも disk cache の応答を返す」、書くときは 2xx (と 300・301・404 など) をすべて書く。`Cache-Control` を見ない
+  - OkHttp 5.5.1 (タグ `parent-5.5.1`) の `CacheStrategy.isCacheable`: 200 などは `no-store` が無ければ置ける。302・307 は `Expires`・`max-age`・`public`・`private` のどれかがあれば置ける (`private` も置ける側)。OkHttp は自分を private cache として扱う (コメント)
+  - Coil は画像の取得にアプリの OkHttp を使い (`GiracleApp.kt` の `OkHttpNetworkFetcherFactory(callFactory = { graph.http })`)、その OkHttp には 64MB の cache が付いている (`AppGraph.kt` の `buildOkHttp(prefs, File(cacheDir, "http"))`、`Http.kt` の `okhttp3.Cache`)
+- 分かったこと: `private` に変わっても、Coil の disk cache にも OkHttp の cache にも置かれる。アプリの側で直すことは無い
+- 確かめていないこと: 実機で 2 回目の表示が通信なしで出るか (動かしていない)
