@@ -2901,10 +2901,10 @@
   - アルファ・ベータ・RC (kotlinx-coroutines 1.12.0-rc01、Robolectric 4.19-beta-1 など) は上げない
   - ほかは最新の安定版のまま (AGP 9.5.3・lifecycle 2.11.1・OkHttp 5.5.1・serialization 1.13.0・coroutines 1.11.0・profileinstaller 1.4.1・JUnit 4.13.2・Robolectric 4.18.1・
     UnifiedPush 3.3.6 / 3.1.0・uiautomator 2.4.1・test runner 1.7.0・ext-junit 1.3.0・benchmark 1.5.0・checkout v7・upload-artifact v7・setup-java v6・setup-bun v2・google-github-actions v3)
-- **確かめたこと (子セッション、手元で動かした)**: `:app:testDebugUnitTest :app:assembleRelease` (R8 あり) と `:app:assembleNonMinifiedRelease :baselineprofile:assembleDebug :e2e:assembleDebug` が通った。
+- **確かめたこと (子セッション、手元で動かした)**: `:app:testDebugUnitTest :app:assembleRelease` (R8 あり) と `:app:assembleNonMinifiedRelease :baselineprofile:assembleDebug :e2e:assembleDebug` が通った (単体テストは 333 件、失敗 0。うち 34 件はローカルのサーバーが無いので飛ばされた。`UiScreenshotTest` の 23 件もここに入る)。
   R8 の設定 (proguard) は変えずに通り、R8 の警告も出なかった。配布版 APK は 2,441,561 → 2,441,669 バイト (+108)。
   Kotlin 2.5.0 で、使われない戻り値の警告 (`RETURN_VALUE_NOT_USED`・`_COERCION`) が app の 26 か所 (多くは `runCatching { ... }` の結果を捨てている所) に出るようになった。
   main (Kotlin 2.4.21) で同じコンパイルをやり直すと警告は 0 件だった。警告を誤りにする設定は無いのでビルドは止まらない。直すかは別の作業にする (この PR の目的から外れる)。
   e2e の `ReleaseAppTest.kt:1057` にも、要らない `?.` の警告が 1 件出た (main で e2e をコンパイルし直しては比べていない)
 - **確かめていないこと**: KGP 2.5.0 が Gradle 9.9.4 を正式に支える範囲に入るか (係の報告では、Kotlin の頁は「Gradle 9.8.1 まで」とあるが、原文のまま読めたかは分からない。Gradle 9.9.4 側は「Kotlin 2.5.0-Beta1 まで試した」。
-  ビルドに互換の警告は出なかった)。実機・エミュレータでの動き (CI の e2e に任せる)。Compose 1.13.1 と Coil 3.7.0 で画面の見た目・画像の読み込みが変わらないこと (`UiScreenshotTest` は流していない)
+  ビルドに互換の警告は出なかった)。実機・エミュレータでの動き (CI の e2e に任せる)。Compose 1.13.1 と Coil 3.7.0 で画面の見た目・画像の読み込みが変わらないこと (ローカルのサーバーを立てていないので `UiScreenshotTest`・`LiveServerTest` は手元では飛ばされた)
