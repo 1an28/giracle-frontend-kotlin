@@ -54,6 +54,14 @@ class Prefs(context: Context, name: String = "giracle", private val cipher: Toke
         get() = sp.getBoolean(K_DIRECT, false)
         set(v) = sp.edit().putBoolean(K_DIRECT, v).apply()
 
+    /**
+     * 最後につながった WebSocket の URL (#259、D-135)。次に起動したとき先に試す。
+     * サーバーの URL ごとには分けない (別のサーバーに替えると候補に入らないので使われず、つながった方で上書きされる)
+     */
+    var wsUrl: String?
+        get() = sp.getString(K_WS_URL, null)
+        set(v) = sp.edit().putString(K_WS_URL, v).apply()
+
     // トークンは端末の鍵で暗号化して保存する (#27、D-027)。復号は最初に使うときまで遅らせる
     // (起動直後の画面を出すには「保存されているか」だけ分かればよく、復号は最初の通信の前、裏のスレッドで済む)
     private val tokenLock = Any()
@@ -157,6 +165,7 @@ class Prefs(context: Context, name: String = "giracle", private val cipher: Toke
     private companion object {
         const val K_SERVER = "serverUrl"
         const val K_DIRECT = "directBackend"
+        const val K_WS_URL = "wsUrl"
         const val K_TOKEN = "token"
         const val K_TOKEN_ENC = "tokenEnc"
         const val K_USER = "userId"
