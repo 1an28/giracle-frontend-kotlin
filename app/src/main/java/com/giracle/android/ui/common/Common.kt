@@ -177,15 +177,16 @@ fun friendlyTime(iso: String): String {
 private val monthDayFmt = DateTimeFormatter.ofPattern("M/d")
 private val yearMonthDayFmt = DateTimeFormatter.ofPattern("yyyy/M/d")
 
-/** ホームの行の時刻 (D-105): 今日なら時刻、今年なら月日、それより前なら年月日 */
-fun shortTime(iso: String, now: Instant = Instant.now()): String {
+/**
+ * ホームの行の時刻 (D-105): 今日なら時刻、今年なら月日、それより前なら年月日。
+ * 「今日」は引数で受ける (D-138)。呼ぶ側が [rememberToday] を読んでいれば、日付が変わったときに書き換わる
+ */
+fun shortTime(iso: String, today: Today): String {
     val t = parseInstant(iso) ?: return ""
-    val z = ZoneId.systemDefault()
-    val d = t.atZone(z)
-    val n = now.atZone(z)
+    val d = t.atZone(today.zone)
     return when {
-        d.toLocalDate() == n.toLocalDate() -> timeFmt.format(d)
-        d.year == n.year -> monthDayFmt.format(d)
+        d.toLocalDate() == today.date -> timeFmt.format(d)
+        d.year == today.date.year -> monthDayFmt.format(d)
         else -> yearMonthDayFmt.format(d)
     }
 }

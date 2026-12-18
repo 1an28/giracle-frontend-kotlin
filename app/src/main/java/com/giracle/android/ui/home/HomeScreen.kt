@@ -76,6 +76,8 @@ import com.giracle.android.ui.common.Badge
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.TestTags
+import com.giracle.android.ui.common.Today
+import com.giracle.android.ui.common.rememberToday
 import com.giracle.android.ui.common.shortTime
 
 /**
@@ -128,6 +130,8 @@ fun HomeScreen(loading: Boolean, showConnection: Boolean = true) {
     var order by remember { mutableStateOf(graph.prefs.channelOrder) }
 
     val joinedIds = me?.channelJoin?.map { it.channelId }?.toSet() ?: emptySet()
+    // 行の時刻の「今日」。日付が変わったときだけ変わり、そのときに行が書き換わる (D-138)
+    val today by rememberToday()
     val joined = remember(channels, joinedIds, order) {
         val byId = channels.filter { it.id in joinedIds }.associateBy { it.id }
         val ordered = order.mapNotNull { byId[it] }
@@ -207,7 +211,7 @@ fun HomeScreen(loading: Boolean, showConnection: Boolean = true) {
             }
             items(joined, key = { it.id }, contentType = { "channel" }) { c ->
                 ChannelRow(
-                    c, unread = hasNew[c.id] == true, muted = c.id in muted, reorder = reorder,
+                    c, unread = hasNew[c.id] == true, muted = c.id in muted, reorder = reorder, today = today,
                     // 2 ペイン (#29) で右に開いているチャンネル
                     selected = (nav.current as? com.giracle.android.ui.Screen.Channel)?.channelId == c.id,
                     onClick = {
@@ -253,7 +257,7 @@ internal object HomeRowProbe {
 }
 
 @Composable
-private fun ChannelRow(c: Channel, unread: Boolean, muted: Boolean, reorder: Boolean, selected: Boolean, onClick: () -> Unit, onMove: (Int) -> Boolean) {
+private fun ChannelRow(c: Channel, unread: Boolean, muted: Boolean, reorder: Boolean, today: Today, selected: Boolean, onClick: () -> Unit, onMove: (Int) -> Boolean) {
     // 並べ替え中は、右端のつまみを上下に引いて動かせる (D-044)。1 行分動かすごとに入れ替え、指の下に行が付いてくる
     var rowHeight by remember { mutableStateOf(1) }
     var drag by remember { mutableStateOf(0f) }
@@ -293,7 +297,7 @@ private fun ChannelRow(c: Channel, unread: Boolean, muted: Boolean, reorder: Boo
                 }
                 preview?.let { p ->
                     Text(
-                        shortTime(p.createdAt), Modifier.padding(start = 8.dp).testTag(TestTags.homeChannelTime(c.id)),
+                        shortTime(p.createdAt, today), Modifier.padding(start = 8.dp).testTag(TestTags.homeChannelTime(c.id)),
                         style = MaterialTheme.typography.labelSmall,
                         color = if (strong) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
