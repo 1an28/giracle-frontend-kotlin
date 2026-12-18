@@ -45,7 +45,7 @@ Issue にラベル `人間の作業` を付けて置く (https://github.com/1an2
 
 ## 定期的に見るもの
 
-- Flutter 版の更新 (ayok01/giracle-frontend-flutter。2026-11-21 時点で `db71cb6`、0.1.0-alpha.1 から変化なし。このアプリに無い機能は、コードを読んだ範囲では見つからなかった)
+- Flutter 版の更新 (ayok01/giracle-frontend-flutter。2026-12-18 時点でも `db71cb6` (2026-07-02) のまま、0.1.0-alpha.1 から変化なし (主が clone して確かめた)。このアプリに無い機能は、コードを読んだ範囲では見つからなかった)
 - Web 版・backend の更新 (2026-12-18 時点で backend `b2f70b2`・Web 版 `0653ef7`。主が差分を読んだ)。
   12-06 からの差分でアプリに関わるのは 2 つ: Web 版 `5fec920` で WebSocket のつなぎ先が `/api/ws` になった (このアプリの Issue #259)・
   backend `90f67fb` で `GET /server/config` が自動参加のチャンネルを返さなくなった (このアプリの Issue #260)。
