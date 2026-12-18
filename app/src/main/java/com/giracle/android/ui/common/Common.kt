@@ -161,18 +161,20 @@ private val dayFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
 
 fun parseInstant(s: String): Instant? = runCatching { Instant.parse(s) }.getOrNull()
 
-/** Web 版 displayDate と同じ: 今日なら時刻のみ */
-fun friendlyTime(iso: String): String {
+/** Web 版 displayDate と同じ: 今日なら時刻のみ。「今日」は引数で受ける (D-139) */
+fun friendlyTime(iso: String, today: Today): String {
     val t = parseInstant(iso) ?: return iso
-    val z = ZoneId.systemDefault()
-    val d = t.atZone(z)
-    val now = Instant.now().atZone(z)
+    val d = t.atZone(today.zone)
     return when {
-        d.year != now.year -> fullFmt.format(d)
-        d.toLocalDate() != now.toLocalDate() -> dateTimeFmt.format(d)
+        d.year != today.date.year -> fullFmt.format(d)
+        d.toLocalDate() != today.date -> dateTimeFmt.format(d)
         else -> timeFmt.format(d)
     }
 }
+
+/** 画面の [LocalToday] を読む版。日付が変わると、呼んだ所が組み直される */
+@Composable
+fun friendlyTime(iso: String): String = friendlyTime(iso, LocalToday.current)
 
 private val monthDayFmt = DateTimeFormatter.ofPattern("M/d")
 private val yearMonthDayFmt = DateTimeFormatter.ofPattern("yyyy/M/d")
@@ -192,13 +194,18 @@ fun shortTime(iso: String, today: Today): String {
 }
 
 fun fullTime(iso: String): String = parseInstant(iso)?.atZone(ZoneId.systemDefault())?.let { fullFmt.format(it) } ?: iso
-fun dayLabel(iso: String): String = parseInstant(iso)?.atZone(ZoneId.systemDefault())?.let { dayFmt.format(it) } ?: iso
-fun sameDay(a: String, b: String): Boolean {
-    val z = ZoneId.systemDefault()
-    val x = parseInstant(a)?.atZone(z)?.toLocalDate()
-    val y = parseInstant(b)?.atZone(z)?.toLocalDate()
+fun dayLabel(iso: String, zone: ZoneId): String = parseInstant(iso)?.atZone(zone)?.let { dayFmt.format(it) } ?: iso
+fun sameDay(a: String, b: String, zone: ZoneId): Boolean {
+    val x = parseInstant(a)?.atZone(zone)?.toLocalDate()
+    val y = parseInstant(b)?.atZone(zone)?.toLocalDate()
     return x == y
 }
+
+/** [LocalToday] のタイムゾーンで区切る版。端末のタイムゾーンが変わると、区切りも引き直される */
+@Composable
+fun dayLabel(iso: String): String = dayLabel(iso, LocalToday.current.zone)
+@Composable
+fun sameDay(a: String, b: String): Boolean = sameDay(a, b, LocalToday.current.zone)
 
 fun humanSize(bytes: Long): String = when {
     bytes < 1024 -> "${bytes}B"

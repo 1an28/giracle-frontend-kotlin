@@ -2856,3 +2856,20 @@
 - **既定のタイムゾーンは書き換えない (主のレビュー)**: 最初は受信側で `TimeZone.setDefault(null)` を呼んでいたが消した。AOSP の原文 (ActivityManagerService の `UPDATE_TIME_ZONE` が各プロセスの `updateTimeZone()` を呼び、`ActivityThread` が `TimeZone.setDefault(null)` を呼ぶ。main ブランチの原文を子セッションが読んだ) で、システムが既にしている。
   アプリ全体の既定を書き換える処理は、システムに任せる。ただし、その呼び出しとブロードキャストの届く順は原文から確かめられていない。受信が先なら古いタイムゾーンを読むが、次の `ON_START` で直る (見立て)。
 - **確かめていないこと**: 実機・エミュレータでの動き (本物の ACTION_DATE_CHANGED が届くか・寝ている間の挙動)。ホーム画面全体を動かしての確かめ (`rememberToday` 単体のテストだけ)。
+
+## D-139 メッセージ一覧・ピン・検索・受信箱の時刻も、日付が変わったときに書き換える (#271、子セッション、2026-12-18)
+
+- **きっかけ**: Issue #271。D-138 はホームの行だけを直し、`friendlyTime` (「今日なら時刻だけ」) などを残していた。
+- **確かめたこと (子セッションが、コードを読んだ)**: `friendlyTime` は組み立てのたびに `Instant.now()` を読む作りで、`shortTime` と同じ。`dayLabel`・`sameDay` は固定の日付で区切るので日付が変わっても古くならないが、
+  `ZoneId.systemDefault()` を直接読むので、端末のタイムゾーンを変えても区切りは引き直されない。
+- **判断**:
+  - `LocalToday` (`compositionLocalOf`) を足し、Root が `rememberToday()` を 1 回だけ読んで渡す。`friendlyTime`・`dayLabel`・`sameDay` に @Composable の版 (引数は今までと同じ) を足し、`LocalToday` を読ませた。
+    呼び出し側は変えていない。読んでいる所だけが、日付かタイムゾーンが変わったときに組み直される。行ごとのタイマーは持たない。
+  - 主の指示は「画面ごとに 1 回読んで渡す」だったが、画面ごとの引数渡しは MessageItem・ChannelScreen・ピン・検索・受信箱の 5 か所に引数を通す必要があるので、Root で 1 回にした (同じ効果で手間が小さい。判断は子セッション)。
+    ホームの行 (D-138) も、自前で読むのをやめて `LocalToday` を読む (受信の登録が 1 つで済む)。
+  - 純粋な版 (`friendlyTime(iso, today)`・`dayLabel(iso, zone)`・`sameDay(a, b, zone)`) を残し、テストで時計・タイムゾーンを差し替える。受信箱の日ごとの区分は、`remember` のキーにタイムゾーンを足した。
+  - `LocalToday` の既定は `Today.now()` (Root の外、たとえば画面だけを描くテストでは、その時の今日で固定)。
+- **確かめたこと (子セッション、JVM・Robolectric、`TodayTest`)**: `friendlyTime` が日付をまたぐと「時刻だけ」→「月日 時刻」→「年月日 時刻」に変わる / `sameDay`・`dayLabel` が、同じ時刻の組でもタイムゾーンで区切りが変わる /
+  `LocalToday` の値を変えると、読んでいる @Composable だけが 1 回組み直され、読んでいない兄弟は組み直されない (Reader 1→2 回、Other 1 のまま)。単体テスト全体の結果は下の報告のとおり。
+- **確かめていないこと**: 実機・エミュレータでの動き。メッセージ一覧 (`LazyColumn`) の全体を動かして、日付が変わった瞬間に見えている行だけが組み直されること (読んでいる行は、画面に出ている分に限られる見込みだが、動かしていない)。
+  Root が `today` を読むため、日付が変わるとき Root の `CompositionLocalProvider` の内側が組み直される範囲 (子が引数を変えなければ飛ばされる見込み) も、計測していない。

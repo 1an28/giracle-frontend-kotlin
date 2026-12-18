@@ -6,6 +6,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.giracle.android.ui.common.LocalToday
+import com.giracle.android.ui.common.dayLabel
+import com.giracle.android.ui.common.friendlyTime
+import com.giracle.android.ui.common.sameDay
 import com.giracle.android.ui.common.Today
 import com.giracle.android.ui.common.TodayClock
 import com.giracle.android.ui.common.millisUntilNextDay
@@ -85,4 +92,56 @@ class TodayTest {
         rule.waitForIdle()
         assertEquals(first.date.plusDays(1), seen.last().date)
     }
+
+    @Test fun friendlyTimeAndDayBoundaryFollowToday() {
+        val msg = "2026-12-18T10:30:00+09:00"
+        val d18 = Today.of(at("Asia/Tokyo", "2026-12-18T23:59:00+09:00"), tokyo)
+        val d19 = Today.of(at("Asia/Tokyo", "2026-12-19T00:01:00+09:00"), tokyo)
+        assertEquals("10:30", friendlyTime(msg, d18))
+        assertEquals("12/18 10:30", friendlyTime(msg, d19))
+        assertEquals("2026/12/18 10:30", friendlyTime(msg, Today.of(at("Asia/Tokyo", "2027-01-01T00:01:00+09:00"), tokyo)))
+        // 区切りはタイムゾーンで動く: UTC 14:30 と 15:30 は、UTC では同じ日、東京では別の日 (0 時をまたぐ)
+        val a = "2026-12-18T14:30:00Z"
+        val b = "2026-12-18T15:30:00Z"
+        assertEquals(false, sameDay(a, b, tokyo))
+        assertEquals(true, sameDay(a, b, ZoneId.of("UTC")))
+        assertEquals(dayLabel(a, tokyo) == dayLabel(b, tokyo), false)
+    }
+
+    @Test fun composableFriendlyTimeRecomposesOnlyReadersWhenTodayChanges() {
+        val msg = "2026-12-18T10:30:00+09:00"
+        var today by mutableStateOf(Today.of(at("Asia/Tokyo", "2026-12-18T12:00:00+09:00"), tokyo))
+        val readerRuns = Counter()
+        val otherRuns = Counter()
+        rule.setContent {
+            CompositionLocalProvider(LocalToday provides today) {
+                androidx.compose.foundation.layout.Column {
+                    Reader(msg, readerRuns)
+                    // 今日を読まない行は、日付が変わっても組み直されない
+                    Other(otherRuns)
+                }
+            }
+        }
+        rule.onNodeWithText("10:30").assertIsDisplayed()
+        assertEquals(1, otherRuns.n)
+        today = Today.of(at("Asia/Tokyo", "2026-12-19T00:01:00+09:00"), tokyo)
+        rule.waitForIdle()
+        rule.onNodeWithText("12/18 10:30").assertIsDisplayed()
+        assertEquals(2, readerRuns.n)
+        assertEquals(1, otherRuns.n)
+    }
 }
+
+@androidx.compose.runtime.Composable
+private fun Reader(iso: String, c: Counter) {
+    c.n++
+    Text(friendlyTime(iso))
+}
+
+@androidx.compose.runtime.Composable
+private fun Other(c: Counter) {
+    c.n++
+    Text("other")
+}
+
+private class Counter { var n = 0 }

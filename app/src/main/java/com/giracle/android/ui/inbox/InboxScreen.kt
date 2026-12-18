@@ -58,10 +58,11 @@ fun InboxScreen() {
     val channels by store.channels.collectAsStateWithLifecycle()
     var byChannel by rememberSaveable { mutableStateOf(false) }
 
-    val groups: List<Pair<String, List<InboxItem>>> = remember(inbox, byChannel, channels) {
+    val zone = com.giracle.android.ui.common.LocalToday.current.zone
+    val groups: List<Pair<String, List<InboxItem>>> = remember(inbox, byChannel, channels, zone) {
         val sorted = inbox.sortedByDescending { it.message.createdAt }
         if (byChannel) sorted.groupBy { it.message.channelId }.map { (id, l) -> ("#" + (channels.firstOrNull { it.id == id }?.name ?: "不明なチャンネル")) to l }
-        else sorted.groupBy { dayLabel(it.message.createdAt) }.toList()
+        else sorted.groupBy { dayLabel(it.message.createdAt, zone) }.toList()
     }
 
     SubScreen("通知", actions = {

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -80,3 +81,10 @@ fun rememberToday(): State<Today> {
     }
     return today
 }
+
+/**
+ * 画面の全体で共有する「今日」(D-139)。Root が [rememberToday] を 1 回だけ読んで渡す。
+ * 時刻の出し分けをする関数 ([friendlyTime]・[dayLabel]・[sameDay] の @Composable 版) がこれを読むので、呼ぶ側は何も渡さなくてよい。
+ * 日付かタイムゾーンが変わったときにだけ、読んでいる所が組み直される
+ */
+val LocalToday = compositionLocalOf { Today.now() }

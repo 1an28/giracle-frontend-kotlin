@@ -77,7 +77,6 @@ import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.TestTags
 import com.giracle.android.ui.common.Today
-import com.giracle.android.ui.common.rememberToday
 import com.giracle.android.ui.common.shortTime
 
 /**
@@ -130,8 +129,8 @@ fun HomeScreen(loading: Boolean, showConnection: Boolean = true) {
     var order by remember { mutableStateOf(graph.prefs.channelOrder) }
 
     val joinedIds = me?.channelJoin?.map { it.channelId }?.toSet() ?: emptySet()
-    // 行の時刻の「今日」。日付が変わったときだけ変わり、そのときに行が書き換わる (D-138)
-    val today by rememberToday()
+    // 行の時刻の「今日」。Root が 1 回だけ読んで渡す。日付が変わったときだけ変わり、そのときに行が書き換わる (D-138、D-139)
+    val today = com.giracle.android.ui.common.LocalToday.current
     val joined = remember(channels, joinedIds, order) {
         val byId = channels.filter { it.id in joinedIds }.associateBy { it.id }
         val ordered = order.mapNotNull { byId[it] }
