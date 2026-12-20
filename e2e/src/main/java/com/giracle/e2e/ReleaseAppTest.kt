@@ -109,23 +109,43 @@ class ReleaseAppTest {
         // 1〜3. まっさらな状態から起動し、ログインして通知の権限を許可する
         freshLogin()
 
-        // 3b. 新しい版の知らせ (#147、D-086)。R8 を通した配布版で、偽の応答 (e2e-run.sh) の JSON を読めて、ホームに出る。
-        //     閉じたら消える (後の操作の邪魔をしないよう、ここで閉じる)
+        // 3b. 新しい版の知らせ (#147、D-086、D-146)。R8 を通した配布版で、偽の応答 (e2e-run.sh) の JSON を読めて、ホームに出る。
+        //     ここでは閉じない (チャンネルの画面にも出ること・起動し直して前回のチャンネルが開いたときにも出ることを、続けて見る)
         if (updateVersion != null) {
-            val notice = wait(res("home.update_notice"), 20_000, "新しい版の知らせ")
+            val notice = wait(res("home.update_notice"), 20_000, "新しい版の知らせ (ホーム)")
             // 押せる行は文字をまとめて持つことがあるので、行そのものと中の要素の両方を見る
             val text = (listOf(notice.text) + notice.findObjects(By.textContains("v$updateVersion")).map { it.text })
                 .firstOrNull { it?.contains("v$updateVersion") == true }
             if (text == null) fail("新しい版の知らせに v$updateVersion が出ていない")
             shot("update_notice")
-            wait(res("home.update_dismiss"), 5_000, "知らせを閉じるボタン").click()
-            if (!device.wait(Until.gone(res("home.update_notice")), 5_000)) fail("閉じた新しい版の知らせが消えない")
-            Log.i(TAG, "E2E-RESULT update_notice=done text=$text")
         }
 
         // 4. チャンネルを開く
         findScrolling(res("home.channel:$channelId"), "確認用チャンネル").click()
         wait(res("screen.channel"), 10_000, "チャンネル画面")
+
+        // 4b. 新しい版の知らせは、チャンネルの画面 (1 ペイン) にも出る。アプリを止めて起動し直し、前回のチャンネルが開いたときにも出る (#282、D-146)。
+        //     チャンネルで閉じると、ホームでも出なくなる
+        if (updateVersion != null) {
+            wait(res("channel.update_notice"), 10_000, "新しい版の知らせ (チャンネル)")
+            shot("update_notice_channel")
+            device.pressHome()
+            SystemClock.sleep(1_000)
+            shell("am force-stop $pkg")
+            launch()
+            wait(res("screen.channel"), 20_000, "起動し直して開いた前回のチャンネル")
+            wait(res("channel.update_notice"), 20_000, "起動し直した後の新しい版の知らせ (チャンネル)")
+            shot("update_notice_relaunch")
+            wait(res("channel.update_dismiss"), 5_000, "知らせを閉じるボタン (チャンネル)").click()
+            if (!device.wait(Until.gone(res("channel.update_notice")), 5_000)) fail("閉じた新しい版の知らせがチャンネルから消えない")
+            device.pressBack()
+            wait(res("screen.home"), 10_000, "ホーム画面に戻る")
+            wait(res("home.channel:$channelId"), 10_000, "ホームのチャンネルの行")
+            if (device.findObject(res("home.update_notice")) != null) fail("チャンネルで閉じた新しい版の知らせが、ホームに残っている")
+            Log.i(TAG, "E2E-RESULT update_notice=done")
+            findScrolling(res("home.channel:$channelId"), "確認用チャンネル").click()
+            wait(res("screen.channel"), 10_000, "チャンネル画面")
+        }
 
         // 5. 送信: 画面に出て、サーバーにも届いている
         val sent = "送信テスト $suffix"

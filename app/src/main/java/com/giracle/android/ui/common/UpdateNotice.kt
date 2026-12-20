@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -22,10 +24,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.data.NewVersion
@@ -47,25 +52,67 @@ fun openReleasePage(ctx: Context, url: String?) {
     }
 }
 
-/** ホームの、新しい版の控えめな 1 行の知らせ (#147、D-086)。閉じたらその版では二度と出さない */
+/**
+ * 描画テスト用: null でなければ、状態 (`graph.updates`) を読まずにこの版の知らせを出す。
+ * debug ビルドでは新しい版の確認そのものが無効で、知らせの状態を外から入れる口が無いため (D-146)
+ */
+val LocalUpdateNoticePreview = staticCompositionLocalOf<NewVersion?> { null }
+
+/**
+ * 新しい版の知らせ (ホームとチャンネルの画面の上の帯のすぐ下、D-146)。
+ * 状態はここで読む (知らせを置く画面全体を、確認の状態が変わるたびに描き直さないため)。
+ * 押すとリリースのページを開き、× でその版の知らせを閉じる (ホームでもチャンネルでも出さなくなる)
+ */
 @Composable
-fun UpdateNoticeRow(v: NewVersion, onDismiss: () -> Unit) {
+fun UpdateNoticeSlot(tag: String, dismissTag: String) {
+    val preview = LocalUpdateNoticePreview.current
+    if (preview != null) {
+        UpdateNoticeBar(preview, tag, dismissTag, onOpen = {}, onDismiss = {})
+        return
+    }
+    val graph = LocalGraph.current
+    val updates = graph.updates
+    if (!updates.available) return
     val ctx = LocalContext.current
+    val s by updates.state.collectAsStateWithLifecycle()
+    val settings by graph.prefs.settings.collectAsStateWithLifecycle()
+    val v = updates.noticeFor(s, settings.checkUpdates) ?: return
+    UpdateNoticeBar(v, tag, dismissTag, onOpen = { openReleasePage(ctx, v.htmlUrl) }, onDismiss = { updates.dismiss(v.version) })
+}
+
+/**
+ * 知らせの見た目だけ (状態を持たない)。灰色の画面の中で目に入るよう、地は tertiary (青) にする (#282、D-146)。
+ * 文字とアイコンは onTertiary (WCAG の対比は明 5.17・暗 6.97。D-146)
+ */
+@Composable
+fun UpdateNoticeBar(v: NewVersion, tag: String, dismissTag: String, onOpen: () -> Unit, onDismiss: () -> Unit) {
+    val bg = MaterialTheme.colorScheme.tertiary
+    val fg = MaterialTheme.colorScheme.onTertiary
     Row(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
-            .testTag(TestTags.HOME_UPDATE_NOTICE)
-            .clickable(enabled = v.htmlUrl != null) { openReleasePage(ctx, v.htmlUrl) }
+        Modifier.fillMaxWidth().background(bg)
+            .testTag(tag)
+            .clickable(enabled = v.htmlUrl != null, onClick = onOpen)
+            .heightIn(min = 48.dp)
             .padding(start = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            "新しい版 v${v.version} があります",
-            Modifier.weight(1f).padding(vertical = 8.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        IconButton(onClick = onDismiss, modifier = Modifier.testTag(TestTags.HOME_UPDATE_DISMISS)) {
-            Icon(Icons.Default.Close, "この版の知らせを閉じる", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(Icons.Default.Refresh, null, Modifier.size(20.dp), tint = fg)
+        Column(Modifier.weight(1f).padding(start = 12.dp, top = 6.dp, bottom = 6.dp)) {
+            Text(
+                "新しい版 v${v.version} があります",
+                style = MaterialTheme.typography.bodyMedium, color = fg, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (v.htmlUrl != null) {
+                Text(
+                    "押すとリリースのページを開きます",
+                    style = MaterialTheme.typography.bodySmall, color = fg,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        IconButton(onClick = onDismiss, modifier = Modifier.testTag(dismissTag)) {
+            Icon(Icons.Default.Close, "この版の知らせを閉じる", tint = fg)
         }
     }
 }
@@ -109,7 +156,7 @@ fun UpdateSettingsSection(currentVersion: String) {
     }
     SwitchRow(
         "新しい版を確かめる", settings.checkUpdates,
-        "1 日に 1 回ほど、新しい版があるかを GitHub に問い合わせ、あればホームに知らせます。" +
+        "1 日に 1 回ほど、新しい版があるかを GitHub に問い合わせ、あればホームとチャンネルの画面に知らせます。" +
             "GitHub には、この端末の IP アドレスと問い合わせた時刻が伝わります",
         tag = TestTags.SETTINGS_CHECK_UPDATES,
     ) { v ->

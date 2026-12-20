@@ -182,10 +182,11 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
                 val contentInsets = if (failed) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier
                 androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().then(contentInsets)) {
                     // チャンネルの画面は、1 ペインと 2 ペインで描く場所が変わる。回転や折りたたみの開閉で切り替わっても
-                    // 作り直さず、スクロール位置などの状態ごと移すため、movableContentOf で包む (#39、D-032)
+                    // 作り直さず、スクロール位置などの状態ごと移すため、movableContentOf で包む (#39、D-032)。
+                    // 1 ペインかどうか (新しい版の知らせを出すか、D-146) も引数で渡す (lambda の外の値を取り込むと、remember で古い値が残る)
                     val channelKey = (screen as? Screen.Channel)?.channelId
                     val channelContent = remember(channelKey) {
-                        androidx.compose.runtime.movableContentOf { ch: String, msg: String? -> ChannelScreen(ch, msg) }
+                        androidx.compose.runtime.movableContentOf { ch: String, msg: String?, onePane: Boolean -> ChannelScreen(ch, msg, showUpdateNotice = onePane) }
                     }
                     // 幅の広い画面 (タブレット・折りたたみ・横画面) では、ホームとチャンネルを左右に並べる (#29、D-028)
                     val twoPane = maxWidth >= TWO_PANE_MIN_WIDTH && (screen is Screen.Home || screen is Screen.Channel)
@@ -200,7 +201,7 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
                                     androidx.compose.runtime.key(screen.stableKey()) {
                                         // 1 行が長くなりすぎないよう、読みやすい幅に抑える
                                         Box(Modifier.widthIn(max = CHANNEL_MAX_WIDTH).fillMaxSize().testTag(TestTags.SCREEN_CHANNEL)) {
-                                            channelContent(screen.channelId, screen.messageId)
+                                            channelContent(screen.channelId, screen.messageId, false)
                                         }
                                     }
                                 } else {
@@ -218,7 +219,7 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
                             Box(Modifier.fillMaxSize().testTag(screen.testTag())) {
                                 when (screen) {
                                     Screen.Home -> HomeScreen(loading = !p.ready && !failed, showConnection = !failed)
-                                    is Screen.Channel -> channelContent(screen.channelId, screen.messageId)
+                                    is Screen.Channel -> channelContent(screen.channelId, screen.messageId, true)
                                     is Screen.ChannelSettings -> ChannelSettingsScreen(screen.channelId)
                                     Screen.Inbox -> InboxScreen()
                                     is Screen.Search -> SearchScreen(screen.channelId, screen.userId)
