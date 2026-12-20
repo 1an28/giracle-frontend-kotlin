@@ -124,20 +124,20 @@ class ReleaseAppTest {
         findScrolling(res("home.channel:$channelId"), "確認用チャンネル").click()
         wait(res("screen.channel"), 10_000, "チャンネル画面")
 
-        // 4b. 新しい版の知らせは、チャンネルの画面 (1 ペイン) にも出る。アプリを止めて起動し直し、前回のチャンネルが開いたときにも出る (#282、D-146)。
-        //     チャンネルで閉じると、ホームでも出なくなる
+        // 4b. 新しい版の知らせは、どの画面でも一番上に出る (Root の 1 か所。tag はホームと同じ)。チャンネルの画面でも出て、
+        //     アプリを止めて起動し直し、前回のチャンネルが開いたときにも出る (#282、D-146)。チャンネルで閉じると、ホームに戻っても出ない
         if (updateVersion != null) {
-            wait(res("channel.update_notice"), 10_000, "新しい版の知らせ (チャンネル)")
+            wait(res("home.update_notice"), 10_000, "新しい版の知らせ (チャンネル)")
             shot("update_notice_channel")
             device.pressHome()
             SystemClock.sleep(1_000)
             shell("am force-stop $pkg")
             launch()
             wait(res("screen.channel"), 20_000, "起動し直して開いた前回のチャンネル")
-            wait(res("channel.update_notice"), 20_000, "起動し直した後の新しい版の知らせ (チャンネル)")
+            wait(res("home.update_notice"), 20_000, "起動し直した後の新しい版の知らせ (チャンネル)")
             shot("update_notice_relaunch")
-            wait(res("channel.update_dismiss"), 5_000, "知らせを閉じるボタン (チャンネル)").click()
-            if (!device.wait(Until.gone(res("channel.update_notice")), 5_000)) fail("閉じた新しい版の知らせがチャンネルから消えない")
+            wait(res("home.update_dismiss"), 5_000, "知らせを閉じるボタン (チャンネル)").click()
+            if (!device.wait(Until.gone(res("home.update_notice")), 5_000)) fail("閉じた新しい版の知らせが消えない (チャンネル)")
             device.pressBack()
             wait(res("screen.home"), 10_000, "ホーム画面に戻る")
             wait(res("home.channel:$channelId"), 10_000, "ホームのチャンネルの行")

@@ -9,10 +9,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
@@ -22,7 +24,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -59,37 +65,41 @@ fun openReleasePage(ctx: Context, url: String?) {
 val LocalUpdateNoticePreview = staticCompositionLocalOf<NewVersion?> { null }
 
 /**
- * 新しい版の知らせ (ホームとチャンネルの画面の上の帯のすぐ下、D-146)。
- * 状態はここで読む (知らせを置く画面全体を、確認の状態が変わるたびに描き直さないため)。
- * 押すとリリースのページを開き、× でその版の知らせを閉じる (ホームでもチャンネルでも出さなくなる)
+ * 今出す新しい版の知らせ (出さないなら null。D-146)。値は返す State を読んだところでだけ読まれ、
+ * 出す版が変わったときだけ読んだところが描き直される (確認の状態や設定が変わるたびではない)
  */
 @Composable
-fun UpdateNoticeSlot(tag: String, dismissTag: String) {
+fun rememberUpdateNotice(): State<NewVersion?> {
     val preview = LocalUpdateNoticePreview.current
-    if (preview != null) {
-        UpdateNoticeBar(preview, tag, dismissTag, onOpen = {}, onDismiss = {})
-        return
-    }
+    if (preview != null) return remember(preview) { mutableStateOf(preview) }
     val graph = LocalGraph.current
     val updates = graph.updates
-    if (!updates.available) return
-    val ctx = LocalContext.current
-    val s by updates.state.collectAsStateWithLifecycle()
-    val settings by graph.prefs.settings.collectAsStateWithLifecycle()
-    val v = updates.noticeFor(s, settings.checkUpdates) ?: return
-    UpdateNoticeBar(v, tag, dismissTag, onOpen = { openReleasePage(ctx, v.htmlUrl) }, onDismiss = { updates.dismiss(v.version) })
+    if (!updates.available) return remember { mutableStateOf(null) }
+    val s = updates.state.collectAsStateWithLifecycle()
+    val settings = graph.prefs.settings.collectAsStateWithLifecycle()
+    return remember(updates) { derivedStateOf { updates.noticeFor(s.value, settings.value.checkUpdates) } }
 }
 
 /**
- * 知らせの見た目だけ (状態を持たない)。灰色の画面の中で目に入るよう、地は tertiary (青) にする (#282、D-146)。
+ * 新しい版の知らせ (Root がどの画面でも一番上に出す。#282、D-146)。見た目だけで状態を持たない。
+ * 押すとリリースのページを開き、× でその版の知らせを閉じる。灰色の画面の中で目に入るよう、地は tertiary (青) にする。
  * 文字とアイコンは onTertiary (WCAG の対比は明 5.17・暗 6.97。D-146)
  */
 @Composable
-fun UpdateNoticeBar(v: NewVersion, tag: String, dismissTag: String, onOpen: () -> Unit, onDismiss: () -> Unit) {
+fun UpdateNoticeBar(
+    v: NewVersion,
+    tag: String,
+    dismissTag: String,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+    windowInsets: WindowInsets = WindowInsets(0),
+) {
     val bg = MaterialTheme.colorScheme.tertiary
     val fg = MaterialTheme.colorScheme.onTertiary
     Row(
+        // 画面の一番上に置くときは、状態バーの裏まで地を敷き、文字はその下から (windowInsets)
         Modifier.fillMaxWidth().background(bg)
+            .windowInsetsPadding(windowInsets)
             .testTag(tag)
             .clickable(enabled = v.htmlUrl != null, onClick = onOpen)
             .heightIn(min = 48.dp)
@@ -156,7 +166,7 @@ fun UpdateSettingsSection(currentVersion: String) {
     }
     SwitchRow(
         "新しい版を確かめる", settings.checkUpdates,
-        "1 日に 1 回ほど、新しい版があるかを GitHub に問い合わせ、あればホームとチャンネルの画面に知らせます。" +
+        "1 日に 1 回ほど、新しい版があるかを GitHub に問い合わせ、あればアプリの画面の上に知らせます。" +
             "GitHub には、この端末の IP アドレスと問い合わせた時刻が伝わります",
         tag = TestTags.SETTINGS_CHECK_UPDATES,
     ) { v ->

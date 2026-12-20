@@ -113,7 +113,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChannelScreen(channelId: String, jumpTo: String?, showUpdateNotice: Boolean = false) {
+fun ChannelScreen(channelId: String, jumpTo: String?) {
     val graph = LocalGraph.current
     val store = LocalStore.current
     val nav = LocalNavigator.current
@@ -450,8 +450,6 @@ fun ChannelScreen(channelId: String, jumpTo: String?, showUpdateNotice: Boolean 
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()).imePadding()) {
-            // 新しい版の知らせ (D-146)。起動すると前回のチャンネルが開くので、ここにも出す。2 ペインではホーム側に出ているので重ねない
-            if (showUpdateNotice) com.giracle.android.ui.common.UpdateNoticeSlot(TestTags.CHANNEL_UPDATE_NOTICE, TestTags.CHANNEL_UPDATE_DISMISS)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (!history.loaded) {
                     if (error != null) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {

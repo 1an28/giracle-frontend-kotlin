@@ -63,8 +63,6 @@ object TestTags {
     /** 新しい版の知らせ (#147)。押すとリリースのページを開く */
     const val HOME_UPDATE_NOTICE = "home.update_notice"
     const val HOME_UPDATE_DISMISS = "home.update_dismiss"
-    const val CHANNEL_UPDATE_NOTICE = "channel.update_notice"
-    const val CHANNEL_UPDATE_DISMISS = "channel.update_dismiss"
 
     // 通知 (受信箱) と検索
     fun inboxItem(messageId: String) = "inbox.item:$messageId"

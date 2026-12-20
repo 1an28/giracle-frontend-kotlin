@@ -153,79 +153,75 @@ fun HomeScreen(loading: Boolean, showConnection: Boolean = true) {
             )
         },
     ) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad)) {
-            // 新しい版の知らせ (D-146)。一覧の外に置き、一覧をスクロールしていても見えるようにする
-            com.giracle.android.ui.common.UpdateNoticeSlot(TestTags.HOME_UPDATE_NOTICE, TestTags.HOME_UPDATE_DISMISS)
-            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                item(key = "status", contentType = "status") {
-                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    // 切れてすぐには出さない (ちらつかせない)。チャンネルの画面と同じ知らせを使う (D-073)
-                    else if (showConnection) connection.label?.let { label ->
-                        Text(label, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp).testTag(TestTags.CONNECTION_NOTICE), style = MaterialTheme.typography.bodySmall)
+        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
+            item(key = "status", contentType = "status") {
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                // 切れてすぐには出さない (ちらつかせない)。チャンネルの画面と同じ知らせを使う (D-073)
+                else if (showConnection) connection.label?.let { label ->
+                    Text(label, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp).testTag(TestTags.CONNECTION_NOTICE), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            // 他のアプリから共有されたものがあるとき、送り先のチャンネルを選んでもらう (D-020)
+            PendingShare.content?.let { share ->
+                item(key = "share", contentType = "share") {
+                    Row(
+                        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(start = 16.dp)
+                            .testTag(TestTags.HOME_SHARE_BANNER),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "共有された${share.description}を送るチャンネルを選んでください",
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        TextButton(onClick = { PendingShare.content = null }) { Text("やめる") }
                     }
                 }
-                // 他のアプリから共有されたものがあるとき、送り先のチャンネルを選んでもらう (D-020)
-                PendingShare.content?.let { share ->
-                    item(key = "share", contentType = "share") {
-                        Row(
-                            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(start = 16.dp)
-                                .testTag(TestTags.HOME_SHARE_BANNER),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "共有された${share.description}を送るチャンネルを選んでください",
-                                Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                            TextButton(onClick = { PendingShare.content = null }) { Text("やめる") }
-                        }
-                    }
+            }
+            item(key = "online", contentType = "nav") {
+                NavRow(AppIcons.People, "オンライン: ${online.size} 人") { nav.push(Screen.Members) }
+            }
+            item(key = "inbox", contentType = "nav") {
+                NavRow(Icons.Default.Notifications, "通知", TestTags.HOME_INBOX, trailing = if (inbox.isNotEmpty()) inbox.size.toString() else null) { nav.push(Screen.Inbox) }
+            }
+            item(key = "browser", contentType = "nav") { NavRow(Icons.AutoMirrored.Filled.List, "チャンネル一覧", TestTags.HOME_CHANNEL_BROWSER) { nav.push(Screen.ChannelBrowser) } }
+            item(key = "members", contentType = "nav") { NavRow(AppIcons.People, "メンバー", TestTags.HOME_MEMBERS) { nav.push(Screen.Members) } }
+            if (canManage) item(key = "manage", contentType = "nav") { NavRow(AppIcons.Storage, "サーバー管理", TestTags.HOME_MANAGE_SERVER) { nav.push(Screen.ManageServer) } }
+            item(key = "hdr", contentType = "hdr") {
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("参加チャンネル", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { reorder = !reorder }, modifier = Modifier.testTag(TestTags.HOME_REORDER)) { Text(if (reorder) "完了" else "並べ替え") }
                 }
-                item(key = "online", contentType = "nav") {
-                    NavRow(AppIcons.People, "オンライン: ${online.size} 人") { nav.push(Screen.Members) }
+            }
+            if (joined.isEmpty() && !loading) {
+                item(key = "empty", contentType = "hdr") {
+                    Text("まだチャンネルに参加していません。「チャンネル一覧」から参加できます。", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                item(key = "inbox", contentType = "nav") {
-                    NavRow(Icons.Default.Notifications, "通知", TestTags.HOME_INBOX, trailing = if (inbox.isNotEmpty()) inbox.size.toString() else null) { nav.push(Screen.Inbox) }
-                }
-                item(key = "browser", contentType = "nav") { NavRow(Icons.AutoMirrored.Filled.List, "チャンネル一覧", TestTags.HOME_CHANNEL_BROWSER) { nav.push(Screen.ChannelBrowser) } }
-                item(key = "members", contentType = "nav") { NavRow(AppIcons.People, "メンバー", TestTags.HOME_MEMBERS) { nav.push(Screen.Members) } }
-                if (canManage) item(key = "manage", contentType = "nav") { NavRow(AppIcons.Storage, "サーバー管理", TestTags.HOME_MANAGE_SERVER) { nav.push(Screen.ManageServer) } }
-                item(key = "hdr", contentType = "hdr") {
-                    HorizontalDivider()
-                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("参加チャンネル", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { reorder = !reorder }, modifier = Modifier.testTag(TestTags.HOME_REORDER)) { Text(if (reorder) "完了" else "並べ替え") }
-                    }
-                }
-                if (joined.isEmpty() && !loading) {
-                    item(key = "empty", contentType = "hdr") {
-                        Text("まだチャンネルに参加していません。「チャンネル一覧」から参加できます。", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                items(joined, key = { it.id }, contentType = { "channel" }) { c ->
-                    ChannelRow(
-                        c, unread = hasNew[c.id] == true, muted = c.id in muted, reorder = reorder, today = today,
-                        // 2 ペイン (#29) で右に開いているチャンネル
-                        selected = (nav.current as? com.giracle.android.ui.Screen.Channel)?.channelId == c.id,
-                        onClick = {
-                            if (PendingShare.content != null) PendingShare.target = c.id
-                            nav.openChannel(c.id)
-                        },
-                        onMove = { delta ->
-                            // 今の並び (order の最新の値) から計算する。描き直しの前に続けて呼ばれても、古い並びを使わない
-                            val shown = joined.map { it.id }.toSet()
-                            val ids = (order.filter { it in shown } + joined.map { it.id }.filter { it !in order }).toMutableList()
-                            val i = ids.indexOf(c.id)
-                            val j = (i + delta).coerceIn(0, ids.lastIndex)
-                            if (i >= 0 && i != j) {
-                                ids.removeAt(i); ids.add(j, c.id)
-                                order = ids
-                                graph.prefs.channelOrder = ids
-                                true
-                            } else false
-                        },
-                    )
-                }
+            }
+            items(joined, key = { it.id }, contentType = { "channel" }) { c ->
+                ChannelRow(
+                    c, unread = hasNew[c.id] == true, muted = c.id in muted, reorder = reorder, today = today,
+                    // 2 ペイン (#29) で右に開いているチャンネル
+                    selected = (nav.current as? com.giracle.android.ui.Screen.Channel)?.channelId == c.id,
+                    onClick = {
+                        if (PendingShare.content != null) PendingShare.target = c.id
+                        nav.openChannel(c.id)
+                    },
+                    onMove = { delta ->
+                        // 今の並び (order の最新の値) から計算する。描き直しの前に続けて呼ばれても、古い並びを使わない
+                        val shown = joined.map { it.id }.toSet()
+                        val ids = (order.filter { it in shown } + joined.map { it.id }.filter { it !in order }).toMutableList()
+                        val i = ids.indexOf(c.id)
+                        val j = (i + delta).coerceIn(0, ids.lastIndex)
+                        if (i >= 0 && i != j) {
+                            ids.removeAt(i); ids.add(j, c.id)
+                            order = ids
+                            graph.prefs.channelOrder = ids
+                            true
+                        } else false
+                    },
+                )
             }
         }
     }

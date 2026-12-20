@@ -780,8 +780,8 @@ class UiScreenshotTest {
     }
 
     /**
-     * 新しい版の知らせ (#282、D-146)。ホームでは上の帯のすぐ下、1 ペインのチャンネルでも上の帯のすぐ下 (一覧より上) に出る。
-     * 明るい・暗いの両方で撮る
+     * 新しい版の知らせ (#282、D-146)。Root がどの画面でも一番上 (上の帯よりも上) に 1 つだけ出す。
+     * ホーム・チャンネル・設定で、明るい・暗いの両方で撮る
      */
     private fun updateNoticeShot(theme: String, suffix: String) {
         assumeTrue(server != null)
@@ -791,15 +791,19 @@ class UiScreenshotTest {
 
         startApp(updateNotice = NewVersion("9.9.9", "https://github.com/1an28/giracle-frontend-kotlin/releases/tag/v9.9.9"))
         waitTag(TestTags.homeChannel(ch))
-        waitTag(TestTags.HOME_UPDATE_NOTICE); shot("15_update_home_$suffix")
+        fun assertNoticeOnTop(screenTag: String) {
+            val notice = rule.onNodeWithTag(TestTags.HOME_UPDATE_NOTICE).fetchSemanticsNode().boundsInRoot
+            val screen = rule.onNodeWithTag(screenTag).fetchSemanticsNode().boundsInRoot
+            assertTrue("知らせ $notice が画面 $screen より上にある", notice.bottom <= screen.top + 0.5f)
+            assertTrue("知らせの高さが 48dp 以上 ($notice)", notice.height >= with(rule.density) { 48.dp.toPx() } - 0.5f)
+            assertEquals("知らせは 1 つだけ", 1, rule.onAllNodes(hasTestTag(TestTags.HOME_UPDATE_NOTICE)).fetchSemanticsNodes().size)
+        }
+        waitTag(TestTags.HOME_UPDATE_NOTICE); assertNoticeOnTop(TestTags.SCREEN_HOME); shot("15_update_home_$suffix")
         click(TestTags.homeChannel(ch))
-        waitTag(TestTags.message(m))
-        waitTag(TestTags.CHANNEL_UPDATE_NOTICE)
-        val notice = rule.onNodeWithTag(TestTags.CHANNEL_UPDATE_NOTICE).fetchSemanticsNode().boundsInRoot
-        val list = rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).fetchSemanticsNode().boundsInRoot
-        assertTrue("知らせ $notice が一覧 $list より上にある", notice.bottom <= list.top + 0.5f)
-        assertTrue("知らせの高さが 48dp 以上 ($notice)", notice.height >= with(rule.density) { 48.dp.toPx() } - 0.5f)
-        shot("16_update_channel_$suffix")
+        waitTag(TestTags.message(m)); assertNoticeOnTop(TestTags.SCREEN_CHANNEL); shot("16_update_channel_$suffix")
+        back(TestTags.SCREEN_HOME)
+        click(TestTags.HOME_SETTINGS); waitTag(TestTags.SCREEN_SETTINGS); assertNoticeOnTop(TestTags.SCREEN_SETTINGS)
+        shot("16b_update_settings_$suffix")
     }
 
     @Test fun updateNoticeLight() = updateNoticeShot("light", "light")
@@ -840,7 +844,7 @@ class UiScreenshotTest {
         val ch = newChannel("tablet")
         val msg = send(ch, "タブレットの 2 ペイン表示の確認")
 
-        // 新しい版の知らせは、2 ペインでは左のホームにだけ出す (チャンネル側には重ねない。D-146)
+        // 新しい版の知らせは、2 ペインでも画面の一番上に 1 つだけ出す (D-146)
         startApp(updateNotice = NewVersion("9.9.9", "https://github.com/1an28/giracle-frontend-kotlin/releases/tag/v9.9.9"))
         waitTag(TestTags.TWO_PANE_EMPTY)
         waitTag(TestTags.homeChannel(ch)); shot("10_tablet_home")
@@ -848,8 +852,10 @@ class UiScreenshotTest {
         waitTag(TestTags.message(msg))
         // チャンネルを開いても、左のホームは出たまま
         assertTrue(exists(hasTestTag(TestTags.SCREEN_HOME)))
-        assertTrue(exists(hasTestTag(TestTags.HOME_UPDATE_NOTICE)))
-        assertTrue(!exists(hasTestTag(TestTags.CHANNEL_UPDATE_NOTICE)))
+        assertEquals(1, rule.onAllNodes(hasTestTag(TestTags.HOME_UPDATE_NOTICE)).fetchSemanticsNodes().size)
+        val notice = rule.onNodeWithTag(TestTags.HOME_UPDATE_NOTICE).fetchSemanticsNode().boundsInRoot
+        val home = rule.onNodeWithTag(TestTags.SCREEN_HOME).fetchSemanticsNode().boundsInRoot
+        assertTrue("知らせ $notice が左右の両方にまたがる (画面の幅いっぱい)", notice.bottom <= home.top + 0.5f && notice.width > home.width * 2)
         shot("11_tablet_channel")
         back(TestTags.TWO_PANE_EMPTY)
     }
