@@ -20,6 +20,8 @@ private val Light = lightColorScheme(
     secondaryContainer = Color(0xFFF4F4F5),
     onSecondaryContainer = Color(0xFF18181B),
     tertiary = Color(0xFF2563EB),
+    // 新しい版の知らせ (D-146) の文字。tertiary の地の上で対比 5.17 (blue-600 の上の白)
+    onTertiary = Color(0xFFFFFFFF),
     background = Color(0xFFFFFFFF),
     onBackground = Color(0xFF18181B),
     surface = Color(0xFFFFFFFF),
@@ -51,6 +53,8 @@ private val Dark = darkColorScheme(
     secondaryContainer = Color(0xFF27272A),
     onSecondaryContainer = Color(0xFFFAFAFA),
     tertiary = Color(0xFF60A5FA),
+    // Material 3 の既定 (紫系) のままにしない。blue-400 の上の zinc-900 で対比 6.97 (D-146)
+    onTertiary = Color(0xFF18181B),
     background = Color(0xFF0A0A0A),
     onBackground = Color(0xFFFAFAFA),
     surface = Color(0xFF0A0A0A),

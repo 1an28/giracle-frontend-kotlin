@@ -112,6 +112,8 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
     val settings by graph.prefs.settings.collectAsStateWithLifecycle()
     val restored by store.restoredFromSnapshot.collectAsStateWithLifecycle()
     val loading by graph.loading.collectAsStateWithLifecycle()
+    // 値はここでは読まない (読むのは下の Column の中。D-146)
+    val updateNoticeState = com.giracle.android.ui.common.rememberUpdateNotice()
 
     // 通知の許可 (Android 13+)。初回ログイン時に 1 度だけ尋ねる
     var asked by rememberSaveable { mutableStateOf(false) }
@@ -176,10 +178,23 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
             if (failed && !restored) {
                 LoadError(p.error, loading = loading, onRetry = graph::retryLoad)
             } else androidx.compose.runtime.CompositionLocalProvider(com.giracle.android.ui.common.LocalLoadFailedBannerShown provides failed) { Column(Modifier.fillMaxSize()) {
-                if (failed) OfflineBanner(loading = loading, onRetry = graph::retryLoad)
+                // 新しい版の知らせ (#282、D-146)。どの画面でも一番上 (読み込みに失敗した帯よりも上) に 1 つだけ出す。
+                // 出すかどうかが変わったときだけ、ここが描き直される (確認の状態が変わるたびではない)
+                val updateNotice = updateNoticeState.value
+                if (updateNotice != null) {
+                    com.giracle.android.ui.common.UpdateNoticeBar(
+                        updateNotice, TestTags.HOME_UPDATE_NOTICE, TestTags.HOME_UPDATE_DISMISS,
+                        onOpen = { com.giracle.android.ui.common.openReleasePage(ctx, updateNotice.htmlUrl) },
+                        onDismiss = { graph.updates.dismiss(updateNotice.version) },
+                        windowInsets = WindowInsets.statusBars,
+                    )
+                }
+                // 知らせが上の余白 (状態バー) を受け持ったら、下の帯と画面が二重に空けないようにする
+                val belowNotice = if (updateNotice != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier
+                if (failed) Box(belowNotice) { OfflineBanner(loading = loading, onRetry = graph::retryLoad) }
                 val screen = nav.current
                 // 帯が上の余白 (状態バー) を受け持つので、下の画面の上の帯 (TopAppBar) が二重に空けないようにする
-                val contentInsets = if (failed) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier
+                val contentInsets = if (failed || updateNotice != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier
                 androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().then(contentInsets)) {
                     // チャンネルの画面は、1 ペインと 2 ペインで描く場所が変わる。回転や折りたたみの開閉で切り替わっても
                     // 作り直さず、スクロール位置などの状態ごと移すため、movableContentOf で包む (#39、D-032)

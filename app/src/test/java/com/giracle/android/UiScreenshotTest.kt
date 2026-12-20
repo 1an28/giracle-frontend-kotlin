@@ -35,6 +35,12 @@ import com.giracle.android.data.net.UploadFile
 import com.giracle.android.data.net.buildOkHttp
 import com.giracle.android.ui.Root
 import com.giracle.android.ui.common.TestTags
+import com.giracle.android.ui.common.LocalUpdateNoticePreview
+import com.giracle.android.ui.common.UpdateNoticeBar
+import com.giracle.android.data.NewVersion
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -117,16 +123,22 @@ class UiScreenshotTest {
         }
     }
 
-    private fun startApp(size: androidx.compose.runtime.State<androidx.compose.ui.unit.DpSize>? = null) {
+    /** [updateNotice] を渡すと、新しい版の知らせをその版で出す (debug では確認そのものが無効なので、外から入れる。D-146) */
+    private fun startApp(
+        size: androidx.compose.runtime.State<androidx.compose.ui.unit.DpSize>? = null,
+        updateNotice: NewVersion? = null,
+    ) {
         val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
         graph.setServer(server!!, false)
         graph.prefs.lastChannelId = null // 前回のチャンネルを自動で開かないようにする
         graph.setForeground(true) // Robolectric では前面への切り替えが届かないことがあるので、明示する
         runBlocking { graph.signIn(adminUser, adminPass) }
         rule.setContent {
-            if (size == null) Root(graph, mutableStateOf(null))
-            else androidx.compose.ui.test.DeviceConfigurationOverride(androidx.compose.ui.test.DeviceConfigurationOverride.ForcedSize(size.value)) {
-                Root(graph, mutableStateOf(null))
+            androidx.compose.runtime.CompositionLocalProvider(LocalUpdateNoticePreview provides updateNotice) {
+                if (size == null) Root(graph, mutableStateOf(null))
+                else androidx.compose.ui.test.DeviceConfigurationOverride(androidx.compose.ui.test.DeviceConfigurationOverride.ForcedSize(size.value)) {
+                    Root(graph, mutableStateOf(null))
+                }
             }
         }
     }
@@ -767,19 +779,83 @@ class UiScreenshotTest {
         waitTag(TestTags.message(m)); shot("11_font2_channel")
     }
 
+    /**
+     * 新しい版の知らせ (#282、D-146)。Root がどの画面でも一番上 (上の帯よりも上) に 1 つだけ出す。
+     * ホーム・チャンネル・設定で、明るい・暗いの両方で撮る
+     */
+    private fun updateNoticeShot(theme: String, suffix: String) {
+        assumeTrue(server != null)
+        val ch = newChannel("update")
+        val m = send(ch, "新しい版の知らせの位置の確認")
+        ApplicationProvider.getApplicationContext<GiracleApp>().graph.prefs.updateSettings { it.copy(theme = theme) }
+
+        startApp(updateNotice = NewVersion("9.9.9", "https://github.com/1an28/giracle-frontend-kotlin/releases/tag/v9.9.9"))
+        waitTag(TestTags.homeChannel(ch))
+        fun assertNoticeOnTop(screenTag: String) {
+            val notice = rule.onNodeWithTag(TestTags.HOME_UPDATE_NOTICE).fetchSemanticsNode().boundsInRoot
+            val screen = rule.onNodeWithTag(screenTag).fetchSemanticsNode().boundsInRoot
+            assertTrue("知らせ $notice が画面 $screen より上にある", notice.bottom <= screen.top + 0.5f)
+            assertTrue("知らせの高さが 48dp 以上 ($notice)", notice.height >= with(rule.density) { 48.dp.toPx() } - 0.5f)
+            assertEquals("知らせは 1 つだけ", 1, rule.onAllNodes(hasTestTag(TestTags.HOME_UPDATE_NOTICE)).fetchSemanticsNodes().size)
+        }
+        waitTag(TestTags.HOME_UPDATE_NOTICE); assertNoticeOnTop(TestTags.SCREEN_HOME); shot("15_update_home_$suffix")
+        click(TestTags.homeChannel(ch))
+        waitTag(TestTags.message(m)); assertNoticeOnTop(TestTags.SCREEN_CHANNEL); shot("16_update_channel_$suffix")
+        back(TestTags.SCREEN_HOME)
+        click(TestTags.HOME_SETTINGS); waitTag(TestTags.SCREEN_SETTINGS); assertNoticeOnTop(TestTags.SCREEN_SETTINGS)
+        shot("16b_update_settings_$suffix")
+    }
+
+    @Test fun updateNoticeLight() = updateNoticeShot("light", "light")
+    @Test fun updateNoticeDark() = updateNoticeShot("dark", "dark")
+
+    /** 知らせの Composable そのもの (リンクあり・なし) を、明るい・暗いで並べて撮る (#282、D-146)。サーバーは要らない */
+    @Test fun updateNoticeBarVariants() {
+        val link = NewVersion("9.9.9", "https://github.com/1an28/giracle-frontend-kotlin/releases/tag/v9.9.9")
+        val noLink = NewVersion("10.0.0", null)
+        rule.setContent {
+            androidx.compose.foundation.layout.Column {
+                for (theme in listOf("light", "dark")) {
+                    com.giracle.android.ui.theme.GiracleTheme(theme = theme) {
+                        androidx.compose.material3.Surface {
+                            androidx.compose.foundation.layout.Column(Modifier.padding(vertical = 8.dp)) {
+                                UpdateNoticeBar(link, "bar.link.$theme", "bar.link.dismiss.$theme", {}, {})
+                                androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
+                                UpdateNoticeBar(noLink, "bar.nolink.$theme", "bar.nolink.dismiss.$theme", {}, {})
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        waitTag("bar.nolink.dark")
+        // リンクの無いときは 2 行目 (押すと開く案内) を出さない
+        // (押せる行は中の文字をまとめて持つので、まとめる前の木で探す)
+        fun hint(tag: String) = rule.onAllNodes(hasText("押すとリリースのページを開きます") and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
+            .fetchSemanticsNodes().isNotEmpty()
+        assertTrue(hint("bar.link.light") && hint("bar.link.dark"))
+        assertTrue(!hint("bar.nolink.light") && !hint("bar.nolink.dark"))
+        shot("17_update_bar_variants")
+    }
+
     /** 幅の広い画面では、ホームとチャンネルを左右に並べる (#29) */
     @Test @Config(qualifiers = "w1024dp-h768dp-mdpi") fun tabletTwoPane() {
         assumeTrue(server != null)
         val ch = newChannel("tablet")
         val msg = send(ch, "タブレットの 2 ペイン表示の確認")
 
-        startApp()
+        // 新しい版の知らせは、2 ペインでも画面の一番上に 1 つだけ出す (D-146)
+        startApp(updateNotice = NewVersion("9.9.9", "https://github.com/1an28/giracle-frontend-kotlin/releases/tag/v9.9.9"))
         waitTag(TestTags.TWO_PANE_EMPTY)
         waitTag(TestTags.homeChannel(ch)); shot("10_tablet_home")
         click(TestTags.homeChannel(ch))
         waitTag(TestTags.message(msg))
         // チャンネルを開いても、左のホームは出たまま
         assertTrue(exists(hasTestTag(TestTags.SCREEN_HOME)))
+        assertEquals(1, rule.onAllNodes(hasTestTag(TestTags.HOME_UPDATE_NOTICE)).fetchSemanticsNodes().size)
+        val notice = rule.onNodeWithTag(TestTags.HOME_UPDATE_NOTICE).fetchSemanticsNode().boundsInRoot
+        val home = rule.onNodeWithTag(TestTags.SCREEN_HOME).fetchSemanticsNode().boundsInRoot
+        assertTrue("知らせ $notice が左右の両方にまたがる (画面の幅いっぱい)", notice.bottom <= home.top + 0.5f && notice.width > home.width * 2)
         shot("11_tablet_channel")
         back(TestTags.TWO_PANE_EMPTY)
     }
