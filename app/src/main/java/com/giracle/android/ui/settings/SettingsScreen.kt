@@ -162,7 +162,7 @@ private fun ColumnScope.ProfileTab() {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) { u.roleLink.mapNotNull { roles[it.roleId] }.forEach { RoleChip(it) } }
         }
     }
-    // 大きい文字では横に収まらないので折り返す (D-148)
+    // 大きい文字では横に収まらないので折り返す (D-149)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { pickIcon.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("アイコンを変更") }
         OutlinedButton(onClick = { pickBanner.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("バナーを変更") }

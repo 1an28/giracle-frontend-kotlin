@@ -246,11 +246,14 @@ class ReleaseAppTest {
         shot("keep_connection")
         waitFor("前面サービスが動く", 15_000) { shell("dumpsys activity services $pkg").contains("isForeground=true") }
         assertAlive("常時接続を ON にした後")
+        recordMemory("fg")
 
         device.pressHome()
         SystemClock.sleep(5_000)
         assertAlive("常時接続のまま背面に回した後")
         assertTrue("背面で前面サービスが止まった", shell("dumpsys activity services $pkg").contains("isForeground=true"))
+        // 見える画面が無く前面サービスだけのプロセスは、Android 18 でメモリの限度の対象になる (D-148)
+        recordMemory("bg")
         val mention = "通知テスト @<${admin.userId}> $suffix"
         bob.send(channelId, mention)
         device.openNotification()
@@ -260,6 +263,7 @@ class ReleaseAppTest {
         if (n == null) fail("常時接続で背面にいるときのメンションが通知されない")
         device.pressBack()
         assertAlive("通知を受けた後")
+        recordMemory("bg_after_notify")
 
         // 9. プッシュ通知 (D-019): ログイン後に自動で有効になり (配信アプリが無いので Google Play 開発者サービス経由)、
         //    アプリのプロセスが無い状態でも、サーバーの Web Push が FCM 経由で届いて通知になる
@@ -1486,6 +1490,27 @@ class ReleaseAppTest {
     }
 
     private fun shell(cmd: String): String = device.executeShellCommand(cmd).also { Log.d(TAG, "$ $cmd\n" + it.take(300)) }
+
+    /**
+     * アプリのプロセスのメモリを記録する (D-148)。全文は screenshots/mem-<名前>-*.txt (CI の成果物)、要約は E2E-RESULT memory の 1 行。
+     * Limit の行は Android 18 の dumpsys meminfo に出るとされる行 (出なければ none)。am memory-limiter は Android 18 からのコマンド
+     */
+    private fun recordMemory(name: String) {
+        runCatching {
+            val meminfo = device.executeShellCommand("dumpsys meminfo $pkg")
+            val limiter = device.executeShellCommand("am memory-limiter status")
+            val oom = device.executeShellCommand("dumpsys activity processes $pkg")
+            File(shots, "mem-$name-meminfo.txt").writeText(meminfo)
+            File(shots, "mem-$name-limiter.txt").writeText(limiter)
+            File(shots, "mem-$name-processes.txt").writeText(oom)
+            fun total(label: String) = Regex("$label:\\s+(\\d+)").find(meminfo)?.groupValues?.get(1) ?: "?"
+            val limit = meminfo.lineSequence().filter { it.contains("limit", ignoreCase = true) }.joinToString(" | ") { it.trim() }
+            val procState = Regex("procState=\\S+|curProcState=\\S+").findAll(oom).map { it.value }.distinct().joinToString(",")
+            Log.i(TAG, "E2E-RESULT memory state=$name sdk=${android.os.Build.VERSION.SDK_INT} release=${android.os.Build.VERSION.RELEASE} pss_kb=${total("TOTAL PSS")} " +
+                "rss_kb=${total("TOTAL RSS")} swap_kb=${total("TOTAL SWAP PSS")} proc=${procState.ifEmpty { "?" }} " +
+                "limit=${limit.ifEmpty { "none" }.visible()} limiter=${limiter.trim().take(300).visible()}")
+        }.onFailure { Log.w(TAG, "E2E-RESULT memory state=$name error=${it.message?.visible()}") }
+    }
 
     private fun shot(name: String) {
         runCatching { device.takeScreenshot(File(shots, "%02d-%s.png".format(step++, name))) }

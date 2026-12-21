@@ -767,7 +767,7 @@ class UiScreenshotTest {
     @Test fun systemMessageFont2() = systemMessageShot(2f, "13_sysmsg_font2")
 
     /**
-     * 大きい文字・暗い配色で、主な画面を一通り描く (D-148)。e2e の accessibilityScan (ATF) は切れ・重なりを見ないので、ここで画面を目で見る。
+     * 大きい文字・暗い配色で、主な画面を一通り描く (D-149)。e2e の accessibilityScan (ATF) は切れ・重なりを見ないので、ここで画面を目で見る。
      * 端末の文字の大きさ [fontScale]、アプリの配色 [theme]
      */
     private fun a11yWalk(fontScale: Float, theme: String, prefix: String) {

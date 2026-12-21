@@ -185,7 +185,7 @@ private fun OldFilesCleanup(onDeleted: () -> Unit) {
     var running by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(false) }
     Text("古いファイルを削除 (送られてから経った日数)", style = MaterialTheme.typography.titleSmall)
-    // 大きい文字では横に収まらないので折り返す (D-148)
+    // 大きい文字では横に収まらないので折り返す (D-149)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OLD_FILE_DAYS.forEach { d -> FilterChip(days == d, { days = d; hasMore = false }, label = { Text("$d 日") }) }
     }

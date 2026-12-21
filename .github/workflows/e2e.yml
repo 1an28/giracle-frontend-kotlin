@@ -15,10 +15,22 @@ on:
       - "docs/**"
       - "releases/notes/**"
       - "**/*.md"
+  # 手動実行では、API とシステムイメージの種類を選べる (ベータの Android を試すため。ふだんの matrix には入れない、D-148)。
+  # 例: api=38.0-beta2 target=google_apis_ps16k (Android 18 Beta 2。ベータは 16KB ページの google_apis_ps16k しか無い)
   workflow_dispatch:
+    inputs:
+      api:
+        description: "API レベル (sdkmanager の system-images;android-<これ>)。空ならふだんと同じ 35 と 37.0"
+        required: false
+        default: ""
+      target:
+        description: "システムイメージの種類 (google_apis / google_apis_ps16k など)"
+        required: false
+        default: "google_apis"
 
 concurrency:
-  group: e2e-${{ github.ref }}
+  # 手動実行で API を変えた回どうしが打ち消し合わないよう、入力も入れる
+  group: e2e-${{ github.ref }}-${{ inputs.api }}-${{ inputs.target }}
   cancel-in-progress: true
 
 jobs:
@@ -27,8 +39,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: ["35", "37.0"]
-    name: e2e (API ${{ matrix.api }})
+        api: ${{ fromJSON(inputs.api && format('["{0}"]', inputs.api) || '["35", "37.0"]') }}
+    name: e2e (API ${{ matrix.api }}${{ inputs.target && inputs.target != 'google_apis' && format(' {0}', inputs.target) || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -71,6 +83,7 @@ jobs:
         timeout-minutes: 15
         env:
           API: ${{ matrix.api }}
+          TARGET: ${{ inputs.target || 'google_apis' }}
         run: .github/scripts/emulator-start.sh
       - name: Run e2e
         timeout-minutes: 20
@@ -80,7 +93,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: e2e-api${{ matrix.api }}
+          name: e2e-api${{ matrix.api }}${{ inputs.target && inputs.target != 'google_apis' && format('-{0}', inputs.target) || '' }}
           path: |
             e2e-out/
             app/build/outputs/mapping/release/mapping.txt
