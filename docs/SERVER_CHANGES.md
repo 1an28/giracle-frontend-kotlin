@@ -19,6 +19,7 @@ Android ネイティブアプリ (Giracle Native) を作るなかで分かった
 | S-7 | 相談 | プッシュの中身に送信者の userId とチャンネル名を入れる | あると助かる (無くてもアプリで作れる) | [#26](https://github.com/1an28/giracle-frontend-kotlin/issues/26) |
 | S-8 | 相談 | 送信の重複を防ぐため、送信にクライアントが付ける ID を受け付ける | 急がない | [#30](https://github.com/1an28/giracle-frontend-kotlin/issues/30) |
 | S-9 | 相談 | メンション・返信のプッシュを Urgency: high で送る (待機中の Android に遅れず届くか) | 相談したい (エミュレータでは、今の送り方 (normal) は待機が明けるまで届かなかった。D-102。本番の遅れ #192 の原因かは未確認) | [#122](https://github.com/1an28/giracle-frontend-kotlin/issues/122)・[#192](https://github.com/1an28/giracle-frontend-kotlin/issues/192) |
+| S-11 | 相談 | 既読の時刻を前に戻せるようにする (「未読にする」) | 急がない (無くても困らない) | - |
 | S-4 | 情報 | そのほか気づいたこと | 対応不要 | - |
 
 ### 話すときのチェックリスト
@@ -241,6 +242,19 @@ S-3 や S-5 のように入口が増えたとき、アプリは「このサー�
 - A. アイコンを変えたら `user::ProfileUpdate` (またはアイコン用のシグナル) を送る。クライアントはそれを見て読み直せる
 - B. ユーザー情報にアイコンの版 (更新時刻など) を入れ、クライアントは URL に `?v=` として付ける。URL が替わるので `immutable` のままでよい
 - C. 今のまま (アプリは取り直しで対応済み)
+
+---
+
+## S-11 既読の時刻を前に戻せるようにする (「未読にする」) (相談・急がない)
+
+`POST /message/read-time/update` は、今の既読の時刻より前の時刻を渡すと 400 (`Read time is already newer`) を返す
+(`message.service.ts` の `UpdateReadTime`。backend `b31b687` の原文を主セッションが読んだ。2026-12-21。送って確かめてはいない)。
+そのため、読んだメッセージを「あとで読む」ために未読へ戻す機能 (Slack は「Mark a message as unread」を Option/Alt + クリックで持つ。Slack の help の
+「View all your unread messages」のショートカットの表で確かめた) は、クライアントだけでは作れない。
+
+- A. `read-time/update` に、前に戻すことを許す指定 (例: `allowRewind: true`) を足す。戻したときも `message::ReadTimeUpdated` を送れば、ほかの端末も合わせられる
+- B. 「未読にする」専用の窓口を足す (メッセージの ID を受け、その直前の時刻にする)
+- C. 今のまま。利用者から欲しいと言われてから考える
 
 ---
 
