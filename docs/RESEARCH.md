@@ -584,3 +584,38 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
   - Coil は画像の取得にアプリの OkHttp を使い (`GiracleApp.kt` の `OkHttpNetworkFetcherFactory(callFactory = { graph.http })`)、その OkHttp には 64MB の cache が付いている (`AppGraph.kt` の `buildOkHttp(prefs, File(cacheDir, "http"))`、`Http.kt` の `okhttp3.Cache`)
 - 分かったこと: `private` に変わっても、Coil の disk cache にも OkHttp の cache にも置かれる。アプリの側で直すことは無い
 - 確かめていないこと: 実機で 2 回目の表示が通信なしで出るか (動かしていない)
+
+## 2026-12-21
+
+### Android 18 の動作変更は、このアプリのどこに当たるか
+
+入り口: ROADMAP の「Android の新しい版の動作変更」は Android 17 (2026-11-13) で止まっていた。「次の版はまだ先」と思い込んでいたが、
+確かめると Android 18 の Beta 1 (2026-12-03)・Beta 2 (2026-12-17) が出ていた。
+
+- 読んだこと (2026-12-21、主セッションが web-fetch の補助のエージェントに developer.android.com の behavior-changes-all・behavior-changes-18・release-notes・get を取らせ、その抜粋と要約を読んだ。
+  主は原文を直接は見ていない。前の 2 つは同じ文書が返り、前半およそ 4 万字だけが原文の抜粋で、後半はエージェントの要約。release-notes は全文が取れた、とエージェントは報告した):
+  - すべてのアプリ (targetSdk に関わらず): 「Elevated process memory limits」。見える画面が無いプロセスで、foreground service の型 `specialUse`・`dataSync` などが対象
+    (見える Activity・分割画面・PiP・開いた Bubble があるプロセスは外れる。通知が数えられるかは書かれていない)。
+    超えてもすぐには終わらず、猶予の後にページの回収と zRAM への追い出しをされる。`ApplicationExitInfo.REASON_MEMORY_LIMITER` で終わることもある。
+    値は端末の RAM で決まり、ページに数値は無い。`adb shell am memory-limiter status`・`dumpsys meminfo` の Limit の行で見る。ベータの間に段階を追って効く
+  - targetSdk 38 から: `ACTION_SEND`・`ACTION_SEND_MULTIPLE` の `EXTRA_STREAM` に、URI の読む許可が自動で付かなくなる (`FLAG_GRANT_READ_URI_PERMISSION` を自分で付ける)。
+    値ベースのクラス (`Integer` など) での `synchronized` が許されなくなる。WebView の `getAllowContentAccess()` の既定が false になる。Camera1 の `open()` が失敗する。
+    写真の選択で位置の情報が既定で消される。このうち URI の許可は、behavior-changes のページでは要約の部分にあり、release-notes ではエージェントが原文として引用した
+  - Beta 1 の既知の不具合に、通知の欄での返信 (メディアの通知が出ているとき、送った文が切れる) があり、Beta 2 で直ったとある
+  - エミュレータの画像: Google の sys-img の一覧 (`sys-img2-3.xml`) に `system-images;android-38.0-beta2;google_apis_ps16k;x86_64` がある (一覧を読んだ。動かしてはいない)
+- 確かめたこと (主セッションがコードを grep した): 常時接続モードの service は `specialUse` (AndroidManifest.xml)。添付の共有の送り出し (`ShareFiles.kt`) は
+  `FLAG_GRANT_READ_URI_PERMISSION` を付けている。`synchronized` は Map・LruCache などに対してで、値ベースのクラスではない。WebView・Camera1 は使っていない。
+  写真の選択 (`PickVisualMedia`) で `setRequireOriginal` は使っていない
+- 見立て: targetSdk 38 で当たる変更は、今のコードでは直すところが見当たらない。気をつけるのは、すべてのアプリに当たるメモリの制限で、常時接続モードで画面を閉じているときに当たりうる
+  (このアプリのそのときのメモリの量はまだ測っていない)
+- 次: 子セッションが Android 18 Beta 2 のエミュレータで e2e を回し、常時接続モードのメモリを測る (2026-12-21 に依頼)
+
+### 「未読にする」は作れるか
+
+入り口: 世界的に良いとされるチャットアプリには、読んだものを未読に戻す機能がある。このアプリにも Web 版にも無いのは、要らないからか、作れないからか。
+
+- 確かめたこと (2026-12-21、主セッション): Slack の help「View all your unread messages」のショートカットの表に「Mark a message as unread」(Option/Alt + クリック) がある (web-fetch のエージェントが引いた原文の行を読んだ)。
+  backend `b31b687` の `UpdateReadTime` (`message.service.ts`) は、今の既読の時刻より前の時刻を 400 で断る (原文を読んだ。送って確かめてはいない)
+- 分かったこと: 端末をまたいで揃う形は、クライアントだけでは作れない。Web 版もこのアプリも、受けた既読の時刻が前に戻っていても未読には戻さない (コードを読んだ)。
+  サーバーへの相談として docs/SERVER_CHANGES.md の S-11 に選択肢を書いた (レビュー役の指摘で、端末の中だけで持つ案を足した)
+- 確かめていないこと: Discord・Telegram・WhatsApp の公式の説明 (Discord は掲示板の投稿しか見つからず、Telegram の FAQ に記述は無く、WhatsApp の FAQ は取得できなかった)
