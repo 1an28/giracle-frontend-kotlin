@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -184,7 +185,8 @@ private fun OldFilesCleanup(onDeleted: () -> Unit) {
     var running by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(false) }
     Text("古いファイルを削除 (送られてから経った日数)", style = MaterialTheme.typography.titleSmall)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    // 大きい文字では横に収まらないので折り返す (D-149)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OLD_FILE_DAYS.forEach { d -> FilterChip(days == d, { days = d; hasMore = false }, label = { Text("$d 日") }) }
     }
     OutlinedButton(
@@ -236,7 +238,7 @@ private fun ColumnScope.InviteTab() {
     LaunchedEffect(reload) { invites.clear(); invites.addAll(runCatching { graph.api.invites() }.getOrDefault(emptyList())) }
     OutlinedTextField(code, { code = it }, label = { Text("招待コード") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     OutlinedTextField(max, { max = it.filter(Char::isDigit) }, label = { Text("最大使用回数 (空なら無制限)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { code = java.util.UUID.randomUUID().toString().take(8) }) { Text("ランダム生成") }
         Button(enabled = code.isNotBlank(), onClick = { act { graph.api.createInvite(code.trim(), max.toIntOrNull()); code = ""; max = "" } }) { Text("作成") }
     }
@@ -375,7 +377,7 @@ private fun ColumnScope.LogTab() {
         if (reset) logs.clear()
         logs.addAll(got); moreLogs = got.size >= 50
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(type == null, { type = null }, label = { Text("すべて") })
         FilterChip(type == "success", { type = "success" }, label = { Text("成功") })
         FilterChip(type == "error", { type = "error" }, label = { Text("エラー") })

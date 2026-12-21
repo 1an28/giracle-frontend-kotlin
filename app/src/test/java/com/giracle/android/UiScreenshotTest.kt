@@ -26,6 +26,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -766,6 +767,44 @@ class UiScreenshotTest {
 
     @Test fun systemMessageFont1() = systemMessageShot(1f, "12_sysmsg_font1")
     @Test fun systemMessageFont2() = systemMessageShot(2f, "13_sysmsg_font2")
+
+    /**
+     * 大きい文字・暗い配色で、主な画面を一通り描く (D-149)。e2e の accessibilityScan (ATF) は切れ・重なりを見ないので、ここで画面を目で見る。
+     * 端末の文字の大きさ [fontScale]、アプリの配色 [theme]
+     */
+    private fun a11yWalk(fontScale: Float, theme: String, prefix: String) {
+        assumeTrue(server != null)
+        org.robolectric.RuntimeEnvironment.setFontScale(fontScale)
+        ApplicationProvider.getApplicationContext<GiracleApp>().graph.prefs.updateSettings { it.copy(theme = theme) }
+        val ch = newChannel("a11y")
+        val m = send(ch, "大きい文字の確認です。長めの本文が折り返しても切れないか見ます")
+        send(ch, "続けて送った短い行")
+        runBlocking { fixture.react(m, ch, "thumbsup") }
+
+        startApp()
+        waitTag(TestTags.homeChannel(ch)); shot("${prefix}_01_home")
+        click(TestTags.homeChannel(ch))
+        waitTag(TestTags.message(m)); shot("${prefix}_02_channel")
+        rule.onNodeWithTag(TestTags.message(m)).performSemanticsAction(SemanticsActions.OnLongClick)
+        waitTag(TestTags.MESSAGE_ACTIONS); shot("${prefix}_03_actions")
+        click(TestTags.MESSAGE_ACTIONS_EMOJI_PICKER)
+        waitTag(TestTags.EMOJI_PICKER); shot("${prefix}_04_emoji")
+        back(TestTags.SCREEN_HOME)
+        click(TestTags.HOME_INBOX); waitTag(TestTags.SCREEN_INBOX); shot("${prefix}_05_inbox")
+        back(TestTags.SCREEN_HOME)
+        click(TestTags.HOME_MANAGE_SERVER); waitTag(TestTags.SCREEN_MANAGE_SERVER); shot("${prefix}_06_manage")
+        back(TestTags.SCREEN_HOME)
+        click(TestTags.HOME_SETTINGS); waitTag(TestTags.SCREEN_SETTINGS); shot("${prefix}_07_settings")
+        listOf("表示", "チャット", "通知", "セッション", "Bot", "このアプリ").forEachIndexed { i, tab ->
+            runCatching {
+                rule.onNode(hasText(tab) and hasClickAction()).performScrollTo().performClick()
+                rule.waitForIdle(); shot("${prefix}_08_settings_$i")
+            }.onFailure { println("A11Y-WALK $prefix: タブ $tab を押せない: ${it.message?.take(120)}") }
+        }
+    }
+
+    @Test fun a11yWalkFont2() = a11yWalk(2f, "light", "a11y_font2")
+    @Test fun a11yWalkDark() = a11yWalk(1f, "dark", "a11y_dark")
 
     /** 端末の文字の大きさを 2.0 にしても、アプリの設定が 100% なら端末と同じ (非線形の) 拡大で、はみ出し・切れが無いか (#202、D-104) */
     @Test fun deviceFontScale() {
