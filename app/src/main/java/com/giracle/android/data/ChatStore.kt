@@ -677,26 +677,9 @@ class ChatStore(
             if (cached) _refreshing.update { it + channelId }
             try {
                 val readTime = readTimes.value[channelId]?.takeIf { it.isNotEmpty() }
-                // 既読の時刻から古い側と新しい側を並べて取り、1 往復にする (D-096)。サーバーは古い側を「時刻以前」、
-                // 新しい側を「時刻以後」で取るので、既読の時刻ちょうどのものは両方に入る (id で重ねない)。
-                // 既読の時刻が無ければ最新から古い側だけを取る (最新まで入るので新しい側は要らない)
-                val (r, newer) = coroutineScope {
-                    val older = async { api.history(channelId, messageTimeFrom = readTime, fetchLength = 30, direction = "older") }
-                    val newer = readTime?.let { async { api.history(channelId, messageTimeFrom = it, fetchLength = 30, direction = "newer") } }
-                    older.await() to newer?.await()
-                }
-                mergeSizes(r.imageDimensions)
-                notePinSupport(r.history)
-                var state = HistoryState(messages = r.history, atTop = r.atTop, atEnd = r.atEnd, loaded = true, version = flow.value.version + 1)
-                // 最新まで届いたかは新しい側で決める (2 つの問い合わせの間に届いたものも新しい側に入る)。
-                // 古い側が空 (既読の時刻より前に何も無い) でも、新しい側を出す (直す前は古い側が空だと新しい側を取らなかった)
-                if (newer != null) {
-                    mergeSizes(newer.imageDimensions)
-                    notePinSupport(newer.history)
-                    state = state.copy(messages = mergeNewer(state.messages, newer.history), atEnd = newer.atEnd)
-                }
+                val state = fetchAround(channelId, readTime, flow.value.version + 1)
                 applyFetched(channelId, flow, state, before)
-                Log.i(SYNC_TAG, "openChannel: fetch end ms=${android.os.SystemClock.uptimeMillis() - t0} requests=${if (newer == null) 1 else 2} parallel=true")
+                Log.i(SYNC_TAG, "openChannel: fetch end ms=${android.os.SystemClock.uptimeMillis() - t0} requests=${if (readTime == null) 1 else 2} parallel=true")
                 flow.value.messages.asSequence().map { it.userId }.distinct().forEach(::ensureUser)
             } finally {
                 arrivedWhileFetching.remove(channelId)
@@ -718,6 +701,51 @@ class ChatStore(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "refreshOpenChannel failed", e)
+        }
+    }
+
+    /**
+     * [readTime] の前後を取って一覧の状態にする ([openChannel] と [jumpToUnreadStart])。
+     * 既読の時刻から古い側と新しい側を並べて取り、1 往復にする (D-096)。サーバーは古い側を「時刻以前」、
+     * 新しい側を「時刻以後」で取るので、既読の時刻ちょうどのものは両方に入る (id で重ねない)。
+     * 既読の時刻が無ければ最新から古い側だけを取る (最新まで入るので新しい側は要らない)
+     */
+    private suspend fun fetchAround(channelId: String, readTime: String?, version: Int): HistoryState {
+        val (r, newer) = coroutineScope {
+            val older = async { api.history(channelId, messageTimeFrom = readTime, fetchLength = 30, direction = "older") }
+            val newer = readTime?.let { async { api.history(channelId, messageTimeFrom = it, fetchLength = 30, direction = "newer") } }
+            older.await() to newer?.await()
+        }
+        mergeSizes(r.imageDimensions)
+        notePinSupport(r.history)
+        var state = HistoryState(messages = r.history, atTop = r.atTop, atEnd = r.atEnd, loaded = true, version = version)
+        // 最新まで届いたかは新しい側で決める (2 つの問い合わせの間に届いたものも新しい側に入る)。
+        // 古い側が空 (既読の時刻より前に何も無い) でも、新しい側を出す (直す前は古い側が空だと新しい側を取らなかった)
+        if (newer != null) {
+            mergeSizes(newer.imageDimensions)
+            notePinSupport(newer.history)
+            state = state.copy(messages = mergeNewer(state.messages, newer.history), atEnd = newer.atEnd)
+        }
+        return state
+    }
+
+    /**
+     * 未読の始まり (開いた時点の既読の時刻、[readTimesBefore]) の前後を読み込み直す (「未読の始まりへ」のボタン。
+     * 未読の始まりが読み込んだ範囲の外にあるとき。D-148)。既読の時刻が無ければ何もしない
+     */
+    suspend fun jumpToUnreadStart(channelId: String) {
+        val readTime = readTimesBefore.value[channelId]?.takeIf { it.isNotEmpty() } ?: return
+        val flow = hist(channelId)
+        lock(channelId).withLock {
+            beginFetch(channelId)
+            val before = lastMessages[channelId]?.value
+            try {
+                val state = fetchAround(channelId, readTime, flow.value.version + 1)
+                applyFetched(channelId, flow, state, before)
+                flow.value.messages.asSequence().map { it.userId }.distinct().forEach(::ensureUser)
+            } finally {
+                arrivedWhileFetching.remove(channelId)
+            }
         }
     }
 

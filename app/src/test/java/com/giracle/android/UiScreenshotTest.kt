@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.performScrollToIndex
@@ -127,6 +128,7 @@ class UiScreenshotTest {
     private fun startApp(
         size: androidx.compose.runtime.State<androidx.compose.ui.unit.DpSize>? = null,
         updateNotice: NewVersion? = null,
+        pendingOpen: androidx.compose.runtime.MutableState<Pair<String, String?>?> = mutableStateOf(null),
     ) {
         val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
         graph.setServer(server!!, false)
@@ -135,9 +137,9 @@ class UiScreenshotTest {
         runBlocking { graph.signIn(adminUser, adminPass) }
         rule.setContent {
             androidx.compose.runtime.CompositionLocalProvider(LocalUpdateNoticePreview provides updateNotice) {
-                if (size == null) Root(graph, mutableStateOf(null))
+                if (size == null) Root(graph, pendingOpen)
                 else androidx.compose.ui.test.DeviceConfigurationOverride(androidx.compose.ui.test.DeviceConfigurationOverride.ForcedSize(size.value)) {
-                    Root(graph, mutableStateOf(null))
+                    Root(graph, pendingOpen)
                 }
             }
         }
@@ -1006,6 +1008,62 @@ class UiScreenshotTest {
         rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).performScrollToIndex(0)
         awaitAdvancing { graph.store.hasNew.value[ch] != true }
         awaitAdvancing { runBlocking { graph.api.hasNew()[ch] } != true }
+    }
+
+    /**
+     * 「未読の始まりへ」のボタン (C-5、D-049・D-148)。出る・出ない・押すと跳ぶを、未読の始まりが読み込んだ範囲の外にあるとき
+     * (通知から最新のメッセージへ飛んだ後) と、範囲の中にあるとき (上へ読み進めた後) で確かめる
+     */
+    @Test fun jumpToUnreadButton() {
+        assumeTrue(server != null)
+        val ch = newChannel("unread")
+        repeat(40) { send(ch, "既読 %02d".format(it)) }
+        val suffix = System.currentTimeMillis().toString().takeLast(6)
+        val other = runBlocking {
+            fixture.createInvite("ju$suffix", 1)
+            val prefs = Prefs(ApplicationProvider.getApplicationContext(), "ui-other3").apply { clearSession() }
+            GiracleApi(buildOkHttp(prefs, null), Endpoint.parse(server!!)!!).also { api ->
+                api.signUp("ju$suffix", "pass1234", "ju$suffix")
+                api.signIn("ju$suffix", "pass1234")
+                api.joinChannel(ch)
+            }
+        }
+        // 既読の時刻をサーバーに作り、一度に読み込む数 (30 件) の 3 倍より多い未読を送ってから起動する
+        // (飛んだ先の周りと、画面の高さで続けて読み込む古い側を足しても、未読の始まりに届かないように)
+        // (先に画面で開くと、届いた未読がすべて手元の一覧に足され、範囲の外が生まれない)
+        runBlocking { fixture.updateReadTime(ch, fixture.history(ch, fetchLength = 1).history.first().createdAt) }
+        val unread = runBlocking { (0 until 100).map { other.send(ch, "未読 %03d".format(it), emptyList(), null).id } }
+        val open = mutableStateOf<Pair<String, String?>?>(null)
+        startApp(pendingOpen = open)
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        waitTag(TestTags.homeChannel(ch))
+        // 通知から最新の未読へ飛ぶ: 読み込むのは最新の周りだけで、未読の始まりは範囲の外 (古い側) にある
+        rule.runOnIdle { open.value = ch to unread.last() }
+        waitTag(TestTags.message(unread.last()))
+        awaitAdvancing(diag = {
+            val h = graph.store.history(ch).value
+            "history: atTop=${h.atTop} atEnd=${h.atEnd} fromCache=${h.fromCache} size=${h.messages.size} 古い端=${h.messages.lastOrNull()?.content} " +
+                "未読の始まりを含む=${h.messages.any { it.id == unread.first() }} before=${graph.store.readTimesBefore.value[ch]} 古い端の時刻=${h.messages.lastOrNull()?.createdAt}"
+        }) { graph.store.history(ch).value.messages.none { it.id == unread.first() } && exists(hasTestTag(TestTags.CHANNEL_JUMP_UNREAD)) }
+        shot("16_jump_unread_out_of_window")
+        // 押すと、既読の時刻の前後を読み込み直して、未読の始まりへ跳ぶ。見えたらボタンは消える
+        click(TestTags.CHANNEL_JUMP_UNREAD)
+        awaitAdvancing { exists(hasTestTag(TestTags.message(unread.first()))) }
+        rule.onNodeWithTag(TestTags.message(unread.first())).assertIsDisplayed()
+        waitGone(TestTags.CHANNEL_JUMP_UNREAD)
+        shot("16b_jump_unread_landed")
+        // 上 (古い側) へ読み進めて未読の始まりを下に隠すと出る。押すと戻る
+        val msgs = graph.store.history(ch).value
+        rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).performScrollToIndex(msgs.messages.size + (if (msgs.atEnd) 0 else 1))
+        awaitAdvancing { exists(hasTestTag(TestTags.CHANNEL_JUMP_UNREAD)) }
+        click(TestTags.CHANNEL_JUMP_UNREAD)
+        awaitAdvancing { exists(hasTestTag(TestTags.message(unread.first()))) }
+        rule.onNodeWithTag(TestTags.message(unread.first())).assertIsDisplayed()
+        waitGone(TestTags.CHANNEL_JUMP_UNREAD)
+        // 見た後に下 (新しい側) へ読み進めて未読の始まりが上に隠れても、出さない (D-049)
+        rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).performScrollToIndex(0)
+        advance(500)
+        assertTrue("見た後に下へ読み進めたのに「未読の始まりへ」が出ている", !exists(hasTestTag(TestTags.CHANNEL_JUMP_UNREAD)))
     }
 
     @Test fun login() {

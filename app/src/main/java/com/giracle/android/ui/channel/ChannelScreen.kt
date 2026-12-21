@@ -91,6 +91,7 @@ import com.giracle.android.ui.common.imageFailureOf
 import com.giracle.android.ui.common.exposeTestTags
 import com.giracle.android.ui.common.TestTags
 import com.giracle.android.data.ChatStore
+import com.giracle.android.data.HistoryState
 import com.giracle.android.data.SendTrace
 import com.giracle.android.data.model.FileAttached
 import com.giracle.android.data.model.Message
@@ -252,37 +253,54 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         }
     }
 
-    // ---- 未読の始まりへ戻る (docs/UI_PRINCIPLES.md の C-5) ----
-    // 未読の始まり (開いた時点の既読より新しい、いちばん古いメッセージ) の、一覧での位置。分からなければ -1。
-    // 分からないのは: 既読側のメッセージを 1 件も読み込んでいない (未読の始まりはもっと古い側にある。通知から飛んだ後・「最新へ」の後など) とき、
-    // キャッシュを出している (切れていた間の投稿が無い。D-047) とき
-    val unreadIndex by remember(channelId) {
-        derivedStateOf {
-            val before = readBefore[channelId]
-            if (before.isNullOrEmpty() || history.fromCache) -1
-            else {
-                val msgs = history.messages
-                val i = msgs.indexOfLast { ChatStore.isAfter(it.createdAt, before) }
-                when {
-                    i < 0 -> -1
-                    i == msgs.lastIndex && !history.atTop -> -1
-                    // 一覧の先頭に「新しい側を読み込み中」の行があると、位置が 1 つずれる
-                    else -> i + (if (history.atEnd) 0 else 1)
-                }
-            }
-        }
+    // ---- 未読の始まりへ戻る (docs/UI_PRINCIPLES.md の C-5、D-049・D-148) ----
+    // 未読の始まり (開いた時点の既読より新しい、いちばん古いメッセージ) が、読み込んだ範囲のどこにあるか ([unreadTargetOf])
+    val latestInChannel by remember(channelId) { store.lastMessage(channelId) }.collectAsStateWithLifecycle()
+    val unreadTarget by remember(channelId) {
+        derivedStateOf { unreadTargetOf(history, readBefore[channelId], latestInChannel) }
     }
     // 一度画面に出たか。出た後は、上 (古い側) へ読み進めて未読の始まりが下に隠れたときだけ出す
     var unreadSeen by remember(channelId) { mutableStateOf(false) }
     val unreadPlace by remember(channelId) {
         derivedStateOf {
-            val i = unreadIndex
-            val visible = listState.layoutInfo.visibleItemsInfo
-            when {
-                i < 0 || visible.isEmpty() -> UnreadPlace.None
-                visible.any { it.index == i } -> UnreadPlace.Visible
-                i < visible.first().index -> UnreadPlace.Below
-                else -> UnreadPlace.Above
+            when (val t = unreadTarget) {
+                UnreadTarget.None -> UnreadPlace.None
+                // 読み込んだ範囲の外: 古い側は画面の上、新しい側は画面の下に隠れている
+                UnreadTarget.Older -> UnreadPlace.Above
+                UnreadTarget.Newer -> UnreadPlace.Below
+                is UnreadTarget.InWindow -> {
+                    val visible = listState.layoutInfo.visibleItemsInfo
+                    when {
+                        visible.isEmpty() -> UnreadPlace.None
+                        visible.any { it.index == t.index } -> UnreadPlace.Visible
+                        t.index < visible.first().index -> UnreadPlace.Below
+                        else -> UnreadPlace.Above
+                    }
+                }
+            }
+        }
+    }
+    // 押したとき: 開いたときと同じ位置 (未読の始まりの少し下まで見える) へ。読み込んだ範囲の外なら、既読の時刻の前後を読み込み直してから
+    var unreadJumping by remember(channelId) { mutableStateOf(false) }
+    fun jumpToUnread() {
+        if (unreadJumping) return
+        scope.launch {
+            val t = unreadTarget
+            if (t is UnreadTarget.InWindow) { listState.scrollToItem((t.index - 2).coerceAtLeast(0)); return@launch }
+            unreadJumping = true
+            // 読み込み直す間に一覧の先頭 (最新側) が出ても、見ていないので既読にしない
+            readArmed = false
+            try {
+                store.jumpToUnreadStart(channelId)
+                val after = unreadTargetOf(store.history(channelId).value, store.readTimesBefore.value[channelId], store.lastMessage(channelId).value)
+                if (after is UnreadTarget.InWindow) listState.scrollToItem((after.index - 2).coerceAtLeast(0))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ctx.toast(e.userMessage())
+            } finally {
+                readArmed = true
+                unreadJumping = false
             }
         }
     }
@@ -495,10 +513,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                     ) {
                         if (showUnread) {
                             SmallFab48(
-                                onClick = {
-                                    // 開いたときと同じ位置 (未読の始まりの少し下まで見える) へ
-                                    scope.launch { listState.scrollToItem((unreadIndex - 2).coerceAtLeast(0)) }
-                                },
+                                onClick = { jumpToUnread() },
                                 modifier = Modifier.testTag(TestTags.CHANNEL_JUMP_UNREAD),
                             ) { Text("未読の始まりへ", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.labelLarge) }
                         }
@@ -779,6 +794,38 @@ fun download(ctx: Context, url: String, f: FileAttached, token: String?) {
 
 /** 未読の始まりが、画面のどこにあるか (一覧は新しいものが下) */
 private enum class UnreadPlace { None, Visible, Above, Below }
+
+/** 未読の始まりが、読み込んだ範囲のどこにあるか (D-148) */
+internal sealed interface UnreadTarget {
+    /** 未読の始まりが無い・分からない */
+    data object None : UnreadTarget
+    /** 読み込んだ範囲にある。[index] は一覧 (LazyColumn) での位置 */
+    data class InWindow(val index: Int) : UnreadTarget
+    /** 読み込んだ範囲より古い側にある (通知から新しいメッセージへ飛んだ後・「最新へ」の後など) */
+    data object Older : UnreadTarget
+    /** 読み込んだ範囲より新しい側にある (古いメッセージへ飛んだ後・上へ読み進めて新しい側を捨てた後) */
+    data object Newer : UnreadTarget
+}
+
+/**
+ * 未読の始まり (開いた時点の既読の時刻 [before] より新しい、いちばん古いメッセージ) の場所。
+ * [latest] はチャンネルの最後の発言 (新しい側に未読があるかを見る。分からなければ null)。
+ * 既読の時刻が無い (開いたことが無い) とき・キャッシュを出している (切れていた間の投稿が無い。D-047) ときは分からない
+ */
+internal fun unreadTargetOf(history: HistoryState, before: String?, latest: Message?): UnreadTarget {
+    if (before.isNullOrEmpty() || !history.loaded || history.fromCache) return UnreadTarget.None
+    val msgs = history.messages
+    if (msgs.isEmpty()) return UnreadTarget.None
+    val i = msgs.indexOfLast { ChatStore.isAfter(it.createdAt, before) }
+    return when {
+        // 読み込んだものはどれも既読側。新しい側に未読があるときだけ、そちらにある
+        i < 0 -> if (!history.atEnd && latest != null && ChatStore.isAfter(latest.createdAt, before)) UnreadTarget.Newer else UnreadTarget.None
+        // いちばん古いものまで未読で、さらに古い側がある: 未読の始まりはもっと古い側にある
+        i == msgs.lastIndex && !history.atTop -> UnreadTarget.Older
+        // 一覧の先頭に「新しい側を読み込み中」の行があると、位置が 1 つずれる
+        else -> UnreadTarget.InWindow(i + (if (history.atEnd) 0 else 1))
+    }
+}
 
 /** 既読にし直す契機 (#153): 最下部にいるか・最新のメッセージ・最新側をサーバーから読み込み済みか */
 private data class ReadKey(val atBottom: Boolean, val newestId: String?, val fresh: Boolean)
