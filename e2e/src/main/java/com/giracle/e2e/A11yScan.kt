@@ -73,7 +73,7 @@ class A11yScan(private val instr: Instrumentation, private val pkg: String, priv
      * ATF には無い、大きい文字で起きやすい崩れの確認 (この e2e の独自の確認、check=LayoutCheck。D-148)。
      * - OVERLAP: 文字を持つ要素どうしの重なり。祖先と子孫の組 (ボタンとその中の文字など)・入力欄・画面の横の端で切れている要素
      *   (横に流せるタブの列の端など) は数えない。小さい方の面積の 20% 以上が重なる組だけを数える
-     * - NARROW: 横に並んだ部品が押し縮められ、2 文字以上の文字が 1 文字ずつ縦に折り返された要素 (改行を含まない 2 文字以上の文字で、幅 80dp 未満、高さが幅の 1.4 倍以上。
+     * - NARROW: 横に並んだ部品が押し縮められ、2 文字以上の文字が 1 文字ずつ縦に折り返された要素 (改行を含まない、見た目で 2 文字以上の文字で、幅 80dp 未満、高さが幅の 1.4 倍以上。
      *   部品の枠 (チップの余白など) も幅に入るので、縮められた文字だけの幅より緩くしてある)
      * - OFFSCREEN: 画面の横からはみ出した要素
      */
@@ -97,7 +97,7 @@ class A11yScan(private val instr: Instrumentation, private val pkg: String, priv
         val edge = { t: T -> t.r.left <= 0 || t.r.right >= width }
         texts.forEach { t ->
             val w = t.r.width() / density
-            val singleLine = !t.label.contains('\n') && t.label.codePointCount(0, t.label.length) >= 2
+            val singleLine = !t.label.contains('\n') && graphemes(t.label) >= 2
             if (singleLine && !edge(t) && w < 80 && t.r.height() * 10 >= t.r.width() * 14) {
                 out += "type=NARROW check=LayoutCheck id=${id(t)} text=${t.label.one()} bounds=${t.r.toShortString()} " +
                     "size=${w.toInt()}x${(t.r.height() / density).toInt()}dp"
@@ -120,6 +120,14 @@ class A11yScan(private val instr: Instrumentation, private val pkg: String, priv
                 "bounds=${a.r.toShortString()}|${b.r.toShortString()} overlap=${(x.height() / density).toInt()}dp"
         }
         return out
+    }
+
+    /** 見た目の文字の数。絵文字の異体字セレクタ (❤️ = 2 つの符号位置) を 1 文字に数える */
+    private fun graphemes(s: String): Int {
+        val it = java.text.BreakIterator.getCharacterInstance().apply { setText(s) }
+        var n = 0
+        while (it.next() != java.text.BreakIterator.DONE) n++
+        return n
     }
 
     private fun describe(screen: String, r: AccessibilityHierarchyCheckResult): String {
