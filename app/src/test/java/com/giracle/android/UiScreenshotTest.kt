@@ -1037,7 +1037,9 @@ class UiScreenshotTest {
         startApp(pendingOpen = open)
         val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
         waitTag(TestTags.homeChannel(ch))
-        // 通知から最新の未読へ飛ぶ: 読み込むのは最新の周りだけで、未読の始まりは範囲の外 (古い側) にある
+        // 通知から最新の未読へ飛ぶ: 読み込むのは最新の周りだけで、未読の始まりは範囲の外 (古い側) にある。
+        // 先に既読の時刻の前後を読み込んでおき、飛ぶ前にそれが一瞬出る順 (CI で起きた順) にする。そこで見えた未読の始まりは、見たことに数えない
+        runBlocking { graph.store.openChannel(ch) }
         rule.runOnIdle { open.value = ch to unread.last() }
         waitTag(TestTags.message(unread.last()))
         awaitAdvancing(diag = {

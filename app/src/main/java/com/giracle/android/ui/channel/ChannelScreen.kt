@@ -304,7 +304,9 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             }
         }
     }
-    LaunchedEffect(unreadPlace) { if (unreadPlace == UnreadPlace.Visible) unreadSeen = true }
+    // 位置を合わせ終える (readArmed) までは数えない。通知から開くと、飛ぶ前に既読の時刻の前後が一瞬出て、
+    // 見ていない未読の始まりが画面に入ることがある (CI の UiScreenshotTest で起きた。D-148)
+    LaunchedEffect(unreadPlace, readArmed) { if (readArmed && unreadPlace == UnreadPlace.Visible) unreadSeen = true }
 
     // ---- ページング: 端に近づいたら続きを読む ----
     LaunchedEffect(channelId) {
