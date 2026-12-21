@@ -205,7 +205,7 @@ fun UserSheet(userId: String, onDismiss: () -> Unit) {
             }
             u?.createdAt?.let { Text("登録: ${fullTime(it)}", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { onDismiss(); nav.push(Screen.Search(userId = userId)) }) { Text("投稿を検索") }
                 if (store.can("manageRole")) OutlinedButton(onClick = { roleEdit = true }) { Text("ロール") }
                 if (store.can("manageUser") && userId != me?.id) {

@@ -3,6 +3,7 @@ package com.giracle.android.ui.inbox
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -69,7 +70,7 @@ fun InboxScreen() {
         if (inbox.isNotEmpty()) TextButton(onClick = { scope.launch { runCatching { store.clearInbox() }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("すべて既読") }
     }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
-            Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = !byChannel, onClick = { byChannel = false }, label = { Text("日付別") })
                 FilterChip(selected = byChannel, onClick = { byChannel = true }, label = { Text("チャンネル別") })
             }
