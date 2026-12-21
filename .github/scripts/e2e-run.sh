@@ -375,6 +375,24 @@ if ! grep -q "E2E-RESULT a11y_test=done" "$OUT/logcat.txt"; then
   echo "::warning::アクセシビリティの確認 (accessibilityScan、D-143) が最後まで動いていない。instrument-a11y.txt の終わり:"
   tail -n 30 "$OUT/instrument-a11y.txt"
 fi
+# 常時接続で画面を閉じたときのプロセスのメモリ (D-148)。Android 18 で、見える画面の無いプロセスに限度が付いたため。
+# 前面 (fg)・背面に回した直後 (bg)・通知を受けた後 (bg_after_notify)。全文は成果物の screenshots/mem-*.txt
+echo "::group::メモリ (常時接続、D-148)"
+grep -oE "E2E-RESULT memory .*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"
+for f in "$OUT"/screenshots/mem-*-meminfo.txt; do
+  [ -f "$f" ] || continue
+  echo "--- $(basename "$f") (App Summary と limit を含む行)"
+  sed -n '/App Summary/,/TOTAL SWAP/p' "$f"
+  grep -i "limit" "$f"
+done
+for f in "$OUT"/screenshots/mem-*-limiter.txt; do
+  [ -f "$f" ] || continue
+  echo "--- $(basename "$f")"; head -n 40 "$f"
+done
+# 限度で終わらされたか (ApplicationExitInfo の REASON_MEMORY_LIMITER)。理由の名前は確かめていないので、それらしい行を広く拾う
+"$ADB" shell dumpsys activity exit-info "$APP_PKG" > "$OUT/exit-info.txt" 2>&1
+grep -iE "reason|limiter" "$OUT/exit-info.txt" | sort | uniq -c | head -n 30
+echo "::endgroup::"
 # 電波が無いときの起動 (#82、P-2)。前回の内容が見え続けるか・電波が戻ったら操作なしで最新になるか
 echo "::group::電波が無いときの起動 (offline_start)"
 grep -oE "E2E-RESULT offline_start .*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"

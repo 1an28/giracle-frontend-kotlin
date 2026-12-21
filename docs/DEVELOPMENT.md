@@ -76,6 +76,10 @@ devtools/start-local-stack.sh   # 管理者 admin / password123 も作ってお�
 ```
 
 - CI は API 35 と API 37 (targetSdk と同じ Android 17) の 2 つのエミュレータで動かす。
+- ベータの Android などほかの版は、手動実行の入力 `api`・`target` で選ぶ (D-148)。例: Android 18 Beta 2 は
+  `gh api -X POST repos/1an28/giracle-frontend-kotlin/actions/workflows/e2e.yml/dispatches -f ref=<ブランチ> -f 'inputs[api]=38.0-beta2' -f 'inputs[target]=google_apis_ps16k'`。
+  選べる名前は sdkmanager の `system-images;android-<api>;<target>;x86_64` (一覧は `dl.google.com/android/repository/sys-img/google_apis/sys-img2-3.xml`)。
+  常時接続で画面を閉じたときのメモリは、どの回もログの「メモリ (常時接続、D-148)」に出る
 - 端末の通信網を通る確認 (機内モードでの送信待ち #37、Android 17 のローカルネットワーク権限 #42) は、
   `adb reverse` の `localhost` ではなく `http://10.0.2.2:3333` (エミュレータから見たランナー) を使う。
   そのため `local-server` はバックエンドの `CORS_ORIGIN` に `http://10.0.2.2:3333` も入れる。`LAN_SERVER=` (空) で飛ばせる。
