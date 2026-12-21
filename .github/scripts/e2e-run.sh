@@ -191,15 +191,29 @@ kill $VSLOW_PID 2>/dev/null || true
 logcat_stop "$OUT/logcat.txt" vslow
 "$ADB" logcat -b crash -d >> "$OUT/crash.txt" 2>&1
 
-# 主な画面のアクセシビリティを ATF で調べ、問題を数える (accessibilityScan、D-143)。数えるだけなので、失敗しても警告にとどめる
-logcat_start "$OUT/logcat.txt" a11y
-t3=$(date +%s)
-"$ADB" shell am instrument -w -e appPackage "$APP_PKG" -e server http://localhost:3333 -e a11y scan \
-  -e class com.giracle.e2e.ReleaseAppTest#accessibilityScan \
-  "$TEST_PKG/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$OUT/instrument-a11y.txt"
-echo "e2e (アクセシビリティの確認): $(( $(date +%s) - t3 ))s"
-logcat_stop "$OUT/logcat.txt" a11y
-"$ADB" logcat -b crash -d >> "$OUT/crash.txt" 2>&1
+# 主な画面のアクセシビリティを ATF で調べ、問題を数える (accessibilityScan、D-143)。数えるだけなので、失敗しても警告にとどめる。
+# 端末の設定を変えて 4 通りで回す (D-148): そのまま (base)・夜間モード (dark。アプリの配色の既定は端末に合わせる)・
+# 文字の大きさ 1.3 (font130)・2.0 (font200。Android 14 からの最大)。終わったら端末の設定を元に戻す
+A11Y_VARIANTS=${A11Y_VARIANTS:-base dark font130 font200}
+a11y_reset() { "$ADB" shell cmd uimode night no > /dev/null 2>&1 || true; "$ADB" shell settings put system font_scale 1.0 || true; }
+for v in $A11Y_VARIANTS; do
+  a11y_reset
+  case $v in
+    dark) "$ADB" shell cmd uimode night yes ;;
+    font130) "$ADB" shell settings put system font_scale 1.3 ;;
+    font200) "$ADB" shell settings put system font_scale 2.0 ;;
+  esac
+  echo "a11y ($v): night=$("$ADB" shell cmd uimode night 2>/dev/null | tr -d '\r') font_scale=$("$ADB" shell settings get system font_scale | tr -d '\r')"
+  logcat_start "$OUT/logcat.txt" "a11y-$v"
+  t3=$(date +%s)
+  "$ADB" shell am instrument -w -e appPackage "$APP_PKG" -e server http://localhost:3333 -e a11y scan -e a11yVariant "$v" \
+    -e class com.giracle.e2e.ReleaseAppTest#accessibilityScan \
+    "$TEST_PKG/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$OUT/instrument-a11y-$v.txt"
+  echo "e2e (アクセシビリティの確認、$v): $(( $(date +%s) - t3 ))s"
+  logcat_stop "$OUT/logcat.txt" "a11y-$v"
+  "$ADB" logcat -b crash -d >> "$OUT/crash.txt" 2>&1
+done
+a11y_reset
 "$ADB" pull "/sdcard/Android/data/$TEST_PKG/files/screenshots" "$OUT/" > /dev/null 2>&1 || true
 
 status=0
@@ -365,16 +379,22 @@ if ! grep -q "E2E-RESULT slow_load_test=done net=very_slow" "$OUT/logcat.txt"; t
   echo "::warning::極端に遅い回線での読み込みの測定 (slowLoad、D-093) が最後まで動いていない。instrument-vslow.txt の終わり:"
   tail -n 30 "$OUT/instrument-vslow.txt"
 fi
-# 画面のアクセシビリティ (D-143)。画面ごとの数と、同じ要素・同じ確認をまとめた問題の一覧 (全部は成果物の screenshots/a11y.txt)
-echo "::group::アクセシビリティ (a11y、ATF)"
-grep -oE "E2E-RESULT a11y screen=.*|E2E-RESULT a11y_skip .*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"
-echo "--- 問題 (種類 確認 結果の番号 要素。画面をまたいで同じものは 1 つにまとめ、出た回数を前に付ける)"
-grep -oE "E2E-RESULT a11y_issue .*" "$OUT/logcat.txt" | sed -E 's/.*a11y_issue screen=[^ ]+ //; s/ bounds=[^ ]+//' | sort | uniq -c | sort -rn | head -n 200
-echo "::endgroup::"
-if ! grep -q "E2E-RESULT a11y_test=done" "$OUT/logcat.txt"; then
-  echo "::warning::アクセシビリティの確認 (accessibilityScan、D-143) が最後まで動いていない。instrument-a11y.txt の終わり:"
-  tail -n 30 "$OUT/instrument-a11y.txt"
-fi
+# 画面のアクセシビリティ (D-143)。画面ごとの数と、同じ要素・同じ確認をまとめた問題の一覧 (全部は成果物の screenshots/a11y-<variant>.txt、画面写真は a11y-<variant>-<screen>.png)
+for v in $A11Y_VARIANTS; do
+  echo "::group::アクセシビリティ (a11y、ATF、$v)"
+  grep -oE "E2E-RESULT a11y variant=$v .*|E2E-RESULT a11y_skip variant=$v .*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"
+  # 合計 (画面ごとの数を足したもの。overlaps は TextOverlap の独自の確認)
+  grep -oE "E2E-RESULT a11y variant=$v .*" "$OUT/logcat.txt" | awk -v v="$v" '{
+      for (i = 1; i <= NF; i++) { split($i, kv, "="); if (kv[1] == "errors") e += kv[2]; if (kv[1] == "warnings") w += kv[2]; if (kv[1] == "overlaps") o += kv[2] }
+      n++ } END { printf "a11y_total variant=%s screens=%d errors=%d warnings=%d overlaps=%d\n", v, n, e, w, o }'
+  echo "--- 問題 (種類 確認 結果の番号 要素。画面をまたいで同じものは 1 つにまとめ、出た回数を前に付ける)"
+  grep -oE "E2E-RESULT a11y_issue variant=$v .*" "$OUT/logcat.txt" | sed -E 's/.*a11y_issue variant=[^ ]+ screen=[^ ]+ //; s/ bounds=[^ ]+//' | sort | uniq -c | sort -rn | head -n 200
+  echo "::endgroup::"
+  if ! grep -q "E2E-RESULT a11y_test=done variant=$v " "$OUT/logcat.txt"; then
+    echo "::warning::アクセシビリティの確認 (accessibilityScan、D-143、$v) が最後まで動いていない。instrument-a11y-$v.txt の終わり:"
+    tail -n 30 "$OUT/instrument-a11y-$v.txt"
+  fi
+done
 # 電波が無いときの起動 (#82、P-2)。前回の内容が見え続けるか・電波が戻ったら操作なしで最新になるか
 echo "::group::電波が無いときの起動 (offline_start)"
 grep -oE "E2E-RESULT offline_start .*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"

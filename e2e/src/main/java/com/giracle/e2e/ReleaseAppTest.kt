@@ -338,17 +338,19 @@ class ReleaseAppTest {
 
     /**
      * 主な画面のアクセシビリティを ATF で調べ、見つかった問題を数える (D-143、[A11yScan])。a11y=scan のときだけ動く。
-     * 数えるだけで失敗にはしない。画面への移動に失敗したときは、その画面を飛ばして印 (a11y_skip) を残し、次の画面へ進む
+     * 数えるだけで失敗にはしない。画面への移動に失敗したときは、その画面を飛ばして印 (a11y_skip) を残し、次の画面へ進む。
+     * 暗い配色・大きい文字 (端末の設定。e2e-run.sh が変えてから動かす) でも回し、結果の行に a11yVariant の名前を入れる
      */
     @Test fun accessibilityScan() {
         assumeTrue("a11y=scan ではない", args.getString("a11y") == "scan")
-        val scan = A11yScan(instr, pkg, shots)
+        val variant = args.getString("a11yVariant") ?: "base"
+        val scan = A11yScan(instr, pkg, shots, variant)
         // 一覧と受信箱に中身があるように、相手の投稿 (メンション付き) を置いておく
         bob.send(channelId, "アクセシビリティの確認 $suffix")
         bob.send(channelId, "メンション @<${admin.userId}> $suffix")
         fun at(screen: String, go: () -> Unit) {
             runCatching { go(); SystemClock.sleep(800); scan.scan(screen) }
-                .onFailure { Log.w(TAG, "E2E-RESULT a11y_skip screen=$screen error=${it.message?.take(120)?.visible()}") }
+                .onFailure { Log.w(TAG, "E2E-RESULT a11y_skip variant=$variant screen=$screen error=${it.message?.take(120)?.visible()}") }
         }
         fun backTo(sel: BySelector, what: String) {
             hideKeyboard()
@@ -423,7 +425,7 @@ class ReleaseAppTest {
         listOf("表示", "チャット", "通知", "セッション", "Bot", "このアプリ").forEach { tab ->
             at("settings_$tab") { wait(By.text(tab), 5_000, "設定の $tab タブ").click() }
         }
-        Log.i(TAG, "E2E-RESULT a11y_test=done sdk=${android.os.Build.VERSION.SDK_INT}")
+        Log.i(TAG, "E2E-RESULT a11y_test=done variant=$variant sdk=${android.os.Build.VERSION.SDK_INT}")
     }
 
     /**
