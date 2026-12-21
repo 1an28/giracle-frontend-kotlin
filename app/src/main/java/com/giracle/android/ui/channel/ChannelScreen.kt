@@ -210,7 +210,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
 
     // 読み込み直した一覧が、画面の State (history) に届くまで待つ。history はストアの値より後から変わるので、
     // 待たずに動かしたり既読にしてよくしたりすると、読み込み直す前の一覧で判断することがある
-    // (通知から開いたとき、飛ぶ前の一覧に未読の始まりが見えていて、見たことに数えていた。D-149)
+    // (通知から開いたとき、飛ぶ前の一覧に未読の始まりが見えていて、見たことに数えていた。D-150)
     suspend fun awaitShown() {
         val v = store.history(channelId).value.version
         snapshotFlow { history.version }.first { it >= v }
@@ -263,7 +263,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         }
     }
 
-    // ---- 未読の始まりへ戻る (docs/UI_PRINCIPLES.md の C-5、D-049・D-149) ----
+    // ---- 未読の始まりへ戻る (docs/UI_PRINCIPLES.md の C-5、D-049・D-150) ----
     // 未読の始まり (開いた時点の既読より新しい、いちばん古いメッセージ) が、読み込んだ範囲のどこにあるか ([unreadTargetOf])
     val latestInChannel by remember(channelId) { store.lastMessage(channelId) }.collectAsStateWithLifecycle()
     val unreadTarget by remember(channelId) {
@@ -298,7 +298,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             val t = unreadTarget
             if (t is UnreadTarget.InWindow) { listState.scrollToItem((t.index - 2).coerceAtLeast(0)); return@launch }
             // 読み込み直す間に一覧の先頭 (最新側) が出ても、見ていないので既読にしない (既読は unreadJumping の間は止める)。
-            // readArmed は触らない: 位置合わせ (初回の位置・通知からの跳び) の前に押されることがあり、戻すと位置合わせの結果と食い違う (D-149)
+            // readArmed は触らない: 位置合わせ (初回の位置・通知からの跳び) の前に押されることがあり、戻すと位置合わせの結果と食い違う (D-150)
             unreadJumping = true
             try {
                 store.jumpToUnreadStart(channelId)
@@ -315,11 +315,11 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         }
     }
     // 位置を合わせ終える (readArmed) までは数えない。通知から開くと、飛ぶ前に既読の時刻の前後が一瞬出て、
-    // 見ていない未読の始まりが画面に入ることがある (CI の UiScreenshotTest で起きた。D-149)
+    // 見ていない未読の始まりが画面に入ることがある (CI の UiScreenshotTest で起きた。D-150)
     LaunchedEffect(unreadPlace, readArmed, unreadJumping) {
         if (readArmed && !unreadJumping && unreadPlace == UnreadPlace.Visible && !unreadSeen) {
             unreadSeen = true
-            // 手がかり: 見たことにした時点の、画面の一覧とストアの版 (食い違っていれば、読み込み直す前の一覧で判断している。D-149)
+            // 手がかり: 見たことにした時点の、画面の一覧とストアの版 (食い違っていれば、読み込み直す前の一覧で判断している。D-150)
             android.util.Log.i("GiracleUnread", "seen: target=$unreadTarget shown=${history.version} store=${store.history(channelId).value.version}")
         }
     }
@@ -349,7 +349,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     // 読み込み・取り直しが済んでも既読にし直さないため、未読の丸が残っていた (#153)。
     // 取り直しで一覧の先頭が変わらない (キャッシュに新着が既に入っていた) ときも、キャッシュでなくなったことで既読にする
     LaunchedEffect(channelId) {
-        // 「未読の始まりへ」で読み込み直している間 (unreadJumping) は止める (D-149)
+        // 「未読の始まりへ」で読み込み直している間 (unreadJumping) は止める (D-150)
         snapshotFlow { ReadKey(atBottom && readArmed && !unreadJumping, history.messages.firstOrNull { !it.pending }?.id, history.atEnd && !history.fromCache) }
             .filter { it.atBottom }
             .collect { store.markRead(channelId) }
@@ -814,7 +814,7 @@ fun download(ctx: Context, url: String, f: FileAttached, token: String?) {
 /** 未読の始まりが、画面のどこにあるか (一覧は新しいものが下) */
 private enum class UnreadPlace { None, Visible, Above, Below }
 
-/** 未読の始まりが、読み込んだ範囲のどこにあるか (D-149) */
+/** 未読の始まりが、読み込んだ範囲のどこにあるか (D-150) */
 internal sealed interface UnreadTarget {
     /** 未読の始まりが無い・分からない */
     data object None : UnreadTarget
