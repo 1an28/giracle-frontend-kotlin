@@ -731,7 +731,7 @@ class ChatStore(
 
     /**
      * 未読の始まり (開いた時点の既読の時刻、[readTimesBefore]) の前後を読み込み直す (「未読の始まりへ」のボタン。
-     * 未読の始まりが読み込んだ範囲の外にあるとき。D-148)。既読の時刻が無ければ何もしない
+     * 未読の始まりが読み込んだ範囲の外にあるとき。D-149)。既読の時刻が無ければ何もしない
      */
     suspend fun jumpToUnreadStart(channelId: String) {
         val readTime = readTimesBefore.value[channelId]?.takeIf { it.isNotEmpty() } ?: return

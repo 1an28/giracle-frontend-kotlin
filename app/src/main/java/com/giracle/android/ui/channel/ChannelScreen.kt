@@ -110,6 +110,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -207,6 +208,14 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     // 動かす前に既読にすると、最新を見ていないのに既読になる (#153 のレビュー)。位置を合わせ終えてから既読にする
     var readArmed by remember(channelId) { mutableStateOf(false) }
 
+    // 読み込み直した一覧が、画面の State (history) に届くまで待つ。history はストアの値より後から変わるので、
+    // 待たずに動かしたり既読にしてよくしたりすると、読み込み直す前の一覧で判断することがある
+    // (通知から開いたとき、飛ぶ前の一覧に未読の始まりが見えていて、見たことに数えていた。D-149)
+    suspend fun awaitShown() {
+        val v = store.history(channelId).value.version
+        snapshotFlow { history.version }.first { it >= v }
+    }
+
     // ---- 指定メッセージへ移動 ----
     suspend fun jump(messageId: String) {
         // 圏外などで取れないときは、落ちずに理由を出す (以前は通知から開いたときに圏外だとアプリが落ちていた)
@@ -220,6 +229,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             ctx.toast(e.userMessage()); return
         }
         if (!ok) { readArmed = true; ctx.toast("対象のメッセージを取得できませんでした。削除された可能性があります。"); return }
+        awaitShown()
         val idx = store.history(channelId).value.messages.indexOfFirst { it.id == messageId }
         if (idx < 0) readArmed = true
         if (idx >= 0) {
@@ -253,7 +263,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         }
     }
 
-    // ---- 未読の始まりへ戻る (docs/UI_PRINCIPLES.md の C-5、D-049・D-148) ----
+    // ---- 未読の始まりへ戻る (docs/UI_PRINCIPLES.md の C-5、D-049・D-149) ----
     // 未読の始まり (開いた時点の既読より新しい、いちばん古いメッセージ) が、読み込んだ範囲のどこにあるか ([unreadTargetOf])
     val latestInChannel by remember(channelId) { store.lastMessage(channelId) }.collectAsStateWithLifecycle()
     val unreadTarget by remember(channelId) {
@@ -287,11 +297,12 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         scope.launch {
             val t = unreadTarget
             if (t is UnreadTarget.InWindow) { listState.scrollToItem((t.index - 2).coerceAtLeast(0)); return@launch }
+            // 読み込み直す間に一覧の先頭 (最新側) が出ても、見ていないので既読にしない (既読は unreadJumping の間は止める)。
+            // readArmed は触らない: 位置合わせ (初回の位置・通知からの跳び) の前に押されることがあり、戻すと位置合わせの結果と食い違う (D-149)
             unreadJumping = true
-            // 読み込み直す間に一覧の先頭 (最新側) が出ても、見ていないので既読にしない
-            readArmed = false
             try {
                 store.jumpToUnreadStart(channelId)
+                awaitShown()
                 val after = unreadTargetOf(store.history(channelId).value, store.readTimesBefore.value[channelId], store.lastMessage(channelId).value)
                 if (after is UnreadTarget.InWindow) listState.scrollToItem((after.index - 2).coerceAtLeast(0))
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -299,14 +310,19 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             } catch (e: Exception) {
                 ctx.toast(e.userMessage())
             } finally {
-                readArmed = true
                 unreadJumping = false
             }
         }
     }
     // 位置を合わせ終える (readArmed) までは数えない。通知から開くと、飛ぶ前に既読の時刻の前後が一瞬出て、
-    // 見ていない未読の始まりが画面に入ることがある (CI の UiScreenshotTest で起きた。D-148)
-    LaunchedEffect(unreadPlace, readArmed) { if (readArmed && unreadPlace == UnreadPlace.Visible) unreadSeen = true }
+    // 見ていない未読の始まりが画面に入ることがある (CI の UiScreenshotTest で起きた。D-149)
+    LaunchedEffect(unreadPlace, readArmed, unreadJumping) {
+        if (readArmed && !unreadJumping && unreadPlace == UnreadPlace.Visible && !unreadSeen) {
+            unreadSeen = true
+            // 手がかり: 見たことにした時点の、画面の一覧とストアの版 (食い違っていれば、読み込み直す前の一覧で判断している。D-149)
+            android.util.Log.i("GiracleUnread", "seen: target=$unreadTarget shown=${history.version} store=${store.history(channelId).value.version}")
+        }
+    }
 
     // ---- ページング: 端に近づいたら続きを読む ----
     LaunchedEffect(channelId) {
@@ -333,7 +349,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     // 読み込み・取り直しが済んでも既読にし直さないため、未読の丸が残っていた (#153)。
     // 取り直しで一覧の先頭が変わらない (キャッシュに新着が既に入っていた) ときも、キャッシュでなくなったことで既読にする
     LaunchedEffect(channelId) {
-        snapshotFlow { ReadKey(atBottom && readArmed, history.messages.firstOrNull { !it.pending }?.id, history.atEnd && !history.fromCache) }
+        // 「未読の始まりへ」で読み込み直している間 (unreadJumping) は止める (D-149)
+        snapshotFlow { ReadKey(atBottom && readArmed && !unreadJumping, history.messages.firstOrNull { !it.pending }?.id, history.atEnd && !history.fromCache) }
             .filter { it.atBottom }
             .collect { store.markRead(channelId) }
     }
@@ -797,7 +814,7 @@ fun download(ctx: Context, url: String, f: FileAttached, token: String?) {
 /** 未読の始まりが、画面のどこにあるか (一覧は新しいものが下) */
 private enum class UnreadPlace { None, Visible, Above, Below }
 
-/** 未読の始まりが、読み込んだ範囲のどこにあるか (D-148) */
+/** 未読の始まりが、読み込んだ範囲のどこにあるか (D-149) */
 internal sealed interface UnreadTarget {
     /** 未読の始まりが無い・分からない */
     data object None : UnreadTarget

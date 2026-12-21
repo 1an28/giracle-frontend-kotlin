@@ -7,7 +7,7 @@ import com.giracle.android.ui.channel.unreadTargetOf
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** 未読の始まりが、読み込んだ範囲のどこにあるか (D-049・D-148) */
+/** 未読の始まりが、読み込んだ範囲のどこにあるか (D-049・D-149) */
 class UnreadTargetTest {
     private fun msg(n: Int) = Message(id = "m$n", channelId = "c", userId = "u", createdAt = "2026-12-21T00:00:%02d.000Z".format(n))
     /** 新しい順 (一覧と同じ) に、[from]..[to] 秒のメッセージ */

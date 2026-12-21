@@ -1011,7 +1011,7 @@ class UiScreenshotTest {
     }
 
     /**
-     * 「未読の始まりへ」のボタン (C-5、D-049・D-148)。出る・出ない・押すと跳ぶを、未読の始まりが読み込んだ範囲の外にあるとき
+     * 「未読の始まりへ」のボタン (C-5、D-049・D-149)。出る・出ない・押すと跳ぶを、未読の始まりが読み込んだ範囲の外にあるとき
      * (通知から最新のメッセージへ飛んだ後) と、範囲の中にあるとき (上へ読み進めた後) で確かめる
      */
     @Test fun jumpToUnreadButton() {
@@ -1045,7 +1045,8 @@ class UiScreenshotTest {
         awaitAdvancing(diag = {
             val h = graph.store.history(ch).value
             "history: atTop=${h.atTop} atEnd=${h.atEnd} fromCache=${h.fromCache} size=${h.messages.size} 古い端=${h.messages.lastOrNull()?.content} " +
-                "未読の始まりを含む=${h.messages.any { it.id == unread.first() }} before=${graph.store.readTimesBefore.value[ch]} 古い端の時刻=${h.messages.lastOrNull()?.createdAt}"
+                "未読の始まりを含む=${h.messages.any { it.id == unread.first() }} before=${graph.store.readTimesBefore.value[ch]} 古い端の時刻=${h.messages.lastOrNull()?.createdAt}\n" +
+                "GiracleUnread=${org.robolectric.shadows.ShadowLog.getLogsForTag("GiracleUnread").map { it.msg }}"
         }) { graph.store.history(ch).value.messages.none { it.id == unread.first() } && exists(hasTestTag(TestTags.CHANNEL_JUMP_UNREAD)) }
         shot("16_jump_unread_out_of_window")
         // 押すと、既読の時刻の前後を読み込み直して、未読の始まりへ跳ぶ。見えたらボタンは消える
