@@ -52,8 +52,8 @@ class A11yScan(private val instr: Instrumentation, private val pkg: String, priv
             Log.i(TAG, "E2E-RESULT a11y_issue $line")
             report.appendText("$line\n")
         }
-        val overlaps = textOverlaps(root)
-        overlaps.forEach { line ->
+        val layout = layoutIssues(root)
+        layout.forEach { line ->
             Log.i(TAG, "E2E-RESULT a11y_issue variant=$variant screen=$screen $line")
             report.appendText("variant=$variant screen=$screen $line\n")
         }
@@ -63,25 +63,28 @@ class A11yScan(private val instr: Instrumentation, private val pkg: String, priv
             TAG,
             "E2E-RESULT a11y variant=$variant screen=$screen errors=${counts[AccessibilityCheckResultType.ERROR] ?: 0} " +
                 "warnings=${counts[AccessibilityCheckResultType.WARNING] ?: 0} infos=${counts[AccessibilityCheckResultType.INFO] ?: 0} " +
-                "not_run=${counts[AccessibilityCheckResultType.NOT_RUN] ?: 0} overlaps=${overlaps.size} screenshot=${shot != null} " +
+                "not_run=${counts[AccessibilityCheckResultType.NOT_RUN] ?: 0} layout=${layout.size} screenshot=${shot != null} " +
                 "ms=${android.os.SystemClock.uptimeMillis() - t0}",
         )
         shot?.recycle()
     }
 
     /**
-     * 文字を持つ要素どうしの重なりと、画面の横からのはみ出し (ATF には無い確認。大きい文字で起きやすい)。
-     * 祖先と子孫の組は数えない (ボタンとその中の文字など)。重なりは、小さい方の面積の 20% 以上が重なる組だけを数える
-     * (行の高さの端がわずかに触れる程度は数えない)。type=OVERLAP / OFFSCREEN、check=TextOverlap (この e2e の独自の確認)
+     * ATF には無い、大きい文字で起きやすい崩れの確認 (この e2e の独自の確認、check=LayoutCheck。D-148)。
+     * - OVERLAP: 文字を持つ要素どうしの重なり。祖先と子孫の組 (ボタンとその中の文字など)・入力欄・画面の横の端で切れている要素
+     *   (横に流せるタブの列の端など) は数えない。小さい方の面積の 20% 以上が重なる組だけを数える
+     * - NARROW: 横に並んだ部品が押し縮められ、2 文字以上の文字が 1 文字ずつ縦に折り返された要素 (改行を含まない 2 文字以上の文字で、幅 80dp 未満、高さが幅の 1.4 倍以上。
+     *   部品の枠 (チップの余白など) も幅に入るので、縮められた文字だけの幅より緩くしてある)
+     * - OFFSCREEN: 画面の横からはみ出した要素
      */
-    private fun textOverlaps(root: AccessibilityNodeInfo): List<String> {
+    private fun layoutIssues(root: AccessibilityNodeInfo): List<String> {
         data class T(val node: AccessibilityNodeInfo, val r: Rect, val path: List<Int>, val label: String)
         val texts = mutableListOf<T>()
         fun walk(n: AccessibilityNodeInfo, path: List<Int>) {
-            val label = (n.text ?: n.contentDescription)?.toString()
-            if (n.isVisibleToUser && !n.text.isNullOrBlank()) {
+            val label = n.text?.toString()
+            if (n.isVisibleToUser && !label.isNullOrBlank()) {
                 val r = Rect().also { n.getBoundsInScreen(it) }
-                if (!r.isEmpty) texts += T(n, r, path, label!!)
+                if (!r.isEmpty) texts += T(n, r, path, label)
             }
             for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, path + i) }
         }
@@ -91,9 +94,16 @@ class A11yScan(private val instr: Instrumentation, private val pkg: String, priv
         fun String.one() = replace("\n", "\\n").replace("\t", " ").take(40)
         fun id(t: T) = t.node.viewIdResourceName ?: "-"
         val out = mutableListOf<String>()
+        val edge = { t: T -> t.r.left <= 0 || t.r.right >= width }
         texts.forEach { t ->
+            val w = t.r.width() / density
+            val singleLine = !t.label.contains('\n') && t.label.codePointCount(0, t.label.length) >= 2
+            if (singleLine && !edge(t) && w < 80 && t.r.height() * 10 >= t.r.width() * 14) {
+                out += "type=NARROW check=LayoutCheck id=${id(t)} text=${t.label.one()} bounds=${t.r.toShortString()} " +
+                    "size=${w.toInt()}x${(t.r.height() / density).toInt()}dp"
+            }
             if (t.r.left < 0 || t.r.right > width) {
-                out += "type=OFFSCREEN check=TextOverlap id=${id(t)} text=${t.label.one()} bounds=${t.r.toShortString()} " +
+                out += "type=OFFSCREEN check=LayoutCheck id=${id(t)} text=${t.label.one()} bounds=${t.r.toShortString()} " +
                     "size=${(t.r.width() / density).toInt()}x${(t.r.height() / density).toInt()}dp"
             }
         }
@@ -101,12 +111,12 @@ class A11yScan(private val instr: Instrumentation, private val pkg: String, priv
             val a = texts[i]; val b = texts[j]
             val related = a.path.size <= b.path.size && b.path.subList(0, a.path.size) == a.path ||
                 b.path.size <= a.path.size && a.path.subList(0, b.path.size) == b.path
-            if (related) continue
+            if (related || a.node.isEditable || b.node.isEditable || edge(a) || edge(b)) continue
             val x = Rect()
             if (!x.setIntersect(a.r, b.r)) continue
             val smaller = minOf(a.r.width() * a.r.height(), b.r.width() * b.r.height())
             if (x.width() * x.height() * 5 < smaller) continue
-            out += "type=OVERLAP check=TextOverlap id=${id(a)}|${id(b)} text=${a.label.one()}|${b.label.one()} " +
+            out += "type=OVERLAP check=LayoutCheck id=${id(a)}|${id(b)} text=${a.label.one()}|${b.label.one()} " +
                 "bounds=${a.r.toShortString()}|${b.r.toShortString()} overlap=${(x.height() / density).toInt()}dp"
         }
         return out

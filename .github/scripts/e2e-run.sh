@@ -383,10 +383,10 @@ fi
 for v in $A11Y_VARIANTS; do
   echo "::group::アクセシビリティ (a11y、ATF、$v)"
   grep -oE "E2E-RESULT a11y variant=$v .*|E2E-RESULT a11y_skip variant=$v .*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"
-  # 合計 (画面ごとの数を足したもの。overlaps は TextOverlap の独自の確認)
+  # 合計 (画面ごとの数を足したもの。layout は文字の重なり・押し縮め・はみ出しを見る独自の確認 LayoutCheck)
   grep -oE "E2E-RESULT a11y variant=$v .*" "$OUT/logcat.txt" | awk -v v="$v" '{
-      for (i = 1; i <= NF; i++) { split($i, kv, "="); if (kv[1] == "errors") e += kv[2]; if (kv[1] == "warnings") w += kv[2]; if (kv[1] == "overlaps") o += kv[2] }
-      n++ } END { printf "a11y_total variant=%s screens=%d errors=%d warnings=%d overlaps=%d\n", v, n, e, w, o }'
+      for (i = 1; i <= NF; i++) { split($i, kv, "="); if (kv[1] == "errors") e += kv[2]; if (kv[1] == "warnings") w += kv[2]; if (kv[1] == "layout") o += kv[2] }
+      n++ } END { printf "a11y_total variant=%s screens=%d errors=%d warnings=%d layout=%d\n", v, n, e, w, o }'
   echo "--- 問題 (種類 確認 結果の番号 要素。画面をまたいで同じものは 1 つにまとめ、出た回数を前に付ける)"
   grep -oE "E2E-RESULT a11y_issue variant=$v .*" "$OUT/logcat.txt" | sed -E 's/.*a11y_issue variant=[^ ]+ screen=[^ ]+ //; s/ bounds=[^ ]+//' | sort | uniq -c | sort -rn | head -n 200
   echo "::endgroup::"
