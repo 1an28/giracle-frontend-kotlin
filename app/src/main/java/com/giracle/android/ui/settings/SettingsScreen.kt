@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
@@ -158,10 +159,11 @@ private fun ColumnScope.ProfileTab() {
         Avatar(u.id, 64.dp)
         Column {
             Text(u.displayName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { u.roleLink.mapNotNull { roles[it.roleId] }.forEach { RoleChip(it) } }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) { u.roleLink.mapNotNull { roles[it.roleId] }.forEach { RoleChip(it) } }
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    // 大きい文字では横に収まらないので折り返す (D-148)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { pickIcon.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("アイコンを変更") }
         OutlinedButton(onClick = { pickBanner.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("バナーを変更") }
     }
@@ -199,7 +201,7 @@ private fun ColumnScope.DisplayTab() {
     val graph = LocalGraph.current
     val s by graph.prefs.settings.collectAsStateWithLifecycle()
     Text("テーマ", style = MaterialTheme.typography.titleSmall)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("system" to "端末に合わせる", "light" to "ライト", "dark" to "ダーク").forEach { (k, l) ->
             FilterChip(s.theme == k, { graph.prefs.updateSettings { it.copy(theme = k) } }, label = { Text(l) })
         }
@@ -250,7 +252,7 @@ private fun ColumnScope.NotificationTab() {
     }
     Text("サーバーの通知設定 (全端末共通)", style = MaterialTheme.typography.titleSmall)
     SwitchRow("通知を受け取る", cfg.enabled) { update(it, null) }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("mention" to "メンション・返信のみ", "all" to "すべて", "off" to "オフ").forEach { (k, l) ->
             FilterChip(cfg.mode == k, { update(null, k) }, label = { Text(l) })
         }
@@ -457,7 +459,7 @@ private fun PushSection() {
     LaunchedEffect(endpoint) { if (endpoint != null) message = null }
     // やり直しの状態が変わったら (失敗した・やり直している)、そちらを出す。「登録しています」のまま残さない (#93)
     LaunchedEffect(retry) { if (retry !is PushRegistrationRetry.State.Idle) message = null }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(enabled = !busy, modifier = Modifier.testTag(TestTags.SETTINGS_PUSH_ENABLE), onClick = {
             busy = true
             scope.launch {
