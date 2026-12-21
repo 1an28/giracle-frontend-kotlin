@@ -609,6 +609,17 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
 - 見立て: targetSdk 38 で当たる変更は、今のコードでは直すところが見当たらない。気をつけるのは、すべてのアプリに当たるメモリの制限で、常時接続モードで画面を閉じているときに当たりうる
   (このアプリのそのときのメモリの量はまだ測っていない)
 - 次: 子セッションが Android 18 Beta 2 のエミュレータで e2e を回し、常時接続モードのメモリを測る (2026-12-21 に依頼)
+- 結果 (2026-12-21、子セッション): Android 18 Beta 2 のエミュレータで e2e が通った。常時接続で画面を閉じたときの RSS は約 221MB で、
+  エミュレータ (RAM 4GB) の `am memory-limiter status` が示す見える画面の無いプロセスの `memHigh` 922MB に遠い。値と logcat の比べは D-148
+- 読んだこと (2026-12-21、子セッションが web-fetch の補助のエージェントに behavior-changes-all と topic/performance/memory/app-memory-budgets を取らせ、原文の抜粋を読んだ。
+  どちらも前半およそ 4 万字が原文で、後半は要約):
+  - 対象の前面サービスの型は `connectedDevice`・`dataSync`・`health`・`location`・`mediaPlayback`・`mediaProjection`・`remoteMessaging`・`specialUse`・`systemExempted`。
+    `camera`・`microphone`・`phoneCall`・`shortService` などは初めのベータでは限度なし
+  - 「Active instrumentation tests are exempt from role limits.」。この e2e の確認用 APK は自分のパッケージを計測し (`targetPackage` の指定なし)、アプリは別のプロセスなので、アプリは外れない見込み (見立て)
+  - `dumpsys meminfo` の `Limit` の行 (`Limit Source` が `Process role`) を見る。`Limit: none` なら、その版では役割の限度が効いていない。Beta 2 のエミュレータでは行そのものが無かった (D-148)
+  - 限度を試す: `am memory-limiter manual <pid> <size>MB` (`MB` を付けないと 20 以上はバイトと読まれる)、`am memory-limiter ignore <uid>`。`android:largeHeap` では上がらない
+  - 限度は 4GB・6〜8GB・12GB 以上の端末で、ベータの間に段階を追って効く。app-memory-budgets のページには、別の仕組み (Memory Limiter) の例として「4GB の端末で前面 2GB・背面 1GB」とあり、
+    エミュレータの status の memMax 2048MB / 1024MB と合う
 
 ### 「未読にする」は作れるか
 
