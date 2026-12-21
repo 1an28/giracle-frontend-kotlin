@@ -3097,3 +3097,41 @@
     (CI の live-test で起きた。手元では飛ぶ方が先に終わり、起きなかった。テストで先に既読の時刻の前後を読み込んでおくと、手元でも直す前は失敗し、直した後は通る)。
     位置を合わせ終える (`readArmed`) までは、画面に入っても見たことに数えない
 - **確かめていないこと**: 実機での操作感。範囲より新しい側にあるときを画面で出すこと (単体テストだけ)。新着線は、最新側を読み込んでいないと出ない (#287)
+## D-148 Android 18 Beta は手動実行の e2e で確かめる。常時接続で画面を閉じたときのメモリは毎回の e2e で記録する (子セッション、2026-12-21)
+
+- **きっかけ**: Android 18 Beta 2 (2026-12-17) が出ていて、すべてのアプリに「Elevated process memory limits」が当たる (RESEARCH.md の 2026-12-21)。
+  常時接続モードの service は `specialUse` で、その対象の型に入る
+- **判断**:
+  - `e2e.yml` の手動実行に入力 `api`・`target` を足し、ベータの版を選んで回せるようにする。ふだんの matrix (35・37.0) には入れない (ベータで毎回の CI を重くせず、ベータ自体の不具合で落ちないように)。
+    Android 18 のベータは 16KB ページの `google_apis_ps16k` しか一覧に無い (子セッションが `sys-img2-3.xml` を読んで確かめた) ので、`api=38.0-beta2 target=google_apis_ps16k` で回す。
+    比べるときは、ページの大きさをそろえた `api=37.0 target=google_apis_ps16k` と並べる
+  - 手動実行どうしが打ち消し合わないよう、concurrency の group に入力を入れた。既存の e2e.yml に入力を足したので、main に入る前でもブランチを指定した手動実行で入力が効いた
+    (子セッションが 2026-12-21 に `gh api .../workflows/e2e.yml/dispatches -f ref=claude/android-18-beta -f inputs[api]=...` で動かして確かめた)
+  - 常時接続の段 (ReleaseAppTest の 8) で、前面 (fg)・ホームに回した 5 秒後 (bg)・通知を受けた後 (bg_after_notify) に、`dumpsys meminfo`・`am memory-limiter status`・
+    `dumpsys activity processes` を記録する。毎回の e2e で取る (1 回 1 秒ほど。版ごとの変化を追えるように)。要約は `E2E-RESULT memory` の行と CI のログの「メモリ (常時接続、D-148)」の段、全文は成果物の `screenshots/mem-*.txt`
+- **測った値** (子セッションが 2026-12-21 に、e2e の手動実行 4 本 (run 50786825402・50786829383・50786832827、すべて通った) の成果物から読んだ。エミュレータは pixel_6・RAM 4096MB・R8 適用後の配布版):
+
+  | 画像 | fg PSS / RSS (KB) | bg PSS / RSS | bg_after_notify PSS / RSS | memory-limiter |
+  |---|---|---|---|---|
+  | 35 google_apis | 69393 / 212796 | 68720 / 212168 | 69554 / 213472 | コマンドが無い |
+  | 37.0 google_apis | 75276 / 219048 | 72764 / 216412 | 73507 / 218112 | disabled |
+  | 37.0 google_apis_ps16k | 73708 / 213796 | 77304 / 217408 | 76171 / 218080 | disabled |
+  | 38.0-beta2 google_apis_ps16k | 79925 / 216324 | 84161 / 220832 | 78967 / 216508 | enabled |
+
+  - 38 の `am memory-limiter status` の全文: `enabled limits=true killing=true ignored=none` / `visible: memHigh=1843MB memMax=2048MB swapMax=1024MB` /
+    `not-visible: memHigh=922MB memMax=1024MB swapMax=1024MB` / `active=72 …`。bg のときのプロセスは `curProcState=4` (前面サービス)
+  - 38 の `dumpsys meminfo` には、ページが言う `Limit` の行が無かった (「limit」を含む行が 1 つも無い)。38 の bg の内訳 (PSS): Java Heap 11932・Native Heap 41556・Code 10972・Graphics 0
+  - 38 の画像は `Build.VERSION.SDK_INT=37`・`RELEASE=17` を返した。ビルドの ID は `google/sdk_gphone16k_x86_64/emu64xa16k:DEV/DP21.261204.009` (logcat の PlatformConfigurator の行)。
+    ベータで版の番号がまだ上がっていないのは、プレビューのよくある形と見ている (見立て)
+- **判断 (直すか)**: 直さない。bg の RSS 約 221MB は、見える画面の無いプロセスの `memHigh` 922MB の 4 分の 1 ほどで、PSS は 84MB。限度に近くない
+- **e2e と logcat** (38.0-beta2 と 37.0 ps16k の logcat を、アプリのプロセスの W/E の行とアプリの名前が出るシステムの行で比べた。子セッション):
+  - 落ちたもの: 無し (4 本とも通った。crash バッファ・GiracleUncaught も無し)
+  - "Please set the grant explicitly in the app" は 38 でも 0 件 (targetSdk 37 のままなので、URI の許可の変更はまだ当たらない見込み)
+  - StrictMode の行は 38 で 255 行あったが、全部 pid 2171 (`com.android.providers.contacts` の ContactsUpgradeReceiver) で、アプリではない
+  - 38 にだけ出たもの: `InputJankTracker` (新しいシステムの記録。ホーム画面のジェスチャーにも出る)、`installd: Failed to remove xattr user.inode_cache at /data/data/<pkg>-pcc`
+    (PCC の場所。システム側)、ART の `Could not open the profile file: …/primary.prof`。どれもアプリの不具合とは見ていない (見立て)
+- **確かめていないこと**:
+  - 役割ごとの限度 (ページの「`Limit Source` が `Process role`」) は、この Beta 2 のエミュレータでは meminfo に行が無く、効いているか分からない。効いたときの値は、上の not-visible より低いかもしれない
+  - 限度を超えたときに常時接続が保たれるか (`am memory-limiter manual <pid> <size>MB` で下げて試せるとページにある。限度に遠いので試していない)
+  - RAM が 4GB 以外の端末での値 (限度は RAM で段階がある、とページにある)。実機での値
+  - 計った回は 1 回ずつ。fg と bg の差 (数 MB) は回ごとのぶれの中かもしれない
