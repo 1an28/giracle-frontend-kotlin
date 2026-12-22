@@ -3332,3 +3332,32 @@ backend `ab702f7` (#192) で、`message::MessageDeleted` はそのチャンネ�
   - 受け皿の印の違い (同じ 2 つの run): ふだんの回でも、受け皿は API 35 で `NOT_TOUCHABLE` が付き、API 37 では付かない。
     API 35 でだけタップが下に抜け、捨てられた記録が出なかったことと合う
 - **確かめていないこと**: 止まった状態の確認画面が、アクセシビリティの操作で実際に閉じること (この状態を起こす方法が分からず、次に起きるのを待つ)。なぜ止まるか
+
+## D-157 Android 8 で GIF・動く WebP が出なかったのを直す。minSdk より新しい API の呼び出しは、配布版のビルドで止める (子セッション、2026-12-22)
+
+- **問題**: `newImageLoader` が、API 28 からしか使えない Coil の `AnimatedImageDecoder.Factory()` を版を見ずに足していた (minSdk は 26)
+- **原因** (子セッションが coil-gif / coil-core 3.7.0 の sources jar を読んで確かめた):
+  - Coil の `coil-gif` は、版を見て (28 以上は `AnimatedImageDecoder`、前は `GifDecoder`) デコーダを自分で登録する (ServiceLoader)。
+    ただし、アプリが `components` で足したものが先に使われるので、Android 8 でも `AnimatedImageDecoder` が GIF・動く WebP を受け取っていた
+  - 復号で投げられたものは、Coil が `Throwable` で受けて読み込み失敗 (`ErrorResult`) にするので、アプリは落ちない。静止画は `AnimatedImageDecoder` の対象外で、出る
+  - 動く WebP は、`GifDecoder` の対象外なので、直した後の Android 8 では `BitmapFactoryDecoder` が復号する。
+    Android 8.0 の Skia (`SkWebpCodec.cpp`、タグ android-8.0.0_r4) は 1 コマ目だけを復号する
+- **決定**: API 28 以上は今までどおり `AnimatedImageDecoder`、前は `GifDecoder` を足す。Android 8 の動く WebP は静止画のまま
+  - 行を消して Coil の自動の登録に任せる案は採らない (配布版の R8 が登録を落とすと、全部の版で黙って動かなくなる。今の形なら版の分かれ目がコードに見える)
+- **テスト** (`ImageDecodeTest`、Robolectric の API 26 と 35): 直す前は API 26 で失敗し (GIF は `AnimatedImageDecoder` が選ばれ、動く WebP は読み込み失敗)、直した後は通る。
+  Robolectric には `android.graphics.Movie` が無い (API 26・35 とも null を返した) ので、API 26 の GIF は選ばれるデコーダまでしか見ない。
+  API 26 用の Android の jar (約 91MB) を取る
+- **Android 8.0 のエミュレータで前後を比べた** (子セッションが CI の run 50992311046 のログで。API 26 の google_apis、使い捨てのブランチで
+  `connectedDebugAndroidTest` を流した。main には入れない。4×4 の画像を読み、描いて 1 画素の色を見た):
+  | 画像 | 直す前 (`AnimatedImageDecoder` を足した読み込み役) | 直した後 (アプリの読み込み役) |
+  |---|---|---|
+  | 動く GIF | `NoClassDefFoundError: android.graphics.ImageDecoder` で失敗 | `MovieDrawable`、赤 (1 コマ目) |
+  | 動く WebP | 同じ失敗 | `BitmapDrawable` (静止画)、赤 (1 コマ目) |
+  | 非可逆・可逆の WebP、PNG | 出る | 出る |
+  - どちらもアプリは落ちず、失敗は Coil の読み込み失敗になった。直す前の構成は、同じ部品を足した読み込み役をテストの中で作ったもので、直す前の APK そのものではない
+- **確かめていないこと**: Android 8 で GIF のコマが進んで見えること (描いたのは 1 コマ目だけ)。実機。アプリの画面 (アイコン・絵文字・添付) で見えること。
+  `GifDecoder` が大きい GIF を読むときのメモリと軽さ
+- **NewApi の見張り**: `lint { fatal += "NewApi" }` を入れる。配布版のビルド (`assembleRelease`) が今も走らせている `lintVitalRelease` が止めるので、
+  CI に手順を足さない。直す前のコードは `GiracleApp.kt:73` で止まることを確かめた。増える時間は、手元で `lintVitalAnalyzeRelease` を
+  3 回ずつ流して約 6 秒 (約 5.5 秒 → 約 12.5 秒)。`lintDebug` 全体を CI で走らせる案は、ほかのエラーが 5 件 (Compose の検査) 残っていて、この変更の外なので入れない
+  - `lintDebug` の NewApi は、直す前が上の 1 件だけ、直した後は 0 件
