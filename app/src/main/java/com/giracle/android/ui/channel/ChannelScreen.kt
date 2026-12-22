@@ -116,7 +116,6 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -158,8 +157,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     val topMargin = with(LocalDensity.current) { 48.dp.roundToPx() }
     // 上端に合わせたときの、最新のメッセージ。合わせた直後に「最新へ追う」動きで崩さないため
     var alignedAtNewest by remember(channelId) { mutableStateOf<String?>(null) }
-    suspend fun showFromTop(h: com.giracle.android.data.HistoryState, index: Int, newerShown: Int) {
-        if (listState.scrollToShowTop(h, index, newerShown, topMargin)) alignedAtNewest = h.messages.firstOrNull()?.id
+    suspend fun showFromTop(messageId: String, newerShown: Int) {
+        if (listState.scrollToShowTop(messageId, newerShown, topMargin) { history }) alignedAtNewest = history.messages.firstOrNull()?.id
     }
     var error by remember { mutableStateOf<String?>(null) }
     var highlight by remember { mutableStateOf<String?>(null) }
@@ -244,10 +243,10 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         }
         if (!ok) { readArmed = true; ctx.toast("対象のメッセージを取得できませんでした。削除された可能性があります。"); return }
         awaitShown()
-        val idx = store.history(channelId).value.messages.indexOfFirst { it.id == messageId }
-        if (idx < 0) readArmed = true
-        if (idx >= 0) {
-            showFromTop(store.history(channelId).value, idx, newerShown = 0)
+        val found = store.history(channelId).value.messages.any { it.id == messageId }
+        if (!found) readArmed = true
+        if (found) {
+            showFromTop(messageId, newerShown = if (history.atEnd) 0 else 1)
             readArmed = true
             highlight = messageId
             delay(2500)
@@ -282,7 +281,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             val firstUnread = history.messages.indexOfLast { ChatStore.isAfter(it.createdAt, before) }
             // 未読が 3 つ以内なら最新から見せるが、長いものが並ぶと未読の始まりが画面の上に隠れるので、そのときは合わせる (D-160)
             if (firstUnread > 2 || (firstUnread >= 0 && (movedInCache == false || listState.firstVisibleItemScrollOffset == 0))) {
-                showFromTop(history, firstUnread, newerShown = 2)
+                showFromTop(history.messages[firstUnread].id, newerShown = 2)
             }
         } finally {
             readArmed = true
@@ -322,7 +321,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         if (unreadJumping) return
         scope.launch {
             val t = unreadTarget
-            if (t is UnreadTarget.InWindow) { showFromTop(history, t.index, newerShown = 2); return@launch }
+            if (t is UnreadTarget.InWindow) { showFromTop(t.messageId, newerShown = 2); return@launch }
             // 読み込み直す間に一覧の先頭 (最新側) が出ても、見ていないので既読にしない (既読は unreadJumping の間は止める)。
             // readArmed は触らない: 位置合わせ (初回の位置・通知からの跳び) の前に押されることがあり、戻すと位置合わせの結果と食い違う (D-150)
             unreadJumping = true
@@ -331,7 +330,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                 awaitShown()
                 val h = store.history(channelId).value
                 val after = unreadTargetOf(h, store.readTimesBefore.value[channelId], store.lastMessage(channelId).value)
-                if (after is UnreadTarget.InWindow) showFromTop(h, after.index, newerShown = 2)
+                if (after is UnreadTarget.InWindow) showFromTop(after.messageId, newerShown = 2)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -694,28 +693,34 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
 private const val BOTTOM_SLACK_PX = 200
 
 /**
- * 履歴 [h] の [index] 番目のメッセージが見えるところへ動かす。下に [newerShown] 個ぶん新しいものを見せ、それで上端が画面からはみ出すなら、
+ * 今の履歴 [history] の [id] のメッセージが見えるところへ動かす。下に [newerShown] 個ぶん新しいものを見せ、それで上端が画面からはみ出すなら、
  * 上端を画面の上 (すき間 [margin]) に合わせて true を返す。長いメッセージを頭から読めるように (D-160)
  */
-private suspend fun LazyListState.scrollToShowTop(h: com.giracle.android.data.HistoryState, index: Int, newerShown: Int, margin: Int): Boolean {
-    val id = h.messages.getOrNull(index)?.id ?: return false
-    val near = (index - newerShown).coerceAtLeast(0)
-    scrollToItem(near)
-    // 読み込み直した直後は、一覧がまだ前の中身で並んでいることがある。そこで高さを見ると別の行に合わせてしまうので、[h] が並ぶまで待つ
-    val ids = h.messages.mapTo(HashSet()) { it.id }
-    val count = h.messages.size + (if (h.atEnd) 1 else 2)
-    fun shown() = layoutInfo.totalItemsCount == count && layoutInfo.visibleItemsInfo.all { it.key in ids || it.key == "top" || it.key == "newer" }
-    if (!shown()) {
-        // 待つ間に中身が変わった (新着・続きの読み込み) ときは、細かい位置合わせをあきらめる
-        withTimeoutOrNull(1_000) { snapshotFlow { shown() }.first { it } } ?: return false
-        scrollToItem(near)
+private suspend fun LazyListState.scrollToShowTop(id: String, newerShown: Int, margin: Int, history: () -> com.giracle.android.data.HistoryState): Boolean {
+    fun index() = history().messages.indexOfFirst { it.id == id }
+    // 一覧の先頭に「新しい側を読み込み中」の行があると、位置が 1 つずれる
+    fun loader() = if (history().atEnd) 0 else 1
+    fun shown(): Boolean {
+        val msgs = history().messages
+        val from = loader()
+        val visible = layoutInfo.visibleItemsInfo
+        return layoutInfo.totalItemsCount == msgs.size + from + 1 && visible.isNotEmpty() &&
+            visible.all { it.key == (if (it.index < from) "newer" else msgs.getOrNull(it.index - from)?.id ?: "top") }
     }
+    // 読み込み直した直後は、一覧がまだ前の中身で並んでいることがある。そこで高さを見ると別の行に合わせてしまうので、今の中身が並ぶまで待つ。
+    // 時間では打ち切らない: 合わせる前に戻ると、呼び元が既読にしてよいことにする。待つ間に届いたものも含めて比べるので、並べばすぐ終わる
+    if (!shown()) {
+        requestScrollToItem((index() + loader() - newerShown).coerceAtLeast(0))
+        snapshotFlow { shown() }.first { it }
+    }
+    val index = index()
+    if (index < 0) return false
+    val lazyIndex = index + loader()
+    scrollToItem((lazyIndex - newerShown).coerceAtLeast(0))
     // 下から並べているので、位置は下端から数える
     fun item() = layoutInfo.visibleItemsInfo.firstOrNull { it.key == id }
     val height = layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset
     if (item()?.let { it.offset + it.size <= height } == true) return false
-    // 一覧の先頭に「新しい側を読み込み中」の行があると、位置が 1 つずれる
-    val lazyIndex = index + if (h.atEnd) 0 else 1
     scrollToItem(lazyIndex)
     val size = item()?.size ?: return false
     scrollToItem(lazyIndex, size + margin - height)
@@ -881,7 +886,7 @@ internal sealed interface UnreadTarget {
     /** 未読の始まりが無い・分からない */
     data object None : UnreadTarget
     /** 読み込んだ範囲にある。[index] は一覧 (LazyColumn) での位置 */
-    data class InWindow(val index: Int) : UnreadTarget
+    data class InWindow(val index: Int, val messageId: String) : UnreadTarget
     /** 読み込んだ範囲より古い側にある (通知から新しいメッセージへ飛んだ後・「最新へ」の後など) */
     data object Older : UnreadTarget
     /** 読み込んだ範囲より新しい側にある (古いメッセージへ飛んだ後・上へ読み進めて新しい側を捨てた後) */
@@ -904,7 +909,7 @@ internal fun unreadTargetOf(history: HistoryState, before: String?, latest: Mess
         // いちばん古いものまで未読で、さらに古い側がある: 未読の始まりはもっと古い側にある
         i == msgs.lastIndex && !history.atTop -> UnreadTarget.Older
         // 一覧の先頭に「新しい側を読み込み中」の行があると、位置が 1 つずれる
-        else -> UnreadTarget.InWindow(i + (if (history.atEnd) 0 else 1))
+        else -> UnreadTarget.InWindow(i + (if (history.atEnd) 0 else 1), msgs[i].id)
     }
 }
 

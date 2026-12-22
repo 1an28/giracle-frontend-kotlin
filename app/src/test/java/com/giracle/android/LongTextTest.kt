@@ -261,7 +261,7 @@ class LongTextTest {
     }
 
     /** 前回の内容 ([old] 件、全部既読) を出している間に、未読 30 件の入った最新が届く。[before] は、届く前にすること */
-    private fun refreshWhileShowingCache(old: Int, before: () -> Unit = {}) {
+    private fun refreshWhileShowingCache(old: Int, before: () -> Unit = {}, after: () -> Unit = {}) {
         val read = (0 until old).map { "o$it" to "既読 $it" }
         val me = graph.store.me.value
         graph.store.me.value = null // 入っていると restore は何もしない
@@ -277,6 +277,7 @@ class LongTextTest {
         assertTrue("前回の内容が出ている", graph.store.history("ch").value.fromCache && exists(TestTags.message("o${old - 1}")))
         before()
         gate.countDown()
+        after()
         await("最新が届く") { graph.store.history("ch").value.let { it.loaded && !it.fromCache } }
         settle()
     }
@@ -286,6 +287,22 @@ class LongTextTest {
         refreshWhileShowingCache(old = 3)
         rule.onNodeWithTag(TestTags.message("n0")).assertIsDisplayed()
         assertFalse(exists(TestTags.message("n29")))
+        assertEquals(true, graph.store.hasNew.value["ch"])
+    }
+
+    /** 最新が届いて位置を合わせる間に新着が続いても、未読の始まりから見せる。合わせられないまま既読にしない */
+    @Test fun arrivalsWhileAligningKeepUnreadStart() {
+        refreshWhileShowingCache(old = 3, after = {
+            rule.mainClock.autoAdvance = false
+            await("最新が並び始める") { !graph.store.history("ch").value.fromCache }
+            // 1 フレームに 1 件ずつ、2 秒ほど届き続ける
+            repeat(120) { i ->
+                graph.store.addMessage(Message(id = "x$i", channelId = "ch", userId = "u1", content = "新着 $i", createdAt = time(100 + i)))
+                rule.mainClock.advanceTimeByFrame()
+            }
+            rule.mainClock.autoAdvance = true
+        })
+        rule.onNodeWithTag(TestTags.message("n0")).assertIsDisplayed()
         assertEquals(true, graph.store.hasNew.value["ch"])
     }
 
