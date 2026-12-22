@@ -41,6 +41,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 1 チャンネル分の履歴。messages は新しい順 (index 0 が最新) */
 @Immutable
@@ -359,6 +360,7 @@ class ChatStore(
         // 受信の購読を読み込みより前に始め、読み込みの間に届いた知らせは、結果を当て終えてから当てる (#244、D-127)
         startReceiving()
         holdingFrames {
+        val since = readSeq.get()
         val tasks = listOf(
             async { me.value = api.userInfo(userId).also { putUser(it) } },
             async { serverConfig.value = api.serverConfig() },
@@ -366,10 +368,10 @@ class ChatStore(
             async { roles.value = api.roles().associateBy { it.id } },
             async {
                 val rt = api.readTimes().associate { it.channelId to it.readTime }
-                readTimes.value = rt
+                applyReadTimes(rt, since)
                 readTimesBefore.value = rt
             },
-            async { hasNew.value = api.hasNew() },
+            async { applyHasNew(api.hasNew(), since) },
             async { inbox.value = api.inbox() },
             async { customEmoji.value = api.customEmoji() },
             async { runCatching { notificationConfig.value = api.notificationConfig() } },
@@ -551,11 +553,12 @@ class ChatStore(
         }
 
     private suspend fun initialLoadNoWs(userId: String) = coroutineScope {
+        val since = readSeq.get()
         listOf(
             async { me.value = api.userInfo(userId).also { putUser(it) } },
             async { channels.value = api.channelList() },
-            async { readTimes.value = api.readTimes().associate { it.channelId to it.readTime } },
-            async { hasNew.value = api.hasNew() },
+            async { applyReadTimes(api.readTimes().associate { it.channelId to it.readTime }, since) },
+            async { applyHasNew(api.hasNew(), since) },
             async { inbox.value = api.inbox() },
         ).awaitAll()
     }
@@ -910,6 +913,49 @@ class ChatStore(
 
     private val readTimeJobs = ConcurrentHashMap<String, Job>()
 
+    /** 手元で既読を進めた順番 ([seq]) と、そのとき最新まで読んだか ([toLatest]) */
+    private class LocalRead(val seq: Int, val toLatest: Boolean)
+    private val readSeq = AtomicInteger()
+    private val localReads = ConcurrentHashMap<String, LocalRead>()
+
+    /**
+     * 手元の操作で既読の時刻を [time] まで進める。今より前には戻さない (D-162)。進めたら true。
+     * [toLatest] は、チャンネルの最新まで読んだときだけ true (読み込みの応答の古い未読の印を当てない。[applyHasNew])
+     */
+    fun advanceReadTime(channelId: String, time: String, toLatest: Boolean = false): Boolean {
+        val cur = readTimes.value[channelId]
+        if (cur != null && !isAfter(time, cur)) return false
+        // 時刻より先に覚える。逆の順だと、間に当たった読み込みの応答が、進めた時刻を戻す
+        localReads[channelId] = LocalRead(readSeq.incrementAndGet(), toLatest)
+        return forwardReadTime(channelId, time)
+    }
+
+    /** 既読の時刻を前にだけ進める。進めたら true */
+    private fun forwardReadTime(channelId: String, time: String): Boolean {
+        var advanced = false
+        readTimes.update { m ->
+            val cur = m[channelId]
+            advanced = cur == null || isAfter(time, cur)
+            if (advanced) m + (channelId to time) else m
+        }
+        return advanced
+    }
+
+    /**
+     * 読み込みで取った既読の時刻 [fetched] を当てる。サーバーの値をそのまま使い、読み込みの間 ([since] より後) に手元で進めたものだけは、
+     * 応答のほうが古ければ戻さない (応答は、進める前にサーバーが決めた値でありうる。D-162)
+     */
+    private fun applyReadTimes(fetched: Map<String, String>, since: Int) = readTimes.update { cur ->
+        fetched + cur.filter { (ch, t) ->
+            (localReads[ch]?.seq ?: 0) > since && fetched[ch].let { it == null || isAfter(t, it) }
+        }
+    }
+
+    /** 読み込みで取った未読の印 [fetched] を当てる。読み込みの間に手元で最新まで読んだチャンネルには付けない ([applyReadTimes] と同じ理由) */
+    private fun applyHasNew(fetched: Map<String, Boolean>, since: Int) = hasNew.update {
+        fetched.filterKeys { ch -> localReads[ch].let { it == null || !it.toLatest || it.seq <= since } }
+    }
+
     /**
      * 既読時刻を更新する (最新のメッセージを表示しているときに呼ぶ)。
      * 連続スクロールでの多重送信を避けるため 300ms まとめる。
@@ -920,14 +966,9 @@ class ChatStore(
         if (!s.atEnd || s.fromCache) return
         // 送信中の仮のもの (D-071) の時刻は端末の時計なので、既読の時刻にしない
         val newest = s.messages.firstOrNull { !it.pending }?.createdAt ?: return
-        val current = readTimes.value[channelId]
-        if (current != null && !isAfter(newest, current)) {
-            if (hasNew.value[channelId] == true) hasNew.update { it - channelId }
-            return
-        }
-        readTimes.update { it + (channelId to newest) }
+        val advanced = advanceReadTime(channelId, newest, toLatest = true)
         hasNew.update { it - channelId }
-        pushReadTime(channelId, newest)
+        if (advanced) pushReadTime(channelId, newest)
     }
 
     /**
@@ -940,17 +981,20 @@ class ChatStore(
         targets.map { ch ->
             async {
                 try {
+                    val before = lastMessages[ch]?.value
                     val latest = api.history(ch, fetchLength = 1, direction = "older").history.firstOrNull()
                     if (latest != null) {
                         val cur = readTimes.value[ch]
                         if (cur == null || isAfter(latest.createdAt, cur)) {
                             api.updateReadTime(ch, latest.createdAt)
-                            readTimes.update { it + (ch to latest.createdAt) }
+                            advanceReadTime(ch, latest.createdAt, toLatest = true)
                         }
                     }
-                    // 既読にしている間に新着が届いていたら、その未読表示は残す
-                    val arrived = lastArrival[ch]
-                    if (latest == null || arrived == null || !isAfter(arrived, latest.createdAt)) hasNew.update { it - ch }
+                    // 既読にしている間に新着が届いていたら、その未読表示は残す。取りに行く前から知っていたもの (before) が
+                    // 応答より新しいのは、消されたものなので数えない
+                    val now = lastMessages[ch]?.value
+                    val arrived = latest != null && now != null && now.id != before?.id && isAfter(now.createdAt, latest.createdAt)
+                    if (!arrived) hasNew.update { it - ch }
                     true
                 } catch (e: CancellationException) {
                     throw e
@@ -961,9 +1005,6 @@ class ChatStore(
             }
         }.awaitAll().count { !it }
     }
-
-    /** チャンネルごとの、最後に届いた他の人のメッセージの時刻 (「すべて既読」の最中に届いた新着を見分ける) */
-    private val lastArrival = ConcurrentHashMap<String, String>()
 
     private fun pushReadTime(channelId: String, time: String) {
         readTimeJobs[channelId]?.cancel()
@@ -1209,9 +1250,12 @@ class ChatStore(
             "message::ReadTimeUpdated" -> {
                 val rt = decode(ReadTime.serializer(), d) ?: return
                 if (rt.userId.isNotEmpty() && rt.userId != me.value?.id) return
-                readTimes.update { it + (rt.channelId to rt.readTime) }
-                // 別端末で既読にしたら未読表示も消す
-                hasNew.update { it - rt.channelId }
+                // 自分が既読にした分も返ってくる。その間に新着や新しい既読があると、古い知らせになっている (#308、D-162)
+                forwardReadTime(rt.channelId, rt.readTime)
+                // 別端末で既読にしたら未読表示も消す。知っている最後の発言より前までの既読なら、まだ未読があるので残す。
+                // 最後の発言が分からなければ消す (残すと、別の端末で読んだのに消えないため)
+                val latest = lastMessages[rt.channelId]?.value
+                if (latest == null || !isAfter(latest.createdAt, rt.readTime)) hasNew.update { it - rt.channelId }
             }
             "inbox::Added" -> {
                 val obj = d?.jsonObject ?: return
@@ -1296,12 +1340,14 @@ class ChatStore(
         ensureUser(m.userId)
         if (m.userId == myId) {
             // 自分の送信は既読扱い (Web 版と同じくサーバーにも送る)
-            readTimes.update { it + (m.channelId to m.createdAt) }
-            readTimesBefore.update { it + (m.channelId to m.createdAt) }
-            pushReadTime(m.channelId, m.createdAt)
+            // 読み込みの間止めてあった知らせは、その間に進んだ既読より古いことがある。戻さず、送る前の新しい既読も取り消さない (D-162)
+            if (advanceReadTime(m.channelId, m.createdAt)) pushReadTime(m.channelId, m.createdAt)
+            readTimesBefore.update { b ->
+                val cur = b[m.channelId]
+                if (cur.isNullOrEmpty() || isAfter(m.createdAt, cur)) b + (m.channelId to m.createdAt) else b
+            }
             return
         }
-        lastArrival[m.channelId] = m.createdAt
         if (!viewing) {
             hasNew.update { it + (m.channelId to true) }
             val cfg = notificationConfig.value
