@@ -82,9 +82,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.Image
 import coil3.compose.rememberAsyncImagePainter
@@ -271,7 +271,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             val before = readBefore[channelId]
             if (before.isNullOrEmpty()) return@LaunchedEffect
             val firstUnread = history.messages.indexOfLast { ChatStore.isAfter(it.createdAt, before) }
-            // 2 つ以内なら最新から見せるが、長いものが並ぶと未読の始まりが画面の上に隠れるので、そのときは合わせる (D-160)
+            // 未読が 3 つ以内なら最新から見せるが、長いものが並ぶと未読の始まりが画面の上に隠れるので、そのときは合わせる (D-160)
             if (firstUnread > 2 || (firstUnread >= 0 && listState.firstVisibleItemScrollOffset == 0)) {
                 showFromTop(history, firstUnread, newerShown = 2)
             }
