@@ -42,6 +42,8 @@ import com.giracle.android.data.model.Channel
 import com.giracle.android.ui.LocalNavigator
 import com.giracle.android.ui.common.AppIcons
 import com.giracle.android.ui.common.Badge
+import com.giracle.android.ui.common.ConfirmDialog
+import com.giracle.android.ui.common.LEAVE_CHANNEL_NOTE
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.SubScreen
@@ -62,6 +64,7 @@ fun ChannelBrowserScreen() {
     var query by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Channel?>(null) }
+    var leaving by remember { mutableStateOf<Channel?>(null) }
     val canManage = store.can("manageChannel")
     val joined = me?.channelJoin?.map { it.channelId }?.toSet() ?: emptySet()
 
@@ -87,7 +90,7 @@ fun ChannelBrowserScreen() {
                             }
                             if (c.description.isNotBlank()) Text(c.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        if (isJoined) OutlinedButton(onClick = { act { graph.api.leaveChannel(c.id) } }) { Text("退出") }
+                        if (isJoined) OutlinedButton(onClick = { leaving = c }) { Text("退出") }
                         else Button(onClick = { act { graph.api.joinChannel(c.id) } }) { Text("参加") }
                         if (canManage) IconButton(onClick = { deleting = c }) { Icon(Icons.Default.Delete, "削除", tint = MaterialTheme.colorScheme.error) }
                     }
@@ -120,6 +123,12 @@ fun ChannelBrowserScreen() {
                 }) { Text("作成") }
             },
             dismissButton = { TextButton(onClick = { creating = false }) { Text("キャンセル") } },
+        )
+    }
+    leaving?.let { c ->
+        ConfirmDialog(
+            title = "#${c.name} から退出しますか？", confirmLabel = "退出", text = LEAVE_CHANNEL_NOTE,
+            onConfirm = { act { graph.api.leaveChannel(c.id) } }, onDismiss = { leaving = null },
         )
     }
     deleting?.let { c ->

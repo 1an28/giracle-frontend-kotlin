@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.data.model.User
 import com.giracle.android.ui.LocalNavigator
+import com.giracle.android.ui.common.ConfirmDialog
+import com.giracle.android.ui.common.LEAVE_CHANNEL_NOTE
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.RoleChip
@@ -101,9 +103,15 @@ fun ChannelSettingsScreen(channelId: String) {
                     Text("チャンネル ID: $channelId", style = MaterialTheme.typography.labelSmall)
                     TextButton(onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("id", "#<$channelId>"))) }; ctx.toast("チャンネルへの参照をコピーしました") }) { Text("チャンネルへの参照 (#<ID>) をコピー") }
                     if (me?.channelJoin?.any { it.channelId == channelId } == true) {
-                        OutlinedButton(onClick = { scope.launch { runCatching { graph.api.leaveChannel(channelId) }.onSuccess { nav.reset() }.onFailure { ctx.toast(it.userMessage()) } } }) {
+                        var leaving by remember { mutableStateOf(false) }
+                        OutlinedButton(onClick = { leaving = true }) {
                             Text("チャンネルから退出", color = MaterialTheme.colorScheme.error)
                         }
+                        if (leaving) ConfirmDialog(
+                            title = "#${c.name} から退出しますか？", confirmLabel = "退出", text = LEAVE_CHANNEL_NOTE,
+                            onConfirm = { scope.launch { runCatching { graph.api.leaveChannel(channelId) }.onSuccess { nav.reset() }.onFailure { ctx.toast(it.userMessage()) } } },
+                            onDismiss = { leaving = false },
+                        )
                     }
                 }
             } else {
@@ -111,6 +119,7 @@ fun ChannelSettingsScreen(channelId: String) {
                 var reload by remember { mutableStateOf(0) }
                 var inviting by remember { mutableStateOf(false) }
                 var sheet by remember { mutableStateOf<String?>(null) }
+                var kicking by remember { mutableStateOf<User?>(null) }
                 LaunchedEffect(reload) {
                     members.clear()
                     var cursor: String? = null
@@ -127,13 +136,20 @@ fun ChannelSettingsScreen(channelId: String) {
                     LazyColumn {
                         items(members, key = { it.id }) { u ->
                             UserRow(u, u.id in online, trailing = if (canManage && u.id != me?.id) ({
-                                TextButton(onClick = { act { graph.api.kick(channelId, u.id); reload++ } }) { Text("キック", color = MaterialTheme.colorScheme.error) }
+                                TextButton(onClick = { kicking = u }) { Text("キック", color = MaterialTheme.colorScheme.error) }
                             }) else null) { sheet = u.id }
                         }
                     }
                 }
                 if (inviting) InviteDialog(exclude = members.map { it.id }.toSet(), onDismiss = { inviting = false }) { u -> act { graph.api.invite(channelId, u.id); reload++ } }
                 sheet?.let { UserSheet(it) { sheet = null } }
+                kicking?.let { u ->
+                    ConfirmDialog(
+                        title = "${u.displayName} さんをキックしますか？", confirmLabel = "キック",
+                        text = "キックしたことは、このチャンネルのメッセージに表示されます。",
+                        onConfirm = { act { graph.api.kick(channelId, u.id); reload++ } }, onDismiss = { kicking = null },
+                    )
+                }
             }
         }
     }
