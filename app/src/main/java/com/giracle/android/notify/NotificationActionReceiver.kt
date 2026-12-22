@@ -54,11 +54,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     // 既読の位置を、このメッセージまで進める (今より前には戻さない)
                     runCatching {
                         val t = graph.api.message(messageId).createdAt
-                        val cur = store.readTimes.value[channelId]
-                        if (cur == null || ChatStore.isAfter(t, cur)) {
-                            store.readTimes.value = store.readTimes.value + (channelId to t)
-                            graph.api.updateReadTime(channelId, t)
-                        }
+                        if (store.advanceReadTime(channelId, t)) graph.api.updateReadTime(channelId, t)
                     }
                 }
                 // 返信したら、通知を消さずに会話へ自分の発言として足す (続けて返信できるように。#38)。

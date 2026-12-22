@@ -252,8 +252,9 @@ S-3 や S-5 のように入口が増えたとき、アプリは「このサー�
 (`message.service.ts` の `UpdateReadTime`。backend `b31b687` の原文を主セッションが読んだ。2026-12-21。送って確かめてはいない)。
 そのため、読んだメッセージを「あとで読む」ために未読へ戻す機能 (Slack は「Mark a message as unread」を Option/Alt + クリックで持つ。Slack の help の
 「View all your unread messages」のショートカットの表で確かめた) のうち、**端末をまたいで揃う形**は、クライアントだけでは作れない。
-また、`message::ReadTimeUpdated` を受けたとき、Web 版 (`0653ef7` の `src/WS/Message/ReadTimeUpdate.ts`) は前に進んだ時刻だけを当て、このアプリ (`ChatStore.kt`) は未読の印を消すので、
-サーバーが前に戻した時刻を送っても、今のクライアントはどちらも未読に戻らない (どちらも原文・コードを読んで確かめた。動かしてはいない)。A・B はクライアントの側の直しも要る。
+また、`message::ReadTimeUpdated` を受けたとき、Web 版 (`0653ef7` の `src/WS/Message/ReadTimeUpdate.ts`) も、このアプリ (`ChatStore.kt`、D-162) も、前に進んだ時刻だけを当てるので、
+サーバーが前に戻した時刻を送っても、今のクライアントはどちらも未読に戻らない (Web 版は原文を読んだ。動かしてはいない)。A・B はクライアントの側の直しも要る。
+自分の既読は遅れて返ってくることがあり、時刻だけでは「戻した」と「遅れた」を見分けられないので、戻したことが分かる印 (例: `rewind: true`) を知らせに付ける。
 
 - A. `read-time/update` に、前に戻すことを許す指定 (例: `allowRewind: true`) を足す。戻したときも `message::ReadTimeUpdated` を送る
 - B. 「未読にする」専用の窓口を足す (メッセージの ID を受け、その直前の時刻にする)
