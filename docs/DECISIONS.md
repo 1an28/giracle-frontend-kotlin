@@ -3232,6 +3232,16 @@
 - **テスト** (`ImageDecodeTest`、Robolectric の API 26 と 35): 直す前は API 26 で失敗し (GIF は `AnimatedImageDecoder` が選ばれ、動く WebP は読み込み失敗)、直した後は通る。
   Robolectric には `android.graphics.Movie` が無い (API 26・35 とも null を返した) ので、API 26 の GIF は選ばれるデコーダまでしか見ない。
   API 26 用の Android の jar (約 91MB) を取る
+- **Android 8.0 のエミュレータで前後を比べた** (子セッションが CI の run 50992311046 のログで。API 26 の google_apis、使い捨てのブランチで
+  `connectedDebugAndroidTest` を流した。main には入れない。4×4 の画像を読み、描いて 1 画素の色を見た):
+  | 画像 | 直す前 (`AnimatedImageDecoder` を足した読み込み役) | 直した後 (アプリの読み込み役) |
+  |---|---|---|
+  | 動く GIF | `NoClassDefFoundError: android.graphics.ImageDecoder` で失敗 | `MovieDrawable`、赤 (1 コマ目) |
+  | 動く WebP | 同じ失敗 | `BitmapDrawable` (静止画)、赤 (1 コマ目) |
+  | 非可逆・可逆の WebP、PNG | 出る | 出る |
+  - どちらもアプリは落ちず、失敗は Coil の読み込み失敗になった。直す前の構成は、同じ部品を足した読み込み役をテストの中で作ったもので、直す前の APK そのものではない
+- **確かめていないこと**: Android 8 で GIF のコマが進んで見えること (描いたのは 1 コマ目だけ)。実機。アプリの画面 (アイコン・絵文字・添付) で見えること。
+  `GifDecoder` が大きい GIF を読むときのメモリと軽さ
 - **NewApi の見張り**: `lint { fatal += "NewApi" }` を入れる。配布版のビルド (`assembleRelease`) が今も走らせている `lintVitalRelease` が止めるので、
   CI に手順を足さない。直す前のコードは `GiracleApp.kt:73` で止まることを確かめた。増える時間は、手元で `lintVitalAnalyzeRelease` を
   3 回ずつ流して約 6 秒 (約 5.5 秒 → 約 12.5 秒)。`lintDebug` 全体を CI で走らせる案は、ほかのエラーが 5 件 (Compose の検査) 残っていて、この変更の外なので入れない

@@ -147,7 +147,7 @@ val robolectricRuntime: Configuration = configurations.create("robolectricRuntim
 dependencies {
     robolectricRuntime("org.robolectric:android-all-instrumented:15-robolectric-14663667-2-i7")
 }
-// minSdk (Android 8) での確かめ用 (GifDecodeTest、D-157)。同じ部品の 2 つの版は 1 つの Configuration に入れると片方になるので分ける
+// minSdk (Android 8) での確かめ用 (ImageDecodeTest、D-157)。同じ部品の 2 つの版は 1 つの Configuration に入れると片方になるので分ける
 val robolectricRuntimeMinSdk: Configuration = configurations.create("robolectricRuntimeMinSdk")
 dependencies {
     robolectricRuntimeMinSdk("org.robolectric:android-all-instrumented:8.0.0_r4-robolectric-r1-i7")
