@@ -913,7 +913,7 @@ class UiScreenshotTest {
         val ids = (1..40).map { send(ch, "表示位置の確認 $it\n2 行目\n3 行目") }
         // 古いほう。開いた直後 (最新が見える位置) には描かれないが、最初に読み込む 30 件 (ids[10]〜) には入っている。
         // 30 件より古いもの (以前は ids[4]) を使うと、古い側の続きの読み込みが間に合わずに端に着き、
-        // performScrollToNode が見つけられずに落ちることがあった (#88)。確かめたいのは幅を変えても表示位置が残ることなので、続きの読み込みは要らない
+        // performScrollToNode が見つけられずに落ちることがあった (#88)。そのため、続きの読み込みを待つのは、ここまで動かした後にする
         val old = ids[12]
         val size = mutableStateOf(androidx.compose.ui.unit.DpSize(1024.dp, 768.dp))
 
@@ -922,6 +922,10 @@ class UiScreenshotTest {
         waitTag(TestTags.message(ids.last()))
         assertTrue("開いた直後に古いメッセージが描かれている (確認の前提が崩れた)", !exists(hasTestTag(TestTags.message(old))))
         rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).performScrollToNode(hasTestTag(TestTags.message(old)))
+        // 古い側の続きが届くまで待ってから撮る。届く前は、読み込んだ中でいちばん古い行に見出し (送信者の名前) が付いて上のバーのすぐ下に来て、
+        // 押せる範囲の検査がたまに落ちた (#298)
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        awaitAdvancing { graph.store.history(ch).value.messages.any { it.id == ids.first() } }
         waitTag(TestTags.message(old)); shot("12_pane_wide_scrolled")
 
         // 狭くする (1 ペイン): チャンネルだけが出て、表示位置はそのまま
@@ -1093,6 +1097,8 @@ class UiScreenshotTest {
         awaitAdvancing { exists(hasTestTag(TestTags.message(unread.first()))) }
         rule.onNodeWithTag(TestTags.message(unread.first())).assertIsDisplayed()
         waitGone(TestTags.CHANNEL_JUMP_UNREAD)
+        // 跳んだ先には新着線がある (最新側を読み込んでいなくても。#287)
+        rule.onNodeWithTag(TestTags.CHANNEL_NEW_LINE).assertIsDisplayed()
         shot("16b_jump_unread_landed")
         // 上 (古い側) へ読み進めて未読の始まりを下に隠すと出る。押すと戻る
         val msgs = graph.store.history(ch).value
@@ -1106,6 +1112,45 @@ class UiScreenshotTest {
         rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).performScrollToIndex(0)
         advance(500)
         assertTrue("見た後に下へ読み進めたのに「未読の始まりへ」が出ている", !exists(hasTestTag(TestTags.CHANNEL_JUMP_UNREAD)))
+    }
+
+    /**
+     * 未読が一度に読み込む数 (新しい側 30 件) より多いチャンネルを開いた直後も、未読の始まりの上に新着線が出る (#287)。
+     * 最新側をまだ読み込んでいない (atEnd が false) と、線を引いていなかった
+     */
+    @Test fun newLineWithManyUnread() {
+        assumeTrue(server != null)
+        val ch = newChannel("newline")
+        repeat(5) { send(ch, "既読 %02d".format(it)) }
+        val suffix = System.currentTimeMillis().toString().takeLast(6)
+        val other = runBlocking {
+            fixture.createInvite("nl$suffix", 1)
+            val prefs = Prefs(ApplicationProvider.getApplicationContext(), "ui-other4").apply { clearSession() }
+            GiracleApi(buildOkHttp(prefs, null), Endpoint.parse(server!!)!!).also { api ->
+                api.signUp("nl$suffix", "pass1234", "nl$suffix")
+                api.signIn("nl$suffix", "pass1234")
+                api.joinChannel(ch)
+            }
+        }
+        // 既読の時刻をサーバーに作り、30 件より多い未読を送ってから起動する (jumpToUnreadButton と同じ理由)
+        runBlocking { fixture.updateReadTime(ch, fixture.history(ch, fetchLength = 1).history.first().createdAt) }
+        val unread = runBlocking { (0 until 40).map { other.send(ch, "未読 %02d".format(it), emptyList(), null).id } }
+        startApp()
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        click(TestTags.homeChannel(ch))
+        awaitAdvancing { exists(hasTestTag(TestTags.message(unread.first()))) }
+        assertTrue("最新側まで読み込んでいる (この確かめの前提が崩れた)", !graph.store.history(ch).value.atEnd)
+        awaitAdvancing { exists(hasTestTag(TestTags.CHANNEL_NEW_LINE)) }
+        rule.onNodeWithTag(TestTags.CHANNEL_NEW_LINE).assertIsDisplayed()
+        rule.onNodeWithTag(TestTags.message(unread.first())).assertIsDisplayed()
+        shot("17_new_line_many_unread")
+        // 自分が送ると既読になり、線は消える (自分の発言の上に移らない)
+        val typed = "新着線の確かめからの送信"
+        click(TestTags.COMPOSER_INPUT)
+        rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(typed)
+        click(TestTags.COMPOSER_SEND)
+        awaitAdvancing { exists(messageWithText(typed)) }
+        assertTrue("送った後に新着線が残っている", !exists(hasTestTag(TestTags.CHANNEL_NEW_LINE)))
     }
 
     @Test fun login() {
