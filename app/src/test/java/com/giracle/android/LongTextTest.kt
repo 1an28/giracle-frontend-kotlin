@@ -57,8 +57,10 @@ class LongTextTest {
     private val graph get() = ApplicationProvider.getApplicationContext<GiracleApp>().graph
     private val server = MockWebServer()
     private val restoration by lazy { StateRestorationTester(rule) }
+    /** 開けるまで、履歴の応答を止める (初めは止めない) */
+    @Volatile private var gate = java.util.concurrent.CountDownLatch(0)
     /** 古い順 */
-    private var bodies = listOf<Pair<String, String>>()
+    @Volatile private var bodies = listOf<Pair<String, String>>()
 
     private fun time(i: Int) = java.time.Instant.parse("2026-12-22T00:00:00Z").plusSeconds(i * 10L).toString()
     private fun esc(s: String) = s.replace("\n", "\\n")
@@ -67,6 +69,7 @@ class LongTextTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 if (!request.url.encodedPath.endsWith("get-history/ch")) return MockResponse.Builder().code(404).build()
+                gate.await(30, java.util.concurrent.TimeUnit.SECONDS)
                 val list = bodies.withIndex().reversed().joinToString(",") { (i, b) ->
                     """{"id":"${b.first}","channelId":"ch","userId":"u1","content":"${esc(b.second)}","createdAt":"${time(i)}"}"""
                 }
@@ -83,6 +86,7 @@ class LongTextTest {
     }
 
     @After fun tearDown() {
+        gate.countDown()
         server.close()
         Drafts.clear(ctx)
         // アイコンの読み込みで作られた画像の部品は、同じプロセスの後のテストにも残る。残すと UiScreenshotTest.imageViewer の画像が読み込めずに落ちた
@@ -254,6 +258,44 @@ class LongTextTest {
         val list = rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).fetchSemanticsNode()
         assertTrue("u1 の上端 ${top("u1")} が画面の上 ${list.positionInRoot.y} より下", top("u1") >= list.positionInRoot.y)
         rule.onNodeWithTag(TestTags.CHANNEL_NEW_LINE, useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    /** 前回の内容 ([old] 件、全部既読) を出している間に、未読 30 件の入った最新が届く。[before] は、届く前にすること */
+    private fun refreshWhileShowingCache(old: Int, before: () -> Unit = {}) {
+        val read = (0 until old).map { "o$it" to "既読 $it" }
+        val me = graph.store.me.value
+        graph.store.me.value = null // 入っていると restore は何もしない
+        graph.store.restore(
+            com.giracle.android.data.Snapshot(
+                userId = ME, me = me, channels = graph.store.channels.value, users = graph.store.users.value.values.toList(),
+                readTimes = mapOf("ch" to time(old - 1)), hasNew = mapOf("ch" to true),
+                histories = mapOf("ch" to read.mapIndexed { i, b -> Message(id = b.first, channelId = "ch", userId = "u1", content = b.second, createdAt = time(i)) }.reversed()),
+            ),
+        )
+        gate = java.util.concurrent.CountDownLatch(1)
+        open(*(read + (0 until 30).map { "n$it" to "未読 $it" }).toTypedArray())
+        assertTrue("前回の内容が出ている", graph.store.history("ch").value.fromCache && exists(TestTags.message("o${old - 1}")))
+        before()
+        gate.countDown()
+        await("最新が届く") { graph.store.history("ch").value.let { it.loaded && !it.fromCache } }
+        settle()
+    }
+
+    /** 前回の内容を出してから最新が届いても、未読の始まりから見せる。最下部へ動かして、見ていないのに既読にしない */
+    @Test fun refreshAfterCacheShowsUnreadStart() {
+        refreshWhileShowingCache(old = 3)
+        rule.onNodeWithTag(TestTags.message("n0")).assertIsDisplayed()
+        assertFalse(exists(TestTags.message("n29")))
+        assertEquals(true, graph.store.hasNew.value["ch"])
+    }
+
+    /** 前回の内容を見ている間に利用者がスクロールしていたら、その位置を動かさない (D-047) */
+    @Test fun refreshKeepsPositionScrolledInCache() {
+        refreshWhileShowingCache(old = 60) {
+            rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).performScrollToNode(hasTestTag(TestTags.message("o5"))); settle()
+        }
+        rule.onNodeWithTag(TestTags.message("o5")).assertIsDisplayed()
+        assertEquals(true, graph.store.hasNew.value["ch"])
     }
 
     private fun arrive(id: String, i: Int, body: String = "新着") {

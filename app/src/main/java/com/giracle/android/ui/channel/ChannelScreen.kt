@@ -261,18 +261,27 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     // キャッシュを見ている間に利用者がスクロールしていたら、その位置を優先して動かさない
     var positioned by remember(channelId) { mutableStateOf(jumpTo != null) }
     val ready = history.loaded && !history.fromCache
-    LaunchedEffect(ready) {
-        if (!ready) return@LaunchedEffect
+    // キャッシュを見ている間に、最新の下端から動いたか (キャッシュを出さなかったら null)。取り直した後の位置では見分けられない:
+    // 新しいものが先に並ぶと、一覧は前の最新に留まろうとして、利用者が触れなくても先頭でなくなる (D-160)
+    var movedInCache by remember(channelId) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(ready, history.loaded) {
+        if (!ready) {
+            val newest = history.messages.firstOrNull()?.id
+            snapshotFlow {
+                val shown = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
+                if (!history.fromCache || shown == null) null else shown != newest || listState.firstVisibleItemScrollOffset > 0
+            }.collect { if (it != null) movedInCache = it }
+        }
         // 指定のメッセージへ飛ぶとき (jumpTo) は、飛び終えたところで既読にしてよくなる ([jump])
         if (positioned) { if (jumpTo == null) readArmed = true; return@LaunchedEffect }
         positioned = true
         try {
-            if (listState.firstVisibleItemIndex > 0) return@LaunchedEffect
+            if (movedInCache ?: (listState.firstVisibleItemIndex > 0)) return@LaunchedEffect
             val before = readBefore[channelId]
             if (before.isNullOrEmpty()) return@LaunchedEffect
             val firstUnread = history.messages.indexOfLast { ChatStore.isAfter(it.createdAt, before) }
             // 未読が 3 つ以内なら最新から見せるが、長いものが並ぶと未読の始まりが画面の上に隠れるので、そのときは合わせる (D-160)
-            if (firstUnread > 2 || (firstUnread >= 0 && listState.firstVisibleItemScrollOffset == 0)) {
+            if (firstUnread > 2 || (firstUnread >= 0 && (movedInCache == false || listState.firstVisibleItemScrollOffset == 0))) {
                 showFromTop(history, firstUnread, newerShown = 2)
             }
         } finally {
