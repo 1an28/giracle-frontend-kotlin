@@ -736,17 +736,29 @@ class UiScreenshotTest {
         awaitAdvancing { badge(a) == null && badge(b) == null }
     }
 
-    @Test fun longText() {
+    /** ふつうの長さの一覧はそのまま、とても長いものだけ畳み、その場で開く (D-160)。[p] は画像の名前の頭 */
+    private fun longTextShots(p: String) {
         assumeTrue(server != null)
         val ch = newChannel("long")
-        val long = send(ch, (1..11).joinToString("\n") { "長文テスト $it 行目" })
+        val admin = runBlocking { fixture.userList(length = 5, username = adminUser) }.first { it.name == adminUser }
+        val list = "買うもの:\n・牛乳\n・卵\n・パン\n・りんご\n・米\n・洗剤"
+        val shopping = send(ch, list)
+        val long = send(ch, "@<${admin.id}> 長文の頭です\n" + (1..40).joinToString("\n") { "長文テスト $it 行目" } + "\n@<${admin.id}> 終わりのメンション")
+        send(ch, "下の発言")
 
         startApp()
         click(TestTags.homeChannel(ch))
-        waitTag(TestTags.expandLongText(long)); shot("08_long_text")
-        click(TestTags.expandLongText(long))
-        waitTag(TestTags.LONG_TEXT_DIALOG); shot("09_long_text_open")
+        waitTag(TestTags.expandLongText(long)); shot("08_long_text$p")
+        rule.onNodeWithTag(TestTags.expandLongText(long)).performClick()
+        rule.waitUntil(5_000) { exists(messageWithText("長文テスト 40 行目")) }
+        shot("09_long_text_open$p")
+        rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).performScrollToNode(hasTestTag(TestTags.message(shopping)))
+        assertTrue(exists(messageWithText(list))); shot("09b_long_text_list$p")
     }
+
+    @Test fun longText() = longTextShots("")
+    @Test fun longTextFont2() { org.robolectric.RuntimeEnvironment.setFontScale(2f); longTextShots("_font2") }
+    @Test @Config(qualifiers = "w1024dp-h768dp-mdpi") fun longTextTwoPane() = longTextShots("_two_pane")
 
     /** 入室の知らせ (システムメッセージ) の行。名前と本文が 1 つの流れで読めること。端末の文字が 1.0 と 2.0 の両方で描く (D-106) */
     private fun systemMessageShot(fontScale: Float, name: String) {

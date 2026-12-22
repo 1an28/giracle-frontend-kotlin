@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -117,7 +118,8 @@ class MessageCallbacks(
     val onReactionLongPress: (Message, String) -> Unit,
     val onImageClick: (FileAttached) -> Unit,
     val onFileDownload: (FileAttached) -> Unit,
-    val onExpand: (Message) -> Unit,
+    /** 長い本文を開く (open)・閉じる。growPx は、開くと本文が伸びる高さ (D-160) */
+    val onExpand: (m: Message, open: Boolean, growPx: Int) -> Unit,
     /** 右へすべらせて返信する (D-043)。null なら (チャンネルに参加していないなど) すべらせない */
     val onSwipeReply: ((Message) -> Unit)? = null,
     /** 絵文字を選んでリアクションを付ける (長押しのメニューの「絵文字を選ぶ」と同じ)。読み上げの操作から使う。null なら出さない */
@@ -149,6 +151,8 @@ fun MessageItem(
     highlighted: Boolean,
     gap: Int,
     cb: MessageCallbacks,
+    /** 長い本文を開いているか (D-160) */
+    opened: Boolean = false,
 ) {
     Column(Modifier.fillMaxWidth().padding(top = (gap * 2).dp)) {
         if (showDate) DateLine(m.createdAt)
@@ -176,7 +180,7 @@ fun MessageItem(
                 }
                 Column(Modifier.weight(1f)) {
                     if (showHeader) Header(m, cb)
-                    Body(m, cb)
+                    Body(m, opened, cb)
                 }
             }
             }
@@ -200,12 +204,12 @@ private fun Header(m: Message, cb: MessageCallbacks) {
 }
 
 @Composable
-private fun Body(m: Message, cb: MessageCallbacks) {
+private fun Body(m: Message, opened: Boolean, cb: MessageCallbacks) {
     val store = LocalStore.current
     val me by store.me.collectAsStateWithLifecycle()
     if (m.content.isNotEmpty()) {
-        if (MessageParser.isLong(m.content)) {
-            LongText(m, me?.id, cb)
+        if (mayBeLong(m.content)) {
+            LongMessageText(m, me?.id, opened, cb)
         } else {
             MessageText(m.content, me?.id, cb)
         }
@@ -229,31 +233,17 @@ private fun PinMark(messageId: String) {
     }
 }
 
-@Composable
-private fun LongText(m: Message, myId: String?, cb: MessageCallbacks) {
-    Column(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(8.dp))
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)).padding(10.dp),
-    ) {
-        // Web 版同様、先頭だけ見せて全文は別画面で開く
-        val preview = if (m.content.count { it == '\n' } > 5) m.content.take(10) + "…" else m.content.take(100) + "…"
-        MessageText(preview, myId, cb)
-        HorizontalDivider(Modifier.padding(vertical = 6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextButton(onClick = { cb.onExpand(m) }, modifier = Modifier.testTag(TestTags.expandLongText(m.id))) { Text("長文メッセージを展開する") }
-            Spacer(Modifier.weight(1f))
-            if (myId != null && MessageParser.mentions(m.content, myId)) Badge("@メンション", strong = true)
-            Badge("${m.content.length}文字")
-        }
-    }
-}
-
 /**
  * 本文。URL・メンション・チャンネル・メッセージリンク・インラインコードを AnnotatedString にする。
  * 解析結果はキャッシュされ、名前の解決はこの行で使う分だけ購読する。
+ * [liveLimit] 個より後のリンクと絵文字の画像は、見た目の文字と幅だけにして、押せる部品・画像を作らない (1 つずつ部品になり重いため。
+ * 長い本文の隠れた部分に使う。D-160)。その始まりに [IDLE_FROM] の印を付ける。自分へのメンションには [MENTION_ME] の印を付ける
  */
 @Composable
-fun MessageText(content: String, myId: String?, cb: MessageCallbacks, maxLines: Int = Int.MAX_VALUE) {
+fun MessageText(
+    content: String, myId: String?, cb: MessageCallbacks, modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE, onTextLayout: (TextLayoutResult) -> Unit = {}, liveLimit: Int = Int.MAX_VALUE,
+) {
     val store = LocalStore.current
     val segments = remember(content) { MessageParser.parse(content) }
     // この本文に出てくる人の名前だけを購読する (他人の情報更新で再描画しない)
@@ -285,34 +275,38 @@ fun MessageText(content: String, myId: String?, cb: MessageCallbacks, maxLines: 
     val inlineContent = remember(emojis) { inlineEmojiContent(emojis) { graph.api.customEmojiUrl(it) } }
     val colors = MaterialTheme.colorScheme
 
-    val text: AnnotatedString = remember(segments, names, channels, myId, colors, emojis) {
+    val text: AnnotatedString = remember(segments, names, channels, myId, colors, emojis, liveLimit) {
         buildAnnotatedString {
+            var parts = 0
+            fun live(): Boolean {
+                if (parts == liveLimit) addStringAnnotation(IDLE_FROM, "", length, length + 1)
+                return parts++ < liveLimit
+            }
+            fun link(link: LinkAnnotation, text: String) {
+                if (live()) withLink(link) { append(text) } else withStyle(link.styles?.style ?: SpanStyle()) { append(text) }
+            }
             for (s in segments) when (s) {
                 is Segment.Text -> append(s.text)
-                is Segment.Link -> withLink(LinkAnnotation.Url(s.url, TextLinkStyles(SpanStyle(color = colors.tertiary, textDecoration = TextDecoration.Underline)))) { append(s.url) }
+                is Segment.Link -> link(LinkAnnotation.Url(s.url, TextLinkStyles(SpanStyle(color = colors.tertiary, textDecoration = TextDecoration.Underline))), s.url)
                 is Segment.Mention -> {
                     val isMe = s.userId == myId
                     val name = names[s.userId] ?: s.userId.take(8)
-                    withLink(LinkAnnotation.Clickable("u:${s.userId}", TextLinkStyles(SpanStyle(background = if (isMe) colors.primary else colors.surfaceVariant, color = if (isMe) colors.onPrimary else colors.onSurface, fontWeight = FontWeight.Medium))) { cb.onUserClick(s.userId) }) {
-                        append("@$name")
-                    }
+                    val start = length
+                    link(LinkAnnotation.Clickable("u:${s.userId}", TextLinkStyles(SpanStyle(background = if (isMe) colors.primary else colors.surfaceVariant, color = if (isMe) colors.onPrimary else colors.onSurface, fontWeight = FontWeight.Medium))) { cb.onUserClick(s.userId) }, "@$name")
+                    if (isMe) addStringAnnotation(MENTION_ME, "", start, length)
                 }
                 is Segment.ChannelRef -> {
                     val name = channels.firstOrNull { it.id == s.channelId }?.name ?: "不明なチャンネル"
-                    withLink(LinkAnnotation.Clickable("c:${s.channelId}", TextLinkStyles(SpanStyle(fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline))) { cb.onChannelClick(s.channelId) }) {
-                        append("#$name")
-                    }
+                    link(LinkAnnotation.Clickable("c:${s.channelId}", TextLinkStyles(SpanStyle(fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline))) { cb.onChannelClick(s.channelId) }, "#$name")
                 }
                 is Segment.MessageLink -> {
                     val name = channels.firstOrNull { it.id == s.channelId }?.name ?: "チャンネル"
-                    withLink(LinkAnnotation.Clickable("m:${s.messageId}", TextLinkStyles(SpanStyle(color = colors.tertiary))) { cb.onMessageLink(s.channelId, s.messageId) }) {
-                        append("#$name のメッセージ")
-                    }
+                    link(LinkAnnotation.Clickable("m:${s.messageId}", TextLinkStyles(SpanStyle(color = colors.tertiary))) { cb.onMessageLink(s.channelId, s.messageId) }, "#$name のメッセージ")
                 }
                 is Segment.Code -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = colors.surfaceVariant)) { append(s.code) }
                 is Segment.Emoji -> when (val e = emojis[s.code]) {
                     // 画像は行の中に置く。選択・コピーでは `:<code>` になる
-                    is InlineEmoji.Custom -> appendInlineContent(inlineEmojiId(e.code), ":<${s.code}>")
+                    is InlineEmoji.Custom -> appendInlineContent(if (live()) inlineEmojiId(e.code) else IDLE_EMOJI, ":<${s.code}>")
                     is InlineEmoji.Unicode -> append(if (e.drawable) e.char else ":${s.code}:")
                     null -> append(":<${s.code}>")
                 }
@@ -320,10 +314,18 @@ fun MessageText(content: String, myId: String?, cb: MessageCallbacks, maxLines: 
         }
     }
     Text(
-        text, style = MaterialTheme.typography.bodyMedium, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
-        inlineContent = inlineContent,
+        text, modifier, style = MaterialTheme.typography.bodyMedium, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+        inlineContent = inlineContent, onTextLayout = onTextLayout,
     )
 }
+
+/** ここから後の部品は作っていない、という本文の中の印 ([MessageText] の liveLimit) */
+internal const val IDLE_FROM = "idle_from"
+/** 自分へのメンションの、本文の中の印 */
+internal const val MENTION_ME = "mention_me"
+/** 場所だけ取って描かない絵文字 (大きさは描くものと同じ) */
+private const val IDLE_EMOJI = "emoji_idle"
+private val emojiPlaceholder = Placeholder(1.4.em, 1.4.em, PlaceholderVerticalAlign.TextCenter)
 
 private fun inlineEmojiId(code: String) = "emoji:$code"
 
@@ -337,13 +339,14 @@ private fun inlineEmojiContent(emojis: Map<String, InlineEmoji?>, urlOf: (String
         if (e !is InlineEmoji.Custom) continue
         val id = inlineEmojiId(e.code)
         if (id in out) continue
-        out[id] = InlineTextContent(Placeholder(1.4.em, 1.4.em, PlaceholderVerticalAlign.TextCenter)) {
+        out[id] = InlineTextContent(emojiPlaceholder) {
             AsyncImage(
                 model = urlOf(e.code), contentDescription = e.code,
                 modifier = Modifier.fillMaxSize().testTag(TestTags.inlineEmoji(e.code)),
             )
         }
     }
+    if (out.isNotEmpty()) out[IDLE_EMOJI] = InlineTextContent(emojiPlaceholder) {}
     return out
 }
 

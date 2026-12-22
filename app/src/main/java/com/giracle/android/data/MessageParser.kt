@@ -81,9 +81,6 @@ object MessageParser {
     fun messageLinks(content: String): List<Segment.MessageLink> =
         parse(content).filterIsInstance<Segment.MessageLink>().distinct()
 
-    /** 長文判定 (Web 版と同じ: 500 文字超または改行 5 つ超) */
-    fun isLong(content: String): Boolean = content.length > 500 || content.count { it == '\n' } > 5
-
     /** 自分へのメンションを含むか */
     fun mentions(content: String, userId: String): Boolean = content.contains("@<$userId>")
 }
