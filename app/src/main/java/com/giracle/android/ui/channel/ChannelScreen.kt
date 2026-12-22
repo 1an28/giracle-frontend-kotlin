@@ -630,7 +630,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = null
-                    scope.launch { runCatching { graph.api.delete(m.id) }.onFailure { ctx.toast(it.userMessage()) } }
+                    scope.launch { runCatching { store.deleteMessage(m) }.onFailure { ctx.toast(it.userMessage()) } }
                 }) { Text("削除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("キャンセル") } },

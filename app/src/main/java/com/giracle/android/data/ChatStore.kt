@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -856,11 +858,19 @@ class ChatStore(
         }
     }
 
-    /** チャンネルから離れたとき。メモリ節約のため、最新側に揃っていれば末尾を詰める */
+    /**
+     * チャンネルから離れたとき。メモリ節約のため、最新側に揃っていれば末尾を詰める。
+     * 参加していないチャンネル (プレビュー) は知らせが届かず、消された発言が残るので、「キャッシュから」の印を付けて次に開いたときに取り直す (D-155)
+     */
     fun leaveChannel(channelId: String) {
         if (currentChannelId == channelId) currentChannelId = null
+        val notJoined = me.value?.let { u -> u.channelJoin.none { it.channelId == channelId } } == true
         hist(channelId).update { s ->
-            if (s.atEnd && s.messages.size > KEEP_WHEN_LEFT) s.copy(messages = s.messages.take(KEEP_WHEN_LEFT), atTop = false, version = s.version + 1) else s
+            when {
+                notJoined && s.loaded && s.atEnd -> keepAsCache(s)
+                s.atEnd && s.messages.size > KEEP_WHEN_LEFT -> s.copy(messages = s.messages.take(KEEP_WHEN_LEFT), atTop = false, version = s.version + 1)
+                else -> s
+            }
         }
     }
 
@@ -1041,6 +1051,25 @@ class ChatStore(
         }
     }
 
+    /**
+     * 発言を削除する。成功したら WebSocket を待たずに手元から消す (#291、D-155)。削除の知らせはチャンネルの参加者にだけ届くので
+     * (backend #192)、参加していないチャンネルでは画面に残っていた。知らせも届いて二度当たっても、結果は同じ。
+     * サーバーが消した後に手元だけ残らないよう、呼んだ画面を離れても最後まで行う
+     */
+    suspend fun deleteMessage(m: Message) = withContext(NonCancellable) {
+        api.delete(m.id)
+        applyDeleted(m.channelId, m.id)
+    }
+
+    /** 消された発言を、履歴・受信箱・最後の発言から除く (削除の知らせと [deleteMessage]) */
+    private fun applyDeleted(channelId: String, id: String) {
+        arrivedWhileFetching[channelId]?.removeIf { it.id == id }
+        deletedIds += id
+        hist(channelId).update { s -> s.copy(messages = s.messages.filterNot { it.id == id }, version = s.version + 1) }
+        inbox.update { l -> l.filterNot { it.message.id == id } }
+        onLastDeleted(channelId, id)
+    }
+
     suspend fun toggleReaction(message: Message, emojiCode: String) {
         val mine = message.reactionSummary.firstOrNull { it.emojiCode == emojiCode }?.includingYou == true
         if (mine) api.unreact(message.id, message.channelId, emojiCode)
@@ -1146,11 +1175,7 @@ class ChatStore(
             "message::MessageDeleted" -> {
                 val id = str(d, "messageId") ?: return
                 val ch = str(d, "channelId") ?: return
-                arrivedWhileFetching[ch]?.removeIf { it.id == id }
-                deletedIds += id
-                hist(ch).update { s -> s.copy(messages = s.messages.filterNot { it.id == id }, version = s.version + 1) }
-                inbox.update { l -> l.filterNot { it.message.id == id } }
-                onLastDeleted(ch, id)
+                applyDeleted(ch, id)
             }
             "message::Pinned", "message::Unpinned" -> {
                 val id = str(d, "messageId") ?: return
