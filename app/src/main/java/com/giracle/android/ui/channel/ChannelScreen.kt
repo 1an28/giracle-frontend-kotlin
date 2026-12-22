@@ -84,6 +84,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.Image
@@ -641,7 +643,11 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                     AppIcons.Copy, "本文をコピー",
                     // 別の行にするとメニューが長くなり、下の操作が画面の外へ押し出されるので、同じ行の右端に置く (D-163)
                     trailing = {
-                        TextButton(onClick = { selectText = store.visibleText(m.content); actionsFor = null }, modifier = Modifier.testTag(TestTags.MESSAGE_ACTIONS_SELECT_TEXT)) { Text("一部だけ") }
+                        TextButton(
+                            onClick = { selectText = store.visibleText(m.content); actionsFor = null },
+                            // 読み上げでは単独で読まれ、「一部だけ」では何の一部か分からないので、言い足す
+                            modifier = Modifier.testTag(TestTags.MESSAGE_ACTIONS_SELECT_TEXT).semantics { contentDescription = "本文の一部だけをコピー" },
+                        ) { Text("一部だけ") }
                     },
                 ) {
                     scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("text", store.plainText(m.content)))) }

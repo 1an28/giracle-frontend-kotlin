@@ -240,6 +240,9 @@ class SelectTextTest {
         val link = rule.onNodeWithText("リンクをコピー").fetchSemanticsNode()
         // 右端のボタン (押せる高さ 48dp) の分だけ、ほかの項目 (56dp) より 4dp 高い
         assertTrue("${copy.size.height} と ${link.size.height}", copy.size.height <= link.size.height + 4 * 2)
+        // 読み上げでは、右端のボタンだけで何をするか分かる
+        val part = rule.onNodeWithTag(TestTags.MESSAGE_ACTIONS_SELECT_TEXT).fetchSemanticsNode()
+        assertEquals(listOf("本文の一部だけをコピー"), part.config.getOrNull(SemanticsProperties.ContentDescription))
         rule.onNodeWithText("本文をコピー").performClick(); settle()
         assertEquals("@me 住所は 1-2-3", clip())
         assertFalse(exists(TestTags.MESSAGE_ACTIONS))
