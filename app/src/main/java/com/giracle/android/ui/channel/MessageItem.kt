@@ -355,7 +355,7 @@ private fun DateLine(iso: String) {
 
 @Composable
 private fun NewLine() {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag(TestTags.CHANNEL_NEW_LINE), verticalAlignment = Alignment.CenterVertically) {
         HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
         Text("新着", Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
         HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.error)

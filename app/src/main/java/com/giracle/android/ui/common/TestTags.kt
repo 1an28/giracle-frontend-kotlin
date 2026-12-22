@@ -75,6 +75,8 @@ object TestTags {
     /** 「最新へ」と「未読の始まりへ」のボタン */
     const val CHANNEL_JUMP_LATEST = "channel.jump_latest"
     const val CHANNEL_JUMP_UNREAD = "channel.jump_unread"
+    /** 新着線 (既読の最後の下に引く線) */
+    const val CHANNEL_NEW_LINE = "channel.new_line"
     fun message(messageId: String) = "channel.message:$messageId"
     /** 入室などの知らせ (システムメッセージ) の本文。名前の部分はリンクになっている */
     fun systemMessage(messageId: String) = "channel.system_message:$messageId"
