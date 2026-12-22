@@ -96,7 +96,6 @@ object TestTags {
     /** 画像を取れたが表示できない印 (#129) */
     const val IMAGE_UNSUPPORTED = "channel.image_unsupported"
     fun expandLongText(messageId: String) = "channel.expand:$messageId"
-    const val LONG_TEXT_DIALOG = "channel.long_text"
     const val COMPOSER_INPUT = "composer.input"
     /** 送信待ちの一覧 (#30) */
     const val COMPOSER_OUTBOX = "composer.outbox"

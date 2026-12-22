@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -64,10 +65,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -79,9 +82,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.Image
 import coil3.compose.rememberAsyncImagePainter
@@ -111,7 +114,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -149,6 +154,13 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     val joined = me?.channelJoin?.any { it.channelId == channelId } == true
 
     val listState = rememberLazyListState()
+    // 長いメッセージの上端を画面の上に合わせるときに残す、上のすき間 (新着線が見える高さ。D-160)
+    val topMargin = with(LocalDensity.current) { 48.dp.roundToPx() }
+    // 上端に合わせたときの、最新のメッセージ。合わせた直後に「最新へ追う」動きで崩さないため
+    var alignedAtNewest by remember(channelId) { mutableStateOf<String?>(null) }
+    suspend fun showFromTop(h: com.giracle.android.data.HistoryState, index: Int, newerShown: Int) {
+        if (listState.scrollToShowTop(h, index, newerShown, topMargin)) alignedAtNewest = h.messages.firstOrNull()?.id
+    }
     var error by remember { mutableStateOf<String?>(null) }
     var highlight by remember { mutableStateOf<String?>(null) }
     var replyTo by remember { mutableStateOf<Message?>(null) }
@@ -160,7 +172,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     var pickerFor by remember { mutableStateOf<Message?>(null) }
     var whoReacted by remember { mutableStateOf<Pair<Message, String>?>(null) }
     var viewing by remember { mutableStateOf<FileAttached?>(null) }
-    var expanded by remember { mutableStateOf<Message?>(null) }
+    // その場で開いた長いメッセージ (D-160)。行の外に置くので、一覧をスクロールして戻っても・画面が作り直されても、開いたまま
+    var openedLong by rememberSaveable(channelId) { mutableStateOf(emptyList<String>()) }
     var userSheet by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<Message?>(null) }
     var showPins by remember { mutableStateOf(false) }
@@ -234,7 +247,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         val idx = store.history(channelId).value.messages.indexOfFirst { it.id == messageId }
         if (idx < 0) readArmed = true
         if (idx >= 0) {
-            listState.scrollToItem(idx)
+            showFromTop(store.history(channelId).value, idx, newerShown = 0)
             readArmed = true
             highlight = messageId
             delay(2500)
@@ -258,7 +271,10 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             val before = readBefore[channelId]
             if (before.isNullOrEmpty()) return@LaunchedEffect
             val firstUnread = history.messages.indexOfLast { ChatStore.isAfter(it.createdAt, before) }
-            if (firstUnread > 2) listState.scrollToItem(firstUnread - 2)
+            // 2 つ以内なら最新から見せるが、長いものが並ぶと未読の始まりが画面の上に隠れるので、そのときは合わせる (D-160)
+            if (firstUnread > 2 || (firstUnread >= 0 && listState.firstVisibleItemScrollOffset == 0)) {
+                showFromTop(history, firstUnread, newerShown = 2)
+            }
         } finally {
             readArmed = true
         }
@@ -297,15 +313,16 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         if (unreadJumping) return
         scope.launch {
             val t = unreadTarget
-            if (t is UnreadTarget.InWindow) { listState.scrollToItem((t.index - 2).coerceAtLeast(0)); return@launch }
+            if (t is UnreadTarget.InWindow) { showFromTop(history, t.index, newerShown = 2); return@launch }
             // 読み込み直す間に一覧の先頭 (最新側) が出ても、見ていないので既読にしない (既読は unreadJumping の間は止める)。
             // readArmed は触らない: 位置合わせ (初回の位置・通知からの跳び) の前に押されることがあり、戻すと位置合わせの結果と食い違う (D-150)
             unreadJumping = true
             try {
                 store.jumpToUnreadStart(channelId)
                 awaitShown()
-                val after = unreadTargetOf(store.history(channelId).value, store.readTimesBefore.value[channelId], store.lastMessage(channelId).value)
-                if (after is UnreadTarget.InWindow) listState.scrollToItem((after.index - 2).coerceAtLeast(0))
+                val h = store.history(channelId).value
+                val after = unreadTargetOf(h, store.readTimesBefore.value[channelId], store.lastMessage(channelId).value)
+                if (after is UnreadTarget.InWindow) showFromTop(h, after.index, newerShown = 2)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -345,7 +362,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     }
 
     // ---- 既読: 最新を表示しているとき ----
-    val atBottom by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 200 } }
+    val atBottom by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < BOTTOM_SLACK_PX } }
     // 履歴は画面の State (history) から読む。StateFlow の value を直接読むと snapshotFlow が変化に気づかず、
     // 読み込み・取り直しが済んでも既読にし直さないため、未読の丸が残っていた (#153)。
     // 取り直しで一覧の先頭が変わらない (キャッシュに新着が既に入っていた) ときも、キャッシュでなくなったことで既読にする
@@ -357,8 +374,22 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     }
     // 自分の送信・新着で最下部にいれば追従する
     val newestId = history.messages.firstOrNull()?.id
+    // 背の高い行 (長いメッセージ・画像) を途中まで戻って読んでいるときは、最下部ではないので動かさない (D-160)。
+    // 追う動きの途中で次が届いたときは、まだ最下部に着いていなくても追い続ける
+    var following by remember(channelId) { mutableStateOf(false) }
     LaunchedEffect(newestId) {
-        if (newestId != null && listState.firstVisibleItemIndex <= 1 && history.atEnd) listState.animateScrollToItem(0)
+        if (newestId == null) return@LaunchedEffect
+        // 開いたときの位置合わせが済んでから決める
+        snapshotFlow { readArmed }.first { it }
+        if (alignedAtNewest == newestId || !history.atEnd || listState.firstVisibleItemIndex > 1) { following = false; return@LaunchedEffect }
+        if (!following && listState.firstVisibleItemScrollOffset >= BOTTOM_SLACK_PX) return@LaunchedEffect
+        following = true
+        try {
+            listState.animateScrollToItem(0)
+        } finally {
+            // 次の新着で始め直すとき (この効果が取り消された) は、追っている途中のままにする。利用者の指で止められたら、追うのをやめる
+            if (isActive) following = false
+        }
     }
 
     // ---- 自分の送信: 読んでいる位置に関係なく、送ったものが見えるところへ送る (#58、D-051) ----
@@ -438,7 +469,12 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             onReactionLongPress = { m, code -> whoReacted = m to code },
             onImageClick = { viewing = it },
             onFileDownload = { f -> download(ctx, graph.api.fileUrl(f.id), f, graph.prefs.token) },
-            onExpand = { expanded = it },
+            onExpand = { m, open, grow ->
+                openedLong = if (open) openedLong + m.id else openedLong - m.id
+                // 一覧は下端を基準に並ぶので、行が伸びると続きではなく終わりが見える。伸びる分だけ同時にずらし、読んでいた行をその場に残す。
+                // 閉じるときは、下端の基準のまま縮むので、押した所と下のメッセージが動かない
+                if (open) listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset + grow)
+            },
             onSwipeReply = if (joined) { m -> replyTo = m; edits.pause(); inputFocusSignal++ } else null,
             onPickReaction = { m -> pickerFor = m },
         )
@@ -514,6 +550,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                                 highlighted = m.id == highlight || m.id == actionsFor?.id,
                                 gap = settings.messageGapLevel,
                                 cb = cb,
+                                opened = m.id in openedLong,
                             )
                         }
                         item(key = "top", contentType = "loader") {
@@ -640,24 +677,40 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     viewing?.let { f ->
         ImageViewer(f, graph.api.fileUrl(f.id), onDismiss = { viewing = null }, onSave = { download(ctx, graph.api.fileUrl(f.id), f, graph.prefs.token) }, onShare = { shareFiles(listOf(f)) })
     }
-    expanded?.let { m ->
-        Dialog(onDismissRequest = { expanded = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(Modifier.fillMaxSize().exposeTestTags().testTag(TestTags.LONG_TEXT_DIALOG).padding(12.dp), shape = MaterialTheme.shapes.large) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Avatar(m.userId, 32.dp)
-                        Text(rememberUser(m.userId)?.name ?: "", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { expanded = null }) { Text("閉じる") }
-                    }
-                    Text(fullTime(m.createdAt), style = MaterialTheme.typography.labelSmall)
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                    MessageText(m.content, me?.id, cb)
-                }
-            }
-        }
-    }
     userSheet?.let { UserSheet(it) { userSheet = null } }
     if (showPins) PinsSheet(channelId, onJump = { id -> showPins = false; scope.launch { jump(id) } }, onDismiss = { showPins = false })
+}
+
+/** 最下部を見ているとみなす、下端からのずれ (px) */
+private const val BOTTOM_SLACK_PX = 200
+
+/**
+ * 履歴 [h] の [index] 番目のメッセージが見えるところへ動かす。下に [newerShown] 個ぶん新しいものを見せ、それで上端が画面からはみ出すなら、
+ * 上端を画面の上 (すき間 [margin]) に合わせて true を返す。長いメッセージを頭から読めるように (D-160)
+ */
+private suspend fun LazyListState.scrollToShowTop(h: com.giracle.android.data.HistoryState, index: Int, newerShown: Int, margin: Int): Boolean {
+    val id = h.messages.getOrNull(index)?.id ?: return false
+    val near = (index - newerShown).coerceAtLeast(0)
+    scrollToItem(near)
+    // 読み込み直した直後は、一覧がまだ前の中身で並んでいることがある。そこで高さを見ると別の行に合わせてしまうので、[h] が並ぶまで待つ
+    val ids = h.messages.mapTo(HashSet()) { it.id }
+    val count = h.messages.size + (if (h.atEnd) 1 else 2)
+    fun shown() = layoutInfo.totalItemsCount == count && layoutInfo.visibleItemsInfo.all { it.key in ids || it.key == "top" || it.key == "newer" }
+    if (!shown()) {
+        // 待つ間に中身が変わった (新着・続きの読み込み) ときは、細かい位置合わせをあきらめる
+        withTimeoutOrNull(1_000) { snapshotFlow { shown() }.first { it } } ?: return false
+        scrollToItem(near)
+    }
+    // 下から並べているので、位置は下端から数える
+    fun item() = layoutInfo.visibleItemsInfo.firstOrNull { it.key == id }
+    val height = layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset
+    if (item()?.let { it.offset + it.size <= height } == true) return false
+    // 一覧の先頭に「新しい側を読み込み中」の行があると、位置が 1 つずれる
+    val lazyIndex = index + if (h.atEnd) 0 else 1
+    scrollToItem(lazyIndex)
+    val size = item()?.size ?: return false
+    scrollToItem(lazyIndex, size + margin - height)
+    return true
 }
 
 @Composable
