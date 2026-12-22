@@ -503,8 +503,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                             if (m.pending) remember(m.id) { SendTrace.mark("row_local", "id=${m.id}") }
                             val older = messages.getOrNull(i + 1)
                             val newer = messages.getOrNull(i - 1)
-                            // 新着線: この行が既読最後で、より新しい行がある
-                            val newLine = before != null && before.isNotEmpty() && newer != null && m.createdAt == before && history.atEnd
+                            val newLine = isNewLineBelow(m, newer, before, me?.id)
                             MessageItem(
                                 m = m,
                                 showHeader = !sameSender(m, older) || m.replyingMessageId != null,
@@ -845,6 +844,14 @@ internal fun unreadTargetOf(history: HistoryState, before: String?, latest: Mess
         else -> UnreadTarget.InWindow(i + (if (history.atEnd) 0 else 1))
     }
 }
+
+/**
+ * 新着線を [m] の行の下 (次に新しい [newer] との間) に引くか。[m] が既読の最後 (開いた時点の既読の時刻 [before] ちょうど) で、その次が未読のとき。
+ * 読み込んだ範囲は途切れないので、最新側をまだ読み込んでいなくても、引く場所は変わらない (#287、D-152)。
+ * 次が自分 ([myId]) の発言なら引かない。送った直後は、WebSocket で届いて [before] が進むまで、自分の発言が既読の最後の次に並ぶ
+ */
+internal fun isNewLineBelow(m: Message, newer: Message?, before: String?, myId: String?): Boolean =
+    !before.isNullOrEmpty() && m.createdAt == before && newer != null && newer.createdAt != before && newer.userId != myId
 
 /** 既読にし直す契機 (#153): 最下部にいるか・最新のメッセージ・最新側をサーバーから読み込み済みか */
 private data class ReadKey(val atBottom: Boolean, val newestId: String?, val fresh: Boolean)

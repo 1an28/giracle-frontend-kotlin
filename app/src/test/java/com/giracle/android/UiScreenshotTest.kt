@@ -1140,6 +1140,13 @@ class UiScreenshotTest {
         rule.onNodeWithTag(TestTags.CHANNEL_NEW_LINE).assertIsDisplayed()
         rule.onNodeWithTag(TestTags.message(unread.first())).assertIsDisplayed()
         shot("17_new_line_many_unread")
+        // 自分が送ると既読になり、線は消える (自分の発言の上に移らない)
+        val typed = "新着線の確かめからの送信"
+        click(TestTags.COMPOSER_INPUT)
+        rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(typed)
+        click(TestTags.COMPOSER_SEND)
+        awaitAdvancing { exists(messageWithText(typed)) }
+        assertTrue("送った後に新着線が残っている", !exists(hasTestTag(TestTags.CHANNEL_NEW_LINE)))
     }
 
     @Test fun login() {
