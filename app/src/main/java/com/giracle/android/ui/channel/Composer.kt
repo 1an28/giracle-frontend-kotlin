@@ -467,7 +467,8 @@ fun Composer(
     // 送るときの長さ (`:code:` を `:<code>` にすると長くなる、D-118) で上限と比べる
     val length = com.giracle.android.data.sendLength(trimmed, server.messageMaxLength, isKnownEmoji) + (escaped.length - trimmed.length)
     val tooLong = length > server.messageMaxLength
-    val canSend = !sending && editing?.saving != true && !uploading && !tooLong && (trimmed.isNotEmpty() || attachments.any { it.fileId != null })
+    // 添付だけで送れるのは新しい発言だけ。空の本文での編集は、サーバーが断る (#296)
+    val canSend = !sending && editing?.saving != true && !uploading && !tooLong && (trimmed.isNotEmpty() || (editing == null && attachments.any { it.fileId != null }))
 
     fun submit() {
         if (!canSend) {
