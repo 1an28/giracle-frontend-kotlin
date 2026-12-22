@@ -190,6 +190,9 @@ class ChatStore(
     private fun hist(channelId: String) = histories.getOrPut(channelId) { MutableStateFlow(HistoryState()) }
     private fun last(channelId: String) = lastMessages.getOrPut(channelId) { MutableStateFlow(null) }
 
+    /** 消されたと知らせを受けた発言か (アプリが動いている間に届いた知らせだけ)。知らせが届くと [history] の version が進む */
+    fun isDeleted(messageId: String): Boolean = messageId in deletedIds
+
     /** チャンネルの最後の発言 (分からなければ null)。D-105 */
     fun lastMessage(channelId: String): StateFlow<Message?> = last(channelId)
 
