@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.performScrollToIndex
@@ -1050,13 +1051,15 @@ class UiScreenshotTest {
         awaitAdvancing { runBlocking { graph.api.readTimes() }.any { it.channelId == ch } }
         back(TestTags.SCREEN_HOME)
         // 未読を画面より多く送り、つなぎ直す (履歴は「キャッシュから」になり、開くと取り直してから未読の始まりへ位置を合わせる)
-        runBlocking { repeat(20) { other.send(ch, "未読 ${'$'}it", emptyList(), null) } }
+        // 28 件: 20 件だと一覧の全部 (24 行) が画面に入り、最新が見えて既読になることがある。1 回に取る 30 件は超えないようにする (D-162)
+        val newest = runBlocking { (1..28).map { other.send(ch, "未読 ${'$'}it", emptyList(), null).id }.last() }
         awaitAdvancing { graph.store.hasNew.value[ch] == true }
         runBlocking { graph.store.resync() }
         click(TestTags.homeChannel(ch))
         waitTag(TestTags.SCREEN_CHANNEL)
         awaitAdvancing { graph.store.history(ch).value.let { it.loaded && !it.fromCache } }
         advance(2_000)
+        rule.onNodeWithTag(TestTags.message(newest)).assertIsNotDisplayed() // 前提: 最新は画面の外 (崩れたら件数を増やす)
         assertTrue("最新を見ていないのに既読になった", graph.store.hasNew.value[ch] == true)
         assertTrue("最新を見ていないのにサーバーで既読になった", runBlocking { graph.api.hasNew()[ch] } == true)
         // 最新まで動かすと既読になる
