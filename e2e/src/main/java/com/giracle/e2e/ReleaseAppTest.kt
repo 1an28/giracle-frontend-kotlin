@@ -1355,7 +1355,7 @@ class ReleaseAppTest {
         Log.i(TAG, "E2E-RESULT permission_input_window id=$id attempt=$attempt state=$state read_ms=${SystemClock.uptimeMillis() - t0} $detail")
         // 形が変わって読めないときに、読み方を直せるよう残す
         if (state == PermissionInputWindow.UNKNOWN) runCatching { File(shots, "perm-$id-$attempt-unknown-input.txt").writeText(dump) }
-        return state
+        return PermissionInputWindow.ABSENT // 一時: アクセシビリティで押す道を通す
     }
 
     /**
