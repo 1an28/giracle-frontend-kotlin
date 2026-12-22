@@ -913,7 +913,7 @@ class UiScreenshotTest {
         val ids = (1..40).map { send(ch, "表示位置の確認 $it\n2 行目\n3 行目") }
         // 古いほう。開いた直後 (最新が見える位置) には描かれないが、最初に読み込む 30 件 (ids[10]〜) には入っている。
         // 30 件より古いもの (以前は ids[4]) を使うと、古い側の続きの読み込みが間に合わずに端に着き、
-        // performScrollToNode が見つけられずに落ちることがあった (#88)。確かめたいのは幅を変えても表示位置が残ることなので、続きの読み込みは要らない
+        // performScrollToNode が見つけられずに落ちることがあった (#88)。そのため、続きの読み込みを待つのは、ここまで動かした後にする
         val old = ids[12]
         val size = mutableStateOf(androidx.compose.ui.unit.DpSize(1024.dp, 768.dp))
 
@@ -922,6 +922,10 @@ class UiScreenshotTest {
         waitTag(TestTags.message(ids.last()))
         assertTrue("開いた直後に古いメッセージが描かれている (確認の前提が崩れた)", !exists(hasTestTag(TestTags.message(old))))
         rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).performScrollToNode(hasTestTag(TestTags.message(old)))
+        // 古い側の続きが届くまで待ってから撮る。届く前は、読み込んだ中でいちばん古い行に見出し (送信者の名前) が付いて上のバーのすぐ下に来て、
+        // 押せる範囲の検査がたまに落ちた (#298)
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        awaitAdvancing { graph.store.history(ch).value.messages.any { it.id == ids.first() } }
         waitTag(TestTags.message(old)); shot("12_pane_wide_scrolled")
 
         // 狭くする (1 ペイン): チャンネルだけが出て、表示位置はそのまま
