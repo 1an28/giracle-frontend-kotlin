@@ -60,6 +60,7 @@ import com.giracle.android.data.model.RequestLogCount
 import com.giracle.android.data.model.Role
 import com.giracle.android.ui.common.Avatar
 import com.giracle.android.ui.common.Badge
+import com.giracle.android.ui.common.ConfirmDialog
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.RoleChip
@@ -235,6 +236,7 @@ private fun ColumnScope.InviteTab() {
     val act = rememberAct { reload++ }
     var code by remember { mutableStateOf("") }
     var max by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf<Invite?>(null) }
     LaunchedEffect(reload) { invites.clear(); invites.addAll(runCatching { graph.api.invites() }.getOrDefault(emptyList())) }
     OutlinedTextField(code, { code = it }, label = { Text("招待コード") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     OutlinedTextField(max, { max = it.filter(Char::isDigit) }, label = { Text("最大使用回数 (空なら無制限)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
@@ -250,8 +252,15 @@ private fun ColumnScope.InviteTab() {
                 Text(inv.inviteCode, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                 Text("使用 ${inv.usedCount} / ${if (inv.maxUsage == 0) "∞" else inv.maxUsage} ・ 作成 ${creator?.displayName ?: ""}", style = MaterialTheme.typography.labelSmall)
             }
-            TextButton(onClick = { act { graph.api.deleteInvite(inv.id) } }) { Text("削除", color = MaterialTheme.colorScheme.error) }
+            TextButton(onClick = { deleting = inv }) { Text("削除", color = MaterialTheme.colorScheme.error) }
         }
+    }
+    deleting?.let { inv ->
+        ConfirmDialog(
+            title = "招待コード「${inv.inviteCode}」を削除しますか？", confirmLabel = "削除",
+            text = "このコードでは新しく登録できなくなります。",
+            onConfirm = { act { graph.api.deleteInvite(inv.id) } }, onDismiss = { deleting = null },
+        )
     }
 }
 
@@ -317,6 +326,7 @@ private fun ColumnScope.EmojiTab() {
     val act = rememberAct()
     var code by remember { mutableStateOf("") }
     var uri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var deleting by remember { mutableStateOf<String?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri = it }
     Text("絵文字コードは英数字と _ (例: party_parrot)", style = MaterialTheme.typography.bodySmall)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -329,8 +339,15 @@ private fun ColumnScope.EmojiTab() {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AsyncImage(model = graph.api.customEmojiUrl(e.code), contentDescription = e.code, modifier = Modifier.size(32.dp))
             Text(":${e.code}:", Modifier.weight(1f), fontFamily = FontFamily.Monospace)
-            TextButton(onClick = { act { graph.api.deleteCustomEmoji(e.code) } }) { Text("削除", color = MaterialTheme.colorScheme.error) }
+            TextButton(onClick = { deleting = e.code }) { Text("削除", color = MaterialTheme.colorScheme.error) }
         }
+    }
+    deleting?.let { c ->
+        ConfirmDialog(
+            title = "絵文字「:$c:」を削除しますか？", confirmLabel = "削除",
+            text = "サーバーから画像も消え、元に戻せません。",
+            onConfirm = { act { graph.api.deleteCustomEmoji(c) } }, onDismiss = { deleting = null },
+        )
     }
 }
 
