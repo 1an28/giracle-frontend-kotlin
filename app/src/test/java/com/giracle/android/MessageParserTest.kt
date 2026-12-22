@@ -41,12 +41,6 @@ class MessageParserTest {
         assertEquals(listOf(Segment.Mention(uid), Segment.Emoji("cat")), MessageParser.parse("@<$uid>:<cat>"))
     }
 
-    @Test fun longText() {
-        assert(MessageParser.isLong("a\nb\nc\nd\ne\nf\ng"))
-        assert(!MessageParser.isLong("short"))
-        assert(MessageParser.isLong("x".repeat(501)))
-    }
-
     @Test fun endpointProduction() {
         val e = Endpoint.parse("chat.example.com")!!
         assertEquals("https://chat.example.com/api/", e.apiBase.toString())

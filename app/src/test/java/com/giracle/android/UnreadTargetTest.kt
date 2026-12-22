@@ -17,16 +17,16 @@ class UnreadTargetTest {
 
     @Test fun inWindow() {
         // 10..30 秒を読み込み、既読は 20 秒まで。未読の始まりは 21 秒 (新しい順で 9 番目)
-        assertEquals(UnreadTarget.InWindow(9), unreadTargetOf(window(10, 30), t(20), msg(30)))
+        assertEquals(UnreadTarget.InWindow(9, "m21"), unreadTargetOf(window(10, 30), t(20), msg(30)))
         // 最新側がまだ読み込まれていないと、先頭に「読み込み中」の行が 1 つある
-        assertEquals(UnreadTarget.InWindow(10), unreadTargetOf(window(10, 30, atEnd = false), t(20), msg(40)))
+        assertEquals(UnreadTarget.InWindow(10, "m21"), unreadTargetOf(window(10, 30, atEnd = false), t(20), msg(40)))
     }
 
     @Test fun olderThanWindow() {
         // 読み込んだものがどれも未読で、さらに古い側がある (通知から新しいメッセージへ飛んだ後など)
         assertEquals(UnreadTarget.Older, unreadTargetOf(window(25, 30), t(20), msg(30)))
         // 履歴の始まりまで読み込んでいれば、いちばん古いものが未読の始まり
-        assertEquals(UnreadTarget.InWindow(5), unreadTargetOf(window(25, 30, atTop = true), t(20), msg(30)))
+        assertEquals(UnreadTarget.InWindow(5, "m25"), unreadTargetOf(window(25, 30, atTop = true), t(20), msg(30)))
     }
 
     @Test fun newerThanWindow() {
