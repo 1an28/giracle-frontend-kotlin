@@ -1264,7 +1264,8 @@ class ReleaseAppTest {
      * 権限の確認の「許可」([button] を変えれば「許可しない」) を押す。確認画面が出てすぐ (表示の動きの途中) に押すと、タップが下のアプリの画面に届き、
      * ホームのチャンネルの行を押してしまうことがあった (LAN の確認で、ログイン後にチャンネル画面が開いて失敗した)。
      * 落ち着くのを待ってから押し、閉じたことを確かめる。閉じられたら true。
-     * 押しても閉じず、タップがシステムに捨てられたと記録で分かったときだけ、ボタンをアクセシビリティの操作で押す (#126、D-128)
+     * 確認画面の窓が入力の側に無いとき (押す前に見る。画面の点を押すと下のアプリに届く、D-156) と、タップがシステムに捨てられたと
+     * 記録で分かったとき (D-128) だけ、ボタンをアクセシビリティの操作で押す (#126)
      */
     private fun clickAllowSettled(button: BySelector = ALLOW_BUTTON): Boolean {
         // #126: 押しても閉じない回の原因を確かめるため、logcat に始まりと終わりの印を書く (PERM-CLUE)。
@@ -1278,9 +1279,30 @@ class ReleaseAppTest {
         val ok = run {
             repeat(3) { i ->
                 device.waitForIdle()
-                SystemClock.sleep(800)
+                // 落ち着くのを待つ 800ms の終わり近くで窓を見る (読む時間も 800ms に含めて、押すまでの時間を変えない)
+                val settleEnd = SystemClock.uptimeMillis() + 800
+                SystemClock.sleep(500)
+                var window = permissionInputWindow(id, i + 1)
+                SystemClock.sleep(maxOf(0L, settleEnd - SystemClock.uptimeMillis()))
+                if (window == PermissionInputWindow.ABSENT) {
+                    // 遅れて入ることがあるかもしれないので、少し待つ
+                    val waitEnd = SystemClock.uptimeMillis() + 3_000
+                    while (window == PermissionInputWindow.ABSENT && SystemClock.uptimeMillis() < waitEnd) {
+                        SystemClock.sleep(500)
+                        if (device.findObject(button) == null) return@run true
+                        window = permissionInputWindow(id, i + 1)
+                    }
+                }
                 val b = device.findObject(button) ?: return@run true
                 attempts = i + 1
+                if (window == PermissionInputWindow.ABSENT) {
+                    // D-156: 画面の点を押すと下のアプリに届くので、点は押さない
+                    logWindows(id)
+                    saveSystemState("$id-${i + 1}")
+                    if (clickByAccessibility(button, id, i + 1, "no_input_window")) return@run true
+                    dumpUi("権限の確認画面がアクセシビリティの操作でも閉じない (id=$id attempt=${i + 1})")
+                    return@repeat
+                }
                 // 押す前の状態。押すのは b.click() (visibleBounds の中心)
                 val before = runCatching {
                     "bounds=${b.visibleBounds} enabled=${b.isEnabled} clickable=${b.isClickable} pkg=${b.applicationPackage} " +
@@ -1306,20 +1328,34 @@ class ReleaseAppTest {
                 dumpUi("権限の確認画面が押しても閉じない (id=$id attempt=${i + 1})")
                 // D-128: タップがシステムに捨てられた (確認画面の窓が画面に出ておらず、タップが窓の下の受け皿に届いた) ときは、
                 // 押し直しても同じ所に届く (2026-12-06 の例では 3 回とも)。画面の点ではなく、ボタンそのものをアクセシビリティの操作で押す
-                if (dropped) {
-                    val acted = runCatching {
-                        device.findObject(button)?.accessibilityNodeInfo?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    }.getOrElse { Log.w(TAG, "アクセシビリティの操作で押せない", it); null }
-                    val gone = acted == true && device.wait(Until.gone(button), 5_000)
-                    Log.w(TAG, "E2E-RESULT permission_a11y_click id=$id attempt=${i + 1} acted=$acted gone=$gone")
-                    if (gone) return@run true
-                }
+                if (dropped && clickByAccessibility(button, id, i + 1, "dropped_at_sink")) return@run true
             }
             device.findObject(button) == null
         }
         if (!ok) shot("permission_stuck")
         Log.i(TAG, "PERM-CLUE end id=$id at=${clock()} ok=$ok attempts=$attempts")
         return ok
+    }
+
+    /** [button] を、画面の点ではなくアクセシビリティの操作で押す。閉じたら true。通っても e2e-run.sh が CI の警告に出す (D-128、D-156) */
+    private fun clickByAccessibility(button: BySelector, id: String, attempt: Int, reason: String): Boolean {
+        val acted = runCatching {
+            device.findObject(button)?.accessibilityNodeInfo?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }.getOrElse { Log.w(TAG, "アクセシビリティの操作で押せない", it); null }
+        val gone = acted == true && device.wait(Until.gone(button), 5_000)
+        Log.w(TAG, "E2E-RESULT permission_a11y_click id=$id attempt=$attempt reason=$reason acted=$acted gone=$gone")
+        return gone
+    }
+
+    /** 権限の確認画面の窓が、入力の側にあるか (D-156)。ふだんの回にも正しく読めているかを見るため、毎回 1 行残す */
+    private fun permissionInputWindow(id: String, attempt: Int): PermissionInputWindow {
+        val t0 = SystemClock.uptimeMillis()
+        val dump = runCatching { device.executeShellCommand("dumpsys input") }.getOrElse { "error=${it.javaClass.simpleName}" }
+        val (state, detail) = readPermissionInputWindow(dump)
+        Log.i(TAG, "E2E-RESULT permission_input_window id=$id attempt=$attempt state=$state read_ms=${SystemClock.uptimeMillis() - t0} $detail")
+        // 形が変わって読めないときに、読み方を直せるよう残す
+        if (state == PermissionInputWindow.UNKNOWN) runCatching { File(shots, "perm-$id-$attempt-unknown-input.txt").writeText(dump) }
+        return state
     }
 
     /**
