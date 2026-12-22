@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +45,7 @@ import com.giracle.android.ui.common.AppIcons
 import com.giracle.android.ui.common.Badge
 import com.giracle.android.ui.common.ConfirmDialog
 import com.giracle.android.ui.common.LEAVE_CHANNEL_NOTE
+import com.giracle.android.ui.common.FormDialog
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.SubScreen
@@ -62,7 +64,7 @@ fun ChannelBrowserScreen() {
     val channels by store.channels.collectAsStateWithLifecycle()
     val me by store.me.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
-    var creating by remember { mutableStateOf(false) }
+    var creating by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Channel?>(null) }
     var leaving by remember { mutableStateOf<Channel?>(null) }
     val canManage = store.can("manageChannel")
@@ -100,30 +102,24 @@ fun ChannelBrowserScreen() {
         }
     }
     if (creating) {
-        var name by remember { mutableStateOf("") }
-        var desc by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { creating = false },
-            title = { Text("チャンネルを作成") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(name, { name = it }, label = { Text("名前") }, singleLine = true)
-                    OutlinedTextField(desc, { desc = it }, label = { Text("説明") })
+        var name by rememberSaveable { mutableStateOf("") }
+        var desc by rememberSaveable { mutableStateOf("") }
+        FormDialog(
+            title = "チャンネルを作成", confirmLabel = "作成", canSubmit = name.isNotBlank(), scope = scope,
+            submit = { graph.api.createChannel(name.trim(), desc) },
+            // 作れた後の失敗では、ダイアログに戻さない (押し直すと 2 つできるため)
+            onDone = { r ->
+                act {
+                    store.refreshChannels()
+                    graph.api.joinChannel(r.channelId)
+                    nav.openChannel(r.channelId)
                 }
             },
-            confirmButton = {
-                TextButton(enabled = name.isNotBlank(), onClick = {
-                    creating = false
-                    act {
-                        val r = graph.api.createChannel(name.trim(), desc)
-                        store.refreshChannels()
-                        graph.api.joinChannel(r.channelId)
-                        nav.openChannel(r.channelId)
-                    }
-                }) { Text("作成") }
-            },
-            dismissButton = { TextButton(onClick = { creating = false }) { Text("キャンセル") } },
-        )
+            onDismiss = { creating = false },
+        ) {
+            OutlinedTextField(name, { name = it }, label = { Text("名前") }, singleLine = true)
+            OutlinedTextField(desc, { desc = it }, label = { Text("説明") })
+        }
     }
     leaving?.let { c ->
         ConfirmDialog(

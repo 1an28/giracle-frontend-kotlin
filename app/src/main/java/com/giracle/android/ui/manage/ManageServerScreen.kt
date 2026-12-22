@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +62,7 @@ import com.giracle.android.data.model.Role
 import com.giracle.android.ui.common.Avatar
 import com.giracle.android.ui.common.Badge
 import com.giracle.android.ui.common.ConfirmDialog
+import com.giracle.android.ui.common.FormDialog
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.RoleChip
@@ -69,6 +71,7 @@ import com.giracle.android.ui.common.TestTags
 import com.giracle.android.ui.common.fullTime
 import com.giracle.android.ui.common.humanSize
 import com.giracle.android.ui.common.parseColor
+import com.giracle.android.ui.common.rememberEditedText
 import com.giracle.android.ui.common.rememberFreshImageRequest
 import com.giracle.android.ui.common.rememberUser
 import com.giracle.android.ui.common.toast
@@ -89,6 +92,8 @@ fun ManageServerScreen() {
         if (store.can("manageServer")) { add("Bot"); add("ログ") }
     }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    // ほかのタブを見て戻っても、打った文字を残す (D-159)
+    val tabStates = rememberSaveableStateHolder()
     SubScreen("サーバー管理") { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             if (tabs.isEmpty()) { Text("管理権限がありません", Modifier.padding(16.dp)); return@Column }
@@ -96,13 +101,16 @@ fun ManageServerScreen() {
                 tabs.forEachIndexed { i, t -> Tab(tab == i, { tab = i }, text = { Text(t) }) }
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                when (tabs.getOrNull(tab)) {
-                    "サーバー" -> CommunityTab()
-                    "招待" -> InviteTab()
-                    "ロール" -> RoleTab()
-                    "絵文字" -> EmojiTab()
-                    "Bot" -> BotApprovalTab()
-                    "ログ" -> LogTab()
+                val shown = tabs.getOrNull(tab)
+                if (shown != null) tabStates.SaveableStateProvider(shown) {
+                    when (shown) {
+                        "サーバー" -> CommunityTab()
+                        "招待" -> InviteTab()
+                        "ロール" -> RoleTab()
+                        "絵文字" -> EmojiTab()
+                        "Bot" -> BotApprovalTab()
+                        "ログ" -> LogTab()
+                    }
                 }
             }
         }
@@ -124,15 +132,16 @@ private fun ColumnScope.CommunityTab() {
     val s by store.serverConfig.collectAsStateWithLifecycle()
     val channels by store.channels.collectAsStateWithLifecycle()
     val act = rememberAct()
-    var name by remember(s.name) { mutableStateOf(s.name) }
-    var intro by remember(s.introduction) { mutableStateOf(s.introduction) }
-    var regAvail by remember(s) { mutableStateOf(s.registerAvailable) }
-    var regInvite by remember(s) { mutableStateOf(s.registerInviteOnly) }
-    var announce by remember(s) { mutableStateOf(s.registerAnnounceChannelId) }
-    var maxLen by remember(s) { mutableStateOf(s.messageMaxLength.toString()) }
-    var maxFile by remember(s) { mutableStateOf(s.messageMaxFileSize.toString()) }
-    var botEnabled by remember(s) { mutableStateOf(s.botEnabled) }
-    val defaults = remember(s) { mutableStateListOf<String>().apply { addAll(s.defaultJoinChannel.orEmpty().map { it.id }) } }
+    var name by rememberEditedText(s.name)
+    var intro by rememberEditedText(s.introduction)
+    // 名前と紹介文の保存や、ほかの人の変更の知らせで、まだ保存していない切り替えを戻さないよう、その項目が変わったときだけ入れ直す
+    var regAvail by remember(s.registerAvailable) { mutableStateOf(s.registerAvailable) }
+    var regInvite by remember(s.registerInviteOnly) { mutableStateOf(s.registerInviteOnly) }
+    var announce by remember(s.registerAnnounceChannelId) { mutableStateOf(s.registerAnnounceChannelId) }
+    var maxLen by rememberEditedText(s.messageMaxLength.toString())
+    var maxFile by rememberEditedText(s.messageMaxFileSize.toString())
+    var botEnabled by remember(s.botEnabled) { mutableStateOf(s.botEnabled) }
+    val defaults = remember(s.defaultJoinChannel) { mutableStateListOf<String>().apply { addAll(s.defaultJoinChannel.orEmpty().map { it.id }) } }
     var storage by remember { mutableStateOf<Long?>(null) }
     var storageReload by remember { mutableIntStateOf(0) }
     LaunchedEffect(storageReload) { storage = runCatching { graph.api.storageUsage() }.getOrNull() }
@@ -269,6 +278,8 @@ private fun ColumnScope.RoleTab() {
     val graph = LocalGraph.current
     val store = LocalStore.current
     val roles by store.roles.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val act = rememberAct()
     var newName by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Role?>(null) }
@@ -287,26 +298,24 @@ private fun ColumnScope.RoleTab() {
     }
     editing?.let { r ->
         var e by remember(r.id) { mutableStateOf(r) }
-        AlertDialog(
-            onDismissRequest = { editing = null }, title = { Text("ロールを編集") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedTextField(e.name, { e = e.copy(name = it) }, label = { Text("名前 (2 文字以上)") }, singleLine = true)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(e.color, { e = e.copy(color = it) }, label = { Text("色 (#rrggbb)") }, singleLine = true, modifier = Modifier.weight(1f))
-                        Box(Modifier.size(28.dp).clip(CircleShape).background(parseColor(e.color) ?: MaterialTheme.colorScheme.outline))
-                    }
-                    Row { listOf("#ef4444", "#f97316", "#eab308", "#22c55e", "#3b82f6", "#a855f7", "#ec4899").forEach { c -> Box(Modifier.padding(2.dp).size(28.dp).clip(CircleShape).background(parseColor(c)!!).clickable { e = e.copy(color = c) }) } }
-                    SwitchRow("サーバー管理", e.manageServer) { e = e.copy(manageServer = it) }
-                    SwitchRow("チャンネル管理", e.manageChannel) { e = e.copy(manageChannel = it) }
-                    SwitchRow("ロール管理", e.manageRole) { e = e.copy(manageRole = it) }
-                    SwitchRow("ユーザー管理", e.manageUser) { e = e.copy(manageUser = it) }
-                    SwitchRow("絵文字管理", e.manageEmoji) { e = e.copy(manageEmoji = it) }
+        FormDialog(
+            title = "ロールを編集", confirmLabel = "保存", canSubmit = e.name.length >= 2, scope = scope,
+            submit = { graph.api.updateRole(e) }, onDone = { ctx.toast("更新しました") }, onDismiss = { editing = null },
+        ) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(e.name, { e = e.copy(name = it) }, label = { Text("名前 (2 文字以上)") }, singleLine = true)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(e.color, { e = e.copy(color = it) }, label = { Text("色 (#rrggbb)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Box(Modifier.size(28.dp).clip(CircleShape).background(parseColor(e.color) ?: MaterialTheme.colorScheme.outline))
                 }
-            },
-            confirmButton = { TextButton(enabled = e.name.length >= 2, onClick = { editing = null; act { graph.api.updateRole(e) } }) { Text("保存") } },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("キャンセル") } },
-        )
+                Row { listOf("#ef4444", "#f97316", "#eab308", "#22c55e", "#3b82f6", "#a855f7", "#ec4899").forEach { c -> Box(Modifier.padding(2.dp).size(28.dp).clip(CircleShape).background(parseColor(c)!!).clickable { e = e.copy(color = c) }) } }
+                SwitchRow("サーバー管理", e.manageServer) { e = e.copy(manageServer = it) }
+                SwitchRow("チャンネル管理", e.manageChannel) { e = e.copy(manageChannel = it) }
+                SwitchRow("ロール管理", e.manageRole) { e = e.copy(manageRole = it) }
+                SwitchRow("ユーザー管理", e.manageUser) { e = e.copy(manageUser = it) }
+                SwitchRow("絵文字管理", e.manageEmoji) { e = e.copy(manageEmoji = it) }
+            }
+        }
     }
     deleting?.let { r ->
         AlertDialog(
