@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
@@ -103,6 +104,8 @@ import com.giracle.android.ui.common.userMessage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okio.BufferedSink
@@ -171,6 +174,18 @@ object Drafts {
     fun attachmentsOf(channelId: String): androidx.compose.runtime.snapshots.SnapshotStateList<Attachment> =
         synchronized(attachmentLists) { attachmentLists.getOrPut(channelId) { mutableStateListOf() } }
 
+    private val edits = HashMap<String, ChannelEdits>()
+    /** [channelId] の、送信済みメッセージの編集の途中 (D-153)。下書きとは別に持ち、互いに上書きしない。ログアウト ([clear]) で捨てる */
+    fun editsOf(ctx: android.content.Context, channelId: String): ChannelEdits =
+        synchronized(edits) { edits.getOrPut(channelId) { ChannelEdits(ctx.applicationContext, channelId) } }
+
+    /** [e] が今の [channelId] のものか (ログアウトで捨てたものなら false) */
+    internal fun isCurrent(channelId: String, e: ChannelEdits): Boolean = synchronized(edits) { edits[channelId] === e }
+
+    /** 編集の途中をメモリから外す (次に開くと端末から読む)。テストで、アプリが終わった後と同じにするため */
+    @androidx.annotation.VisibleForTesting
+    internal fun forgetEditsInMemory() = synchronized(edits) { edits.clear() }
+
     /**
      * 送れなかった (電波以外の失敗)。送った本文を下書きの前に戻し、送信中に打った文は後ろに残す。
      * 入力欄 (画面) ではなく下書きの記録に戻すので、送信中に編集に入っていても (#97)、
@@ -199,6 +214,8 @@ object Drafts {
             attachmentLists.values.forEach { l -> l.forEach { it.job?.cancel() }; l.clear() }
             attachmentLists.clear()
         }
+        synchronized(edits) { edits.clear() }
+        ChannelEdits.prefs(ctx.applicationContext).edit().clear().apply()
         prefs(ctx).edit().clear().apply()
     }
 }
@@ -209,8 +226,6 @@ fun Composer(
     channelId: String,
     replyTo: Message?,
     onCancelReply: () -> Unit,
-    editing: Message?,
-    onCancelEdit: () -> Unit,
     /**
      * 増えるたびに入力欄へフォーカスを移し、キーボードを出す (返信・編集を選んだとき。D-119)。
      * 最初に渡された値は「まだ頼まれていない」ものとして扱う (Composer を作り直したときに、前の頼みで開かないため)
@@ -226,8 +241,11 @@ fun Composer(
     val appCtx = ctx.applicationContext
     val server by store.serverConfig.collectAsStateWithLifecycle()
     val settings by graph.prefs.settings.collectAsStateWithLifecycle()
+    // 送信済みメッセージの編集の途中。入力欄より長く生きる所に置く (離れて戻っても続きから。D-153)
+    val edits = remember(channelId) { Drafts.editsOf(ctx, channelId) }
+    val editing = edits.active
     // 入力欄の状態。キーボードからの画像の挿入 (contentReceiver) を受けるため、TextFieldState を使う (D-020)
-    val state = remember(channelId) { TextFieldState(Drafts.get(ctx, channelId)) }
+    val state = remember(channelId) { TextFieldState(edits.active?.text ?: Drafts.get(ctx, channelId)) }
     // 添付は入力欄より長く生きる所に置く (チャンネルを離れて戻っても残る。D-130)
     val attachments = remember(channelId) { Drafts.attachmentsOf(channelId) }
     var sending by remember { mutableStateOf(false) }
@@ -235,17 +253,25 @@ fun Composer(
     val latestOnSent by rememberUpdatedState(onSent)
 
     // 編集の間、入力欄は編集している本文になる。抜けたら (保存・取り消し・返信への切り替え) 下書きに戻す (#92)。
-    // 戻すのと下書きの記録を同じ効果にまとめ、戻す前に編集の本文で下書きを上書きしないようにする
-    val wasEditing = remember(state) { booleanArrayOf(false) }
-    LaunchedEffect(state, editing?.id) {
-        if (editing != null) {
-            wasEditing[0] = true
-            state.setTextAndPlaceCursorAtEnd(editing.content)
-            return@LaunchedEffect
+    // 戻すのと記録を同じ効果にまとめ、編集の本文で下書きを、下書きで編集の本文を上書きしないようにする
+    /** 入力欄に今出ている編集 (null なら下書きが出ている)。[editing] が変わってから入力欄が変わるまでの間は、前のもの */
+    val shownEdit = remember(state) { arrayOf(edits.active) }
+    /** 打った直後の文は、まだ編集の記録に入っていないことがある (記録は入力欄の変化を後から受け取る) ので、入力欄から写す */
+    fun syncShownEdit() { shownEdit[0]?.text = state.text.toString() }
+    LaunchedEffect(state, editing) {
+        if (shownEdit[0] !== editing) {
+            syncShownEdit()
+            edits.persist()
+            shownEdit[0] = editing
+            state.setTextAndPlaceCursorAtEnd(editing?.text ?: Drafts.get(ctx, channelId))
         }
-        if (wasEditing[0]) {
-            wasEditing[0] = false
-            state.setTextAndPlaceCursorAtEnd(Drafts.get(ctx, channelId))
+        if (editing != null) {
+            snapshotFlow { state.text.toString() }.collectLatest {
+                editing.text = it
+                delay(500)
+                edits.persist()
+            }
+            return@LaunchedEffect
         }
         snapshotFlow { state.text.toString() }.collectLatest {
             Drafts.set(channelId, it)
@@ -254,13 +280,20 @@ fun Composer(
         }
     }
 
+    DisposableEffect(state) {
+        onDispose {
+            syncShownEdit()
+            shownEdit[0] = null // 続いている保存の後始末が、閉じた入力欄の古い本文を写さないように
+            edits.leave()
+        }
+    }
+
     // 送れなかった本文を戻す (Drafts.failSend)。下書きの記録は戻してあるので、ここでは見えている入力欄に出すだけ。
     // 編集中は入力欄を触らない (編集を抜けたときに、戻した下書きが出る。#97)
-    val latestEditing by rememberUpdatedState(editing)
     LaunchedEffect(state) {
         Drafts.restored.collect { r ->
             if (r.channelId != channelId) return@collect
-            if (latestEditing != null) return@collect
+            if (edits.active != null || shownEdit[0] != null) return@collect
             // 打った直後の文は、まだ下書きの記録に入っていないことがある (記録は入力欄の変化を後から受け取る) ので、入力欄から作る
             val restored = Drafts.joinRestored(r.text, state.text.toString())
             state.setTextAndPlaceCursorAtEnd(restored)
@@ -409,7 +442,9 @@ fun Composer(
     val share = PendingShare.content
     val shareTarget = PendingShare.target
     LaunchedEffect(share, shareTarget, editing) {
-        if (share == null || shareTarget != channelId || editing != null) return@LaunchedEffect
+        if (share == null || shareTarget != channelId) return@LaunchedEffect
+        // 編集の途中なら、止めて (本文は残る) 下書きに入れる。編集は離れても続くので (D-153)、待つと共有したものが出ないままになる
+        if (editing != null) { edits.pause(); return@LaunchedEffect }
         PendingShare.content = null
         PendingShare.target = null
         if (share.uris.isNotEmpty()) addUris(share.uris)
@@ -432,27 +467,38 @@ fun Composer(
     // 送るときの長さ (`:code:` を `:<code>` にすると長くなる、D-118) で上限と比べる
     val length = com.giracle.android.data.sendLength(trimmed, server.messageMaxLength, isKnownEmoji) + (escaped.length - trimmed.length)
     val tooLong = length > server.messageMaxLength
-    val canSend = !sending && !uploading && !tooLong && (trimmed.isNotEmpty() || attachments.any { it.fileId != null })
+    val canSend = !sending && editing?.saving != true && !uploading && !tooLong && (trimmed.isNotEmpty() || attachments.any { it.fileId != null })
 
     fun submit() {
         if (!canSend) {
             // 押したのに送らなかった理由 (#94)。中身は記録しない
-            SendLog.log(0, "ignored", "sending=$sending uploading=$uploading tooLong=$tooLong blank=${trimmed.isEmpty()} editing=${editing != null}")
+            SendLog.log(0, "ignored", "sending=$sending saving=${editing?.saving == true} uploading=$uploading tooLong=$tooLong blank=${trimmed.isEmpty()} editing=${editing != null}")
             return
         }
+        // 編集に入った・抜けた直後で、入力欄がまだ前の本文のままなら送らない (編集の本文を、別のメッセージや新しい発言にしない)
+        if (shownEdit[0] !== editing) return
         // 打った・貼った `:code:` のうち、入力欄で変わっていないもの (後から閉じた・途中を直したなど) を送る前に `:<code>` にする (#231、D-118)
         // `:<code>` への変換は `@<`・`#<` に触れないので、直す順は問わない (D-123)
         val body = RawMentionEscape.escape(com.giracle.android.data.convertShortcodes(trimmed, isKnownEmoji), keepComplete = true)
         if (editing != null) {
-            sending = true
+            // 打ち直した本文は、保存できるまで編集の記録に残す。応答の前に離れても、失敗しても、アプリが終わっても消えない (D-153)
+            syncShownEdit()
+            val sentText = editing.text
+            editing.sentBody = body
+            editing.saving = true
+            edits.persist()
+            val sessionStore = graph.store
             // 送信と同じく、画面を離れても取り消さない (下の submit の説明)
             graph.scope.launch(Dispatchers.Main.immediate) {
                 try {
-                    graph.api.edit(editing.id, body)
-                    onCancelEdit() // 入力欄は、編集を抜けたときに下書きへ戻る (上の LaunchedEffect)
+                    graph.api.edit(editing.messageId, body)
+                    syncShownEdit()
+                    edits.saved(editing, sentText, body) // 入力欄は、編集を抜けたときに下書きへ戻る (上の LaunchedEffect)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
-                } catch (e: Exception) { appCtx.toast(e.userMessage()) } finally { sending = false }
+                } catch (e: Exception) {
+                    if (graph.store === sessionStore) appCtx.toast("編集を保存できませんでした: ${e.userMessage()}")
+                } finally { editing.saving = false }
             }
             return
         }
@@ -560,7 +606,7 @@ fun Composer(
                 HorizontalDivider()
             }
             OutboxBar(channelId)
-            if (editing != null) Banner(Icons.Default.Edit, "メッセージを編集中", onCancelEdit)
+            if (editing != null) EditBanner(channelId, editing) { edits.discard(editing.messageId) }
             replyTo?.let { r ->
                 val u = rememberUser(r.userId)
                 Banner(AppIcons.Reply, "${u?.name ?: ""} へ返信: ${store.plainText(r.content).replace('\n', ' ')}", onCancelReply, Modifier.testTag(TestTags.COMPOSER_REPLY))
@@ -607,7 +653,7 @@ fun Composer(
                     supportingText = if (tooLong) ({ Text("$length / ${server.messageMaxLength} 文字", color = MaterialTheme.colorScheme.error) }) else null,
                 )
                 IconButton(onClick = ::submit, enabled = canSend, modifier = Modifier.testTag(TestTags.COMPOSER_SEND)) {
-                    if (sending || uploading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    if (sending || editing?.saving == true || uploading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     else Icon(if (editing != null) Icons.Default.Edit else Icons.AutoMirrored.Filled.Send, if (editing != null) "保存" else "送信")
                 }
             }
@@ -643,6 +689,31 @@ private fun SuggestRow(tag: String, onClick: () -> Unit, content: @Composable an
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         content = content,
     )
+}
+
+/** 編集しているメッセージの今の様子 */
+private data class EditTarget(val deleted: Boolean, val content: String?)
+
+/**
+ * 編集中の帯。編集の途中は離れても残る (D-153) ので、その間に元のメッセージが消された・ほかの端末で変わったことがある。
+ * 打ち直した本文には触らず、帯で知らせる (写すか、捨てるか、上書きするかは利用者が決める)
+ */
+@Composable
+private fun EditBanner(channelId: String, edit: EditDraft, onClose: () -> Unit) {
+    val store = LocalStore.current
+    val target by remember(store, channelId, edit) {
+        store.history(channelId).map { h ->
+            // 前回の内容 (キャッシュ) は古いことがあるので、比べない
+            EditTarget(store.isDeleted(edit.messageId), if (h.fromCache) null else h.messages.firstOrNull { it.id == edit.messageId }?.content)
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(EditTarget(false, null))
+    val now = target.content
+    val text = when {
+        target.deleted -> "編集中のメッセージは削除されました"
+        now != null && now != edit.original && now != edit.sentBody -> "編集中 (元の本文は、ほかで変更されています)"
+        else -> "メッセージを編集中"
+    }
+    Banner(Icons.Default.Edit, text, onClose)
 }
 
 @Composable

@@ -122,7 +122,7 @@ class ComposerDraftTest {
         var sentId: String? = null
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {}, editing = null, onCancelEdit = {}, onSent = { sentId = it })
+                Composer(channelId, replyTo = null, onCancelReply = {}, onSent = { sentId = it })
             }
         }
         val input = rule.onNodeWithTag(TestTags.COMPOSER_INPUT)
@@ -150,7 +150,7 @@ class ComposerDraftTest {
         var sentId: String? = null
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {}, editing = null, onCancelEdit = {}, onSent = { sentId = it })
+                Composer(channelId, replyTo = null, onCancelReply = {}, onSent = { sentId = it })
             }
         }
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput("一つ目")
@@ -176,7 +176,7 @@ class ComposerDraftTest {
         graph.store.serverConfig.value = com.giracle.android.data.model.ServerConfig(messageMaxLength = text.length)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {}, editing = null, onCancelEdit = {})
+                Composer(channelId, replyTo = null, onCancelReply = {})
             }
         }
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(text)
@@ -200,22 +200,22 @@ class ComposerDraftTest {
     @Test fun cancelingEditRestoresDraft() {
         val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
         graph.setServer(server.url("/").toString(), true)
-        var editing by mutableStateOf<Message?>(null)
+        val edits = Drafts.editsOf(ctx, channelId)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {}, editing = editing, onCancelEdit = { editing = null })
+                Composer(channelId, replyTo = null, onCancelReply = {})
             }
         }
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput("下書き")
         await { persistedDraft() == "下書き" }
 
-        editing = mine
+        rule.runOnUiThread { edits.start(mine) }
         await { inputText() == "古い本文" }
         rule.mainClock.advanceTimeBy(1_000) // 編集の間に下書きが書き換わらないことも見る
         rule.waitForIdle()
         assertEquals("下書き", persistedDraft())
 
-        editing = null // 帯の「取り消す」・返信への切り替えと同じ
+        rule.runOnUiThread { edits.discard(mine.id) } // 帯の「取り消す」と同じ
         await { inputText() == "下書き" }
         rule.mainClock.advanceTimeBy(1_000)
         rule.waitForIdle()
@@ -227,21 +227,21 @@ class ComposerDraftTest {
     @Test fun savingEditRestoresDraft() {
         val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
         graph.setServer(server.url("/").toString(), true)
-        var editing by mutableStateOf<Message?>(null)
+        val edits = Drafts.editsOf(ctx, channelId)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {}, editing = editing, onCancelEdit = { editing = null })
+                Composer(channelId, replyTo = null, onCancelReply = {})
             }
         }
         val input = rule.onNodeWithTag(TestTags.COMPOSER_INPUT)
         input.performTextInput("下書き")
         await { persistedDraft() == "下書き" }
 
-        editing = mine
+        rule.runOnUiThread { edits.start(mine) }
         await { inputText() == "古い本文" }
         input.performTextInput("と追記")
         rule.onNodeWithTag(TestTags.COMPOSER_SEND).performClick()
-        await { editing == null }
+        await { edits.active == null }
         await { inputText() == "下書き" }
         assertTrue(editBody.orEmpty(), editBody.orEmpty().contains("古い本文と追記"))
         rule.mainClock.advanceTimeBy(1_000)
@@ -256,7 +256,7 @@ class ComposerDraftTest {
         sendFails = true
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {}, editing = null, onCancelEdit = {})
+                Composer(channelId, replyTo = null, onCancelReply = {})
             }
         }
         val input = rule.onNodeWithTag(TestTags.COMPOSER_INPUT)
@@ -282,17 +282,17 @@ class ComposerDraftTest {
         val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
         graph.setServer(server.url("/").toString(), true)
         sendFails = true
-        var editing by mutableStateOf<Message?>(null)
+        val edits = Drafts.editsOf(ctx, channelId)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {}, editing = editing, onCancelEdit = { editing = null })
+                Composer(channelId, replyTo = null, onCancelReply = {})
             }
         }
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput("一つ目")
         rule.onNodeWithTag(TestTags.COMPOSER_SEND).performClick()
         await { server.requestCount > 0 }
 
-        editing = mine
+        rule.runOnUiThread { edits.start(mine) }
         await { inputText() == "古い本文" }
         release.countDown()
         await { Drafts.get(ctx, channelId) == "一つ目" }
@@ -301,7 +301,7 @@ class ComposerDraftTest {
         assertEquals("古い本文", inputText())
         assertEquals("一つ目", persistedDraft())
 
-        editing = null
+        rule.runOnUiThread { edits.discard(mine.id) }
         await { inputText() == "一つ目" }
         rule.mainClock.advanceTimeBy(1_000)
         rule.waitForIdle()
@@ -320,7 +320,7 @@ class ComposerDraftTest {
         var shown by mutableStateOf(channelId)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(shown, replyTo = null, onCancelReply = {}, editing = null, onCancelEdit = {})
+                Composer(shown, replyTo = null, onCancelReply = {})
             }
         }
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput("一つ目")
@@ -363,7 +363,7 @@ class ComposerDraftTest {
         var shown by mutableStateOf(channelId)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(shown, replyTo = null, onCancelReply = {}, editing = null, onCancelEdit = {})
+                Composer(shown, replyTo = null, onCancelReply = {})
             }
         }
         val send = rule.onNodeWithTag(TestTags.COMPOSER_SEND)
@@ -406,7 +406,7 @@ class ComposerDraftTest {
         com.giracle.android.ui.PendingShare.target = channelId
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(shown(), replyTo = null, onCancelReply = {}, editing = null, onCancelEdit = {})
+                Composer(shown(), replyTo = null, onCancelReply = {})
             }
         }
     }
@@ -500,7 +500,7 @@ class ComposerDraftTest {
         var signal by mutableStateOf(3)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {}, editing = null, onCancelEdit = {}, focusSignal = signal)
+                Composer(channelId, replyTo = null, onCancelReply = {}, focusSignal = signal)
             }
         }
         rule.waitForIdle()
