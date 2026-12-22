@@ -35,6 +35,10 @@ object TestTags {
     const val SCREEN_MANAGE_SERVER = "screen.manage_server"
     const val MANAGE_DELETE_OLD_FILES = "manage.delete_old_files"
 
+    /** 確かめのダイアログ (D-154) の実行と取り消し */
+    const val CONFIRM_OK = "confirm.ok"
+    const val CONFIRM_CANCEL = "confirm.cancel"
+
     // ログイン
     const val LOGIN_SERVER_URL = "login.server_url"
     const val LOGIN_CONNECT = "login.connect"
