@@ -10,6 +10,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -26,6 +28,7 @@ import com.giracle.android.data.model.ChannelRef
 import com.giracle.android.data.model.User
 import com.giracle.android.ui.LocalNavigator
 import com.giracle.android.ui.Navigator
+import com.giracle.android.ui.channel.Attachment
 import com.giracle.android.ui.channel.ChannelScreen
 import com.giracle.android.ui.channel.Drafts
 import com.giracle.android.ui.common.LocalGraph
@@ -379,5 +382,20 @@ class EditKeepTest {
         assertFalse(editing())
         startEdit("a")
         await("続きが出る") { inputText() == "打ち直した本文" }
+    }
+
+    /** 送る前の添付があっても、本文を空にした編集は保存できない (サーバーが断る。#296)。編集を抜ければ添付だけで送れる */
+    @Test fun emptyEditCannotBeSavedWithPendingAttachment() {
+        Drafts.attachmentsOf("ch") += Attachment(android.net.Uri.parse("content://test/a"), "a.png", 3).apply { fileId = "f1" }
+        show()
+        startEdit("a")
+        rule.onNodeWithTag(TestTags.COMPOSER_SEND).assertIsEnabled()
+        input.performTextReplacement(" ")
+        step()
+        rule.onNodeWithTag(TestTags.COMPOSER_SEND).assertIsNotEnabled()
+        rule.onNodeWithContentDescription("取り消す").performClick()
+        await("編集を抜ける") { !editing() }
+        rule.onNodeWithTag(TestTags.COMPOSER_SEND).assertIsEnabled()
+        assertEquals(0, edits.size)
     }
 }
