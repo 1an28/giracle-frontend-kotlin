@@ -92,7 +92,7 @@ class PushServiceImpl : PushService() {
             val chName = r.channelName
             Notifier.post(
                 ctx,
-                InAppNotice(p.title, g.store.plainText(p.body), chId, p.data?.messageId, sender = sender, senderId = senderId, channelName = chName, createdAt = msg?.createdAt),
+                InAppNotice(p.title, g.store.plainText(p.body), chId, p.data?.messageId, sender = sender, senderId = senderId, channelName = chName, createdAt = msg?.createdAt, forMe = p.data?.forMe ?: true),
                 tag = p.data?.messageId ?: p.tag,
             )
         }

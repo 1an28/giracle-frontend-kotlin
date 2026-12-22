@@ -102,6 +102,8 @@ data class InAppNotice(
     val channelName: String? = null,
     /** メッセージの時刻 (サーバーの時刻。分かれば)。別の端末で既読にしたら通知を消すのに使う (#49) */
     val createdAt: String? = null,
+    /** 自分へのメンション・返信か。続けて届いたときの鳴らし方を分けるのに使う (D-161) */
+    val forMe: Boolean = false,
 )
 
 /**
@@ -1220,7 +1222,7 @@ class ChatStore(
                 if (prefs.settings.value.notifyInbox && msg.channelId !in mutedChannels.value && notificationConfig.value.let { it.enabled && it.mode != "off" }) {
                     val name = users.value[msg.userId]?.displayName ?: "誰か"
                     val title = if (type == "reply") "$name さんからの返信" else "$name さんからのメンション"
-                    _notices.tryEmit(InAppNotice(title, plainText(msg.content), msg.channelId, msg.id, sender = name, senderId = msg.userId, createdAt = msg.createdAt))
+                    _notices.tryEmit(InAppNotice(title, plainText(msg.content), msg.channelId, msg.id, sender = name, senderId = msg.userId, createdAt = msg.createdAt, forMe = true))
                 }
             }
             "inbox::Deleted" -> {

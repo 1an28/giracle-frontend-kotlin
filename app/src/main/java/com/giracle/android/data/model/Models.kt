@@ -302,4 +302,12 @@ data class PushPayload(
 )
 
 @Serializable
-data class PushData(val channelId: String? = null, val messageId: String? = null)
+data class PushData(
+    val channelId: String? = null,
+    val messageId: String? = null,
+    /** "mention" / "reply" / "message" (「すべての新着」の、自分宛てでないもの) */
+    val type: String? = null,
+) {
+    /** 自分へのメンション・返信か。種類が分からなければ、鳴る方に倒して自分宛てとみなす (D-161) */
+    val forMe: Boolean get() = type != "message"
+}

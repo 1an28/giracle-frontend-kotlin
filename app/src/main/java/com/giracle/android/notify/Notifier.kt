@@ -14,6 +14,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -80,7 +81,13 @@ object Notifier {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     /** チャンネルごとの、通知に出している最近のメッセージ (会話の形でまとめる。D-022) */
-    private class Line(val messageId: String?, val senderId: String?, val sender: String, val text: String, val time: Long, val isMe: Boolean = false)
+    private class Line(val messageId: String?, val senderId: String?, val sender: String, val text: String, val time: Long, val isMe: Boolean = false, var forMe: Boolean = false) {
+        var icon: IconCompat? = null
+        /** 通知に載せたか。アイコンを待っている間は false */
+        var posted = false
+        /** このメッセージで鳴らしたか */
+        var alerted = false
+    }
 
     /** 送信者のアイコン (丸く切り抜いたもの)。通知のたびに読み込まないよう覚えておく (#26) */
     private val icons = LruCache<String, IconCompat>(32)
@@ -128,6 +135,21 @@ object Notifier {
     private val lastNotices = HashMap<String, InAppNotice>()
     private const val MAX_LINES = 8
 
+    /** チャンネルごとの、最後に鳴らした時刻 (elapsedRealtime)。自分宛て (メンション・返信) は [forMe] にも別に覚える (D-161) */
+    private class LastAlert(val any: Long, val forMe: Long?)
+    private val lastAlerts = HashMap<String, LastAlert>()
+    private const val ALERT_GAP_MS = 20_000L
+    private const val ALERT_GAP_FOR_ME_MS = 5_000L
+
+    /**
+     * 前に鳴らしてから間が空いていて、鳴らしてよいか (D-161)。自分宛ては、前の自分宛てとだけ比べる
+     * (ふつうの新着が鳴った直後でも鳴らす)。[conversations] のロックの中で呼ぶ
+     */
+    private fun shouldAlert(channelId: String, forMe: Boolean, now: Long): Boolean {
+        val last = lastAlerts[channelId] ?: return true
+        return if (forMe) last.forMe == null || now - last.forMe >= ALERT_GAP_FOR_ME_MS else now - last.any >= ALERT_GAP_MS
+    }
+
     private fun channelTag(channelId: String) = "ch:$channelId"
 
     /**
@@ -135,101 +157,152 @@ object Notifier {
      */
     suspend fun post(context: Context, n: InAppNotice, tag: String? = null, ownReply: String? = null) {
         if (!canPost(context)) return
+        val ch = n.channelId
+        if (ch == null) {
+            val id = nextId.getAndIncrement()
+            notify(
+                context, tag ?: n.messageId ?: id.toString(),
+                builder(context, n, id).setContentTitle(n.title).setContentText(n.body).setStyle(NotificationCompat.BigTextStyle().bigText(n.body)),
+            )
+            return
+        }
+        // チャンネルごとに 1 つの通知にまとめ、会話の形 (MessagingStyle) で最近のメッセージを並べる。
+        // 同じメッセージ (WebSocket とプッシュの両方から来た場合など) は 1 回だけ足す
+        val line: Line
+        val senders = synchronized(conversations) {
+            val q = conversations.getOrPut(ch) { ArrayDeque() }
+            val same = if (ownReply == null && n.messageId != null) q.firstOrNull { it.messageId == n.messageId } else null
+            if (same != null) {
+                // ふつうの新着として間引いたものが、後から自分宛てとして届いたら、鳴らすために出し直す (D-161)。
+                // 「すべての新着」のときのメンションは、この順で 2 回届く
+                if (!n.forMe || same.forMe) return
+                same.forMe = true
+                if (same.alerted) return
+                line = same
+            } else if (ownReply != null) {
+                line = Line(null, null, "自分", ownReply, System.currentTimeMillis(), isMe = true)
+                q.addLast(line)
+            } else {
+                // 行の時刻は受け取った時刻ではなく送信時刻にする。遅れて届いたプッシュでも、いつのメッセージか分かるように (#192、D-101)。
+                // 遅れて届いたものが前に出した行より古いこともあるので、時刻の順の位置に差し込む (同じ時刻なら後ろ)
+                line = Line(n.messageId, n.senderId, n.sender ?: n.title, n.body, sentAt(n.createdAt), forMe = n.forMe)
+                val at = q.indexOfFirst { it.time > line.time }.let { if (it < 0) q.size else it }
+                q.add(at, line)
+                lastNotices[ch] = n
+            }
+            while (q.size > MAX_LINES) q.removeFirst()
+            q.mapNotNull { it.senderId }.distinct()
+        }
+        val graph = (context.applicationContext as GiracleApp).graph
+        val channelName = n.channelName ?: runCatching {
+            graph.store.channels.value.firstOrNull { it.id == ch }?.name
+        }.getOrNull()
+        // 送信者ごとに 1 回だけアイコンを読む (#26)
+        val iconsById = senders.associateWith { senderIcon(context, it) }
+        // チャンネルのショートカットと結び付けると、Android 11 以降で「会話」として通知欄の上段に出る (#26)
+        ChannelShortcuts.publish(context, ch, channelName)
+
+        // アイコンを待つ間に、同じチャンネルの別の通知が先に出ることがある。古い中身で上書きしないよう、
+        // 今の会話を読むところから通知を出すところまでを 1 つのロックで行う (D-161)
+        synchronized(conversations) {
+            val lines = conversations[ch] ?: return
+            // もう通知に載り、待つ間に消された (払った・読んだ)
+            if (line.posted && line !in lines) return
+            // 同じメッセージの、もう一方の知らせが先に鳴らした
+            if (line.alerted) return
+            val latest = lastNotices[ch] ?: n
+            lines.forEach { l -> l.senderId?.let { iconsById[it] }?.let { l.icon = it } }
+            val builder = channelBuilder(context, ch, latest, lines, channelName)
+            if (ownReply != null) {
+                builder.setOnlyAlertOnce(true).setSilent(true)
+                if (notify(context, channelTag(ch), builder)) lines.forEach { it.posted = true }
+                return
+            }
+            val now = SystemClock.elapsedRealtime()
+            val alert = shouldAlert(ch, line.forMe, now)
+            // 鳴らさないときも中身は更新する。通知欄に残っていなければ、この設定でも Android が鳴らす
+            builder.setOnlyAlertOnce(!alert)
+            if (!notify(context, channelTag(ch), builder)) return
+            lines.forEach { it.posted = true }
+            if (alert) {
+                line.alerted = true
+                lastAlerts[ch] = LastAlert(any = now, forMe = if (line.forMe) now else lastAlerts[ch]?.forMe)
+            }
+        }
+    }
+
+    /** どの通知にも共通の部分。押すと [n] のメッセージを開く */
+    private fun builder(context: Context, n: InAppNotice, id: Int): NotificationCompat.Builder {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_CHANNEL, n.channelId)
             putExtra(MainActivity.EXTRA_MESSAGE, n.messageId)
         }
-        val id = nextId.getAndIncrement()
         val pi = PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val ch = n.channelId
-        val notifTag: String
-        val builder = NotificationCompat.Builder(context, CH_MESSAGES)
+        return NotificationCompat.Builder(context, CH_MESSAGES)
             .setSmallIcon(R.drawable.ic_stat_message)
             .setAutoCancel(true)
             .setContentIntent(pi)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-        if (ch == null) {
-            notifTag = tag ?: n.messageId ?: id.toString()
-            builder.setContentTitle(n.title).setContentText(n.body).setStyle(NotificationCompat.BigTextStyle().bigText(n.body))
-        } else {
-            // チャンネルごとに 1 つの通知にまとめ、会話の形 (MessagingStyle) で最近のメッセージを並べる。
-            // 同じメッセージ (WebSocket とプッシュの両方から来た場合など) は 1 回だけ足す
-            notifTag = channelTag(ch)
-            val lines = synchronized(conversations) {
-                val q = conversations.getOrPut(ch) { ArrayDeque() }
-                if (ownReply != null) {
-                    q.addLast(Line(null, null, "自分", ownReply, System.currentTimeMillis(), isMe = true))
-                } else {
-                    if (n.messageId != null && q.any { it.messageId == n.messageId }) return
-                    // 行の時刻は受け取った時刻ではなく送信時刻にする。遅れて届いたプッシュでも、いつのメッセージか分かるように (#192、D-101)。
-                    // 遅れて届いたものが前に出した行より古いこともあるので、時刻の順の位置に差し込む (同じ時刻なら後ろ)
-                    val line = Line(n.messageId, n.senderId, n.sender ?: n.title, n.body, sentAt(n.createdAt))
-                    val at = q.indexOfFirst { it.time > line.time }.let { if (it < 0) q.size else it }
-                    q.add(at, line)
-                    lastNotices[ch] = n
-                }
-                while (q.size > MAX_LINES) q.removeFirst()
-                q.toList()
-            }
-            val graph = (context.applicationContext as GiracleApp).graph
-            val channelName = n.channelName ?: runCatching {
-                graph.store.channels.value.firstOrNull { it.id == ch }?.name
-            }.getOrNull()
-            // 送信者ごとに 1 回だけアイコンを読む (#26)
-            val iconsById = lines.mapNotNull { it.senderId }.distinct().associateWith { senderIcon(context, it) }
-            val style = NotificationCompat.MessagingStyle(Person.Builder().setName("自分").build())
-                .setConversationTitle(channelName?.let { "#$it" })
-                .setGroupConversation(channelName != null)
-            lines.forEach { l ->
-                // 自分の発言は送り手を null にする (MessagingStyle の決まり: null は利用者自身)
-                if (l.isMe) { style.addMessage(l.text, l.time, null as Person?); return@forEach }
-                val person = Person.Builder().setName(l.sender).apply {
-                    if (l.senderId != null) setKey(l.senderId)
-                    l.senderId?.let { iconsById[it] }?.let { setIcon(it) }
-                }.build()
-                style.addMessage(l.text, l.time, person)
-            }
-            builder.setStyle(style).setContentTitle(n.title).setContentText(n.body)
-            // 通知の時刻 (見出しに出る時刻・通知欄の並び) も、一番新しい行の送信時刻にする (#192、D-101)
-            builder.setWhen(lines.maxOf { it.time }).setShowWhen(true)
-            if (ownReply != null) builder.setOnlyAlertOnce(true).setSilent(true)
-            n.senderId?.let { iconsById[it] }?.let { builder.setLargeIcon(it.toIcon(context)) }
-            // チャンネルのショートカットと結び付けると、Android 11 以降で「会話」として通知欄の上段に出る (#26)
-            ChannelShortcuts.publish(context, ch, channelName)
-            builder.setShortcutId(ChannelShortcuts.shortcutId(ch))
-            // 通知から直接「返信」「既読にする」 (D-022)。対象は一番新しいメッセージ
-            fun action(act: String, req: Int) = PendingIntent.getBroadcast(
-                context, req,
-                Intent(context, NotificationActionReceiver::class.java).setAction(act)
-                    .putExtra(NotificationActionReceiver.EXTRA_CHANNEL, ch)
-                    .putExtra(NotificationActionReceiver.EXTRA_MESSAGE, n.messageId)
-                    .putExtra(NotificationActionReceiver.EXTRA_TAG, notifTag),
-                // 返信は入力した文字を受け取るため、書き換え可能 (MUTABLE) にする必要がある
-                PendingIntent.FLAG_UPDATE_CURRENT or (if (act == NotificationActionReceiver.ACTION_REPLY) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE),
-            )
-            // 通知を払って消したら、覚えている会話も忘れる。以前は忘れず、次の通知に払ったはずの発言まで並んでいた
-            builder.setDeleteIntent(action(NotificationActionReceiver.ACTION_DISMISSED, id * 2 + 1_000_000))
-            val input = RemoteInput.Builder(NotificationActionReceiver.KEY_REPLY).setLabel("返信").build()
-            builder.addAction(
-                NotificationCompat.Action.Builder(R.drawable.ic_stat_message, "返信", action(NotificationActionReceiver.ACTION_REPLY, id * 2))
-                    .addRemoteInput(input)
-                    .setAllowGeneratedReplies(true)
-                    .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
-                    .setShowsUserInterface(false)
-                    .build(),
-            )
-            if (n.messageId != null) builder.addAction(
-                NotificationCompat.Action.Builder(R.drawable.ic_stat_message, "既読にする", action(NotificationActionReceiver.ACTION_MARK_READ, id * 2 + 1))
-                    .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
-                    .setShowsUserInterface(false)
-                    .build(),
-            )
+    }
+
+    /** チャンネルの通知。[n] は最後に届いたもの (題・押したとき・ボタンの対象) */
+    private fun channelBuilder(context: Context, ch: String, n: InAppNotice, lines: List<Line>, channelName: String?): NotificationCompat.Builder {
+        val id = nextId.getAndIncrement()
+        val builder = builder(context, n, id)
+        val style = NotificationCompat.MessagingStyle(Person.Builder().setName("自分").build())
+            .setConversationTitle(channelName?.let { "#$it" })
+            .setGroupConversation(channelName != null)
+        lines.forEach { l ->
+            // 自分の発言は送り手を null にする (MessagingStyle の決まり: null は利用者自身)
+            if (l.isMe) { style.addMessage(l.text, l.time, null as Person?); return@forEach }
+            val person = Person.Builder().setName(l.sender).apply {
+                if (l.senderId != null) setKey(l.senderId)
+                l.icon?.let { setIcon(it) }
+            }.build()
+            style.addMessage(l.text, l.time, person)
         }
-        try {
-            NotificationManagerCompat.from(context).notify(notifTag, 0, builder.build())
-        } catch (_: SecurityException) {
-        }
+        builder.setStyle(style).setContentTitle(n.title).setContentText(n.body)
+        // 通知の時刻 (見出しに出る時刻・通知欄の並び) も、一番新しい行の送信時刻にする (#192、D-101)
+        builder.setWhen(lines.maxOf { it.time }).setShowWhen(true)
+        lines.lastOrNull { it.senderId != null && it.senderId == n.senderId }?.icon?.let { builder.setLargeIcon(it.toIcon(context)) }
+        builder.setShortcutId(ChannelShortcuts.shortcutId(ch))
+        // 通知から直接「返信」「既読にする」 (D-022)。対象は一番新しいメッセージ
+        fun action(act: String, req: Int) = PendingIntent.getBroadcast(
+            context, req,
+            Intent(context, NotificationActionReceiver::class.java).setAction(act)
+                .putExtra(NotificationActionReceiver.EXTRA_CHANNEL, ch)
+                .putExtra(NotificationActionReceiver.EXTRA_MESSAGE, n.messageId)
+                .putExtra(NotificationActionReceiver.EXTRA_TAG, channelTag(ch)),
+            // 返信は入力した文字を受け取るため、書き換え可能 (MUTABLE) にする必要がある
+            PendingIntent.FLAG_UPDATE_CURRENT or (if (act == NotificationActionReceiver.ACTION_REPLY) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE),
+        )
+        // 通知を払って消したら、覚えている会話も忘れる。以前は忘れず、次の通知に払ったはずの発言まで並んでいた
+        builder.setDeleteIntent(action(NotificationActionReceiver.ACTION_DISMISSED, id * 2 + 1_000_000))
+        val input = RemoteInput.Builder(NotificationActionReceiver.KEY_REPLY).setLabel("返信").build()
+        builder.addAction(
+            NotificationCompat.Action.Builder(R.drawable.ic_stat_message, "返信", action(NotificationActionReceiver.ACTION_REPLY, id * 2))
+                .addRemoteInput(input)
+                .setAllowGeneratedReplies(true)
+                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                .setShowsUserInterface(false)
+                .build(),
+        )
+        if (n.messageId != null) builder.addAction(
+            NotificationCompat.Action.Builder(R.drawable.ic_stat_message, "既読にする", action(NotificationActionReceiver.ACTION_MARK_READ, id * 2 + 1))
+                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+                .setShowsUserInterface(false)
+                .build(),
+        )
+        return builder
+    }
+
+    /** 通知を出す。権限が無くて出せなければ false */
+    private fun notify(context: Context, tag: String, builder: NotificationCompat.Builder): Boolean = try {
+        NotificationManagerCompat.from(context).notify(tag, 0, builder.build())
+        true
+    } catch (_: SecurityException) {
+        false
     }
 
     /**
@@ -256,27 +329,41 @@ object Notifier {
 
     /**
      * 通知から返信したチャンネルの通知を、既読による消去 (#49) の対象から外す。返信すると既読時刻が進むが、
-     * 返信した会話の通知は残す決まり (#38) のため。次に新しい通知が来たら、また対象になる
+     * 返信した会話の通知は残す決まり (#38) のため。次に新しい通知が来たら、また対象になる。
+     * 返信したのは読んだということなので、次の 1 件は間を空けずに鳴らす (D-161)
      */
     fun keepAfterReply(channelId: String) {
-        synchronized(conversations) { lastNotices[channelId]?.let { lastNotices[channelId] = it.copy(createdAt = null) } }
+        synchronized(conversations) {
+            lastNotices[channelId]?.let { lastNotices[channelId] = it.copy(createdAt = null) }
+            lastAlerts.remove(channelId)
+        }
     }
 
     /** 通知が払って消されたとき。通知はもう無いので、覚えている会話だけ忘れる */
     fun forgetChannel(channelId: String) {
-        synchronized(conversations) {
+        synchronized(conversations) { forgetPosted(channelId) }
+    }
+
+    /**
+     * 通知に載せた発言と、鳴らした時刻を忘れる (次の 1 件は鳴る。D-161)。
+     * アイコンを待っていてまだ載せていない発言は残す (忘れると、一度も出ないまま消える)。ロックの中で呼ぶ
+     */
+    private fun forgetPosted(channelId: String) {
+        val q = conversations[channelId]
+        q?.removeAll { it.posted }
+        if (q.isNullOrEmpty()) {
             conversations.remove(channelId)
             lastNotices.remove(channelId)
         }
+        lastAlerts.remove(channelId)
     }
 
     /** チャンネルの通知を消す (そのチャンネルを開いたとき・通知のボタンで操作したとき) */
     fun cancelChannel(context: Context, channelId: String) {
         synchronized(conversations) {
-            conversations.remove(channelId)
-            lastNotices.remove(channelId)
+            forgetPosted(channelId)
+            NotificationManagerCompat.from(context).cancel(channelTag(channelId), 0)
         }
-        NotificationManagerCompat.from(context).cancel(channelTag(channelId), 0)
     }
 
     /** 通知のボタンでの操作が失敗したことを、元の通知を置き換えて知らせる (タップでアプリを開く) */
