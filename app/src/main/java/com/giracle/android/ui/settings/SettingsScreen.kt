@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,11 +65,13 @@ import com.giracle.android.data.model.BotInfo
 import com.giracle.android.data.model.Session
 import com.giracle.android.ui.common.Avatar
 import com.giracle.android.ui.common.Badge
+import com.giracle.android.ui.common.FormDialog
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.RoleChip
 import com.giracle.android.ui.common.SubScreen
 import com.giracle.android.ui.common.fullTime
+import com.giracle.android.ui.common.rememberEditedText
 import com.giracle.android.ui.common.toast
 import com.giracle.android.ui.common.uploadFileFrom
 import com.giracle.android.ui.common.userMessage
@@ -80,20 +83,24 @@ private val TABS = listOf("プロフィール", "表示", "チャット", "通�
 @Composable
 fun SettingsScreen() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    // ほかのタブを見て戻っても、打った文字を残す (D-159)
+    val tabStates = rememberSaveableStateHolder()
     SubScreen("設定") { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
                 TABS.forEachIndexed { i, t -> Tab(tab == i, { tab = i }, text = { Text(t) }) }
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                when (tab) {
-                    0 -> ProfileTab()
-                    1 -> DisplayTab()
-                    2 -> ChatTab()
-                    3 -> NotificationTab()
-                    4 -> SessionTab()
-                    5 -> BotTab()
-                    6 -> AppTab()
+                tabStates.SaveableStateProvider(tab) {
+                    when (tab) {
+                        0 -> ProfileTab()
+                        1 -> DisplayTab()
+                        2 -> ChatTab()
+                        3 -> NotificationTab()
+                        4 -> SessionTab()
+                        5 -> BotTab()
+                        6 -> AppTab()
+                    }
                 }
             }
         }
@@ -143,8 +150,8 @@ private fun ColumnScope.ProfileTab() {
     val me by store.me.collectAsStateWithLifecycle()
     val roles by store.roles.collectAsStateWithLifecycle()
     val u = me ?: return
-    var name by remember(u.id) { mutableStateOf(u.name ?: "") }
-    var intro by remember(u.id) { mutableStateOf(u.selfIntroduction) }
+    var name by rememberEditedText(u.name ?: "")
+    var intro by rememberEditedText(u.selfIntroduction)
     var pw by remember { mutableStateOf(false) }
 
     fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onSuccess { ctx.toast("更新しました") }.onFailure { ctx.toast(it.userMessage()) } }
@@ -173,26 +180,21 @@ private fun ColumnScope.ProfileTab() {
     HorizontalDivider()
     OutlinedButton(onClick = { pw = true }) { Text("パスワードを変更") }
     if (pw) {
-        // 古い入力欄と同じく、ダイアログを閉じれば捨てる (保存はしない)
+        // 古い入力欄と同じく、ダイアログを閉じれば捨てる (保存はしない。画面が作り直されたときも残さない)
         val curState = remember { TextFieldState() }
         val newState = remember { TextFieldState() }
         val new2State = remember { TextFieldState() }
         val cur = curState.text.toString()
         val new = newState.text.toString()
         val new2 = new2State.text.toString()
-        AlertDialog(
-            onDismissRequest = { pw = false },
-            title = { Text("パスワードを変更") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PasswordField(curState, "現在のパスワード")
-                    PasswordField(newState, "新しいパスワード (4 文字以上)")
-                    PasswordField(new2State, "新しいパスワード (確認)", isError = new2.isNotEmpty() && new != new2)
-                }
-            },
-            confirmButton = { TextButton(enabled = cur.length >= 4 && new.length >= 4 && new == new2, onClick = { pw = false; act { graph.api.changePassword(cur, new) } }) { Text("変更") } },
-            dismissButton = { TextButton(onClick = { pw = false }) { Text("キャンセル") } },
-        )
+        FormDialog(
+            title = "パスワードを変更", confirmLabel = "変更", canSubmit = cur.length >= 4 && new.length >= 4 && new == new2, scope = scope,
+            submit = { graph.api.changePassword(cur, new) }, onDone = { ctx.toast("更新しました") }, onDismiss = { pw = false },
+        ) {
+            PasswordField(curState, "現在のパスワード")
+            PasswordField(newState, "新しいパスワード (4 文字以上)")
+            PasswordField(new2State, "新しいパスワード (確認)", isError = new2.isNotEmpty() && new != new2)
+        }
     }
 }
 
@@ -345,8 +347,9 @@ private fun ColumnScope.BotTab() {
     val server by store.serverConfig.collectAsStateWithLifecycle()
     val bots = remember { mutableStateListOf<BotInfo>() }
     var reload by remember { mutableIntStateOf(0) }
-    var creating by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<BotInfo?>(null) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    /** 編集中の Bot の ID と名前。画面が作り直されても残すので、トークンの入った [BotInfo] ごとは持たない */
+    var editing by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }
     var deleting by remember { mutableStateOf<BotInfo?>(null) }
     LaunchedEffect(reload) { bots.clear(); bots.addAll(runCatching { graph.api.myBots() }.getOrDefault(emptyList())) }
     fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onSuccess { reload++ }.onFailure { ctx.toast(it.userMessage()) } }
@@ -368,44 +371,38 @@ private fun ColumnScope.BotTab() {
             }
             Row {
                 val botName = b.remoteUserName ?: "(名前なし)"
-                TextButton(onClick = { editing = b }, Modifier.semantics { contentDescription = "$botName を編集" }) { Text("編集") }
+                TextButton(onClick = { editing = b.id to b.remoteUserName }, Modifier.semantics { contentDescription = "$botName を編集" }) { Text("編集") }
                 TextButton(onClick = { deleting = b }, Modifier.semantics { contentDescription = "$botName を削除" }) { Text("削除", color = MaterialTheme.colorScheme.error) }
             }
             HorizontalDivider()
         }
     }
     if (creating) {
-        var name by remember { mutableStateOf("") }
-        var intro by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { creating = false }, title = { Text("Bot を作成") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { if (it.length <= 32) name = it }, label = { Text("名前 (32 文字まで)") }, singleLine = true)
-                OutlinedTextField(intro, { if (it.length <= 128) intro = it }, label = { Text("紹介文") })
-            } },
-            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { creating = false; act { graph.api.createBot(name.trim(), intro) } }) { Text("作成") } },
-            dismissButton = { TextButton(onClick = { creating = false }) { Text("キャンセル") } },
-        )
-    }
-    editing?.let { b ->
-        var name by remember { mutableStateOf(b.remoteUserName ?: "") }
-        var intro by remember { mutableStateOf("") }
-        val pickIcon = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            if (uri != null) act { graph.api.changeBotIcon(b.id, ctx.uploadFileFrom(uri)) }
+        var name by rememberSaveable { mutableStateOf("") }
+        var intro by rememberSaveable { mutableStateOf("") }
+        FormDialog(
+            title = "Bot を作成", confirmLabel = "作成", canSubmit = name.isNotBlank(), scope = scope,
+            submit = { graph.api.createBot(name.trim(), intro) }, onDone = { reload++ }, onDismiss = { creating = false },
+        ) {
+            OutlinedTextField(name, { if (it.length <= 32) name = it }, label = { Text("名前 (32 文字まで)") }, singleLine = true)
+            OutlinedTextField(intro, { if (it.length <= 128) intro = it }, label = { Text("紹介文") })
         }
-        AlertDialog(
-            onDismissRequest = { editing = null }, title = { Text("Bot を編集") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { if (it.length <= 32) name = it }, label = { Text("名前 (変更すると再承認が必要)") }, singleLine = true)
-                OutlinedTextField(intro, { if (it.length <= 128) intro = it }, label = { Text("紹介文 (空なら変更しない)") })
-                OutlinedButton(onClick = { pickIcon.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("アイコンを変更") }
-            } },
-            confirmButton = { TextButton(onClick = {
-                editing = null
-                act { graph.api.updateBot(b.id, name.trim().takeIf { it.length >= 2 && it != b.remoteUserName }, intro.ifBlank { null }) }
-            }) { Text("保存") } },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("キャンセル") } },
-        )
+    }
+    editing?.let { (botId, botName) ->
+        var name by rememberSaveable { mutableStateOf(botName ?: "") }
+        var intro by rememberSaveable { mutableStateOf("") }
+        val pickIcon = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            if (uri != null) act { graph.api.changeBotIcon(botId, ctx.uploadFileFrom(uri)) }
+        }
+        FormDialog(
+            title = "Bot を編集", confirmLabel = "保存", canSubmit = true, scope = scope,
+            submit = { graph.api.updateBot(botId, name.trim().takeIf { it.length >= 2 && it != botName }, intro.ifBlank { null }) },
+            onDone = { reload++ }, onDismiss = { editing = null },
+        ) {
+            OutlinedTextField(name, { if (it.length <= 32) name = it }, label = { Text("名前 (変更すると再承認が必要)") }, singleLine = true)
+            OutlinedTextField(intro, { if (it.length <= 128) intro = it }, label = { Text("紹介文 (空なら変更しない)") })
+            OutlinedButton(onClick = { pickIcon.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("アイコンを変更") }
+        }
     }
     deleting?.let { b ->
         AlertDialog(
