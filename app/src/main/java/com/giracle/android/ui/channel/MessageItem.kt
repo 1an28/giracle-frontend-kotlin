@@ -97,6 +97,7 @@ import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.PressArea
 import com.giracle.android.ui.common.longPressOnly
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -169,7 +170,9 @@ fun MessageItem(
                     .padding(start = 12.dp, end = 12.dp, top = if (showHeader) 8.dp else 1.dp, bottom = 2.dp),
             ) {
                 Box(Modifier.width(44.dp)) {
-                    if (showHeader) Box(Modifier.clickable { cb.onUserClick(m.userId) }) { Avatar(m.userId, 36.dp) }
+                    // アイコンは指で押すと名前と同じくプロフィールを開くが、読み上げからは外す。名前と同じものを 2 回たどらせないため (D-151)。
+                    // clearAndSetSemantics を clickable より前に置くと、押す操作 (OnClick) も読み上げの木から消え、指の操作だけが残る
+                    if (showHeader) Box(Modifier.clearAndSetSemantics {}.clickable { cb.onUserClick(m.userId) }) { Avatar(m.userId, 36.dp) }
                 }
                 Column(Modifier.weight(1f)) {
                     if (showHeader) Header(m, cb)

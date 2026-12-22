@@ -5,6 +5,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -132,5 +135,14 @@ class MessageA11yTest {
         assertEquals(0, longPressed)
         row().performTouchInput { longClick(center) }
         assertEquals(1, longPressed)
+    }
+
+    /** 頭のアイコンと名前は、どちらもプロフィールを開く。読み上げで押せるのは名前の 1 つだけにする (D-151) */
+    @Test fun headerHasOneClickableForProfile() {
+        show(msg())
+        val clickables = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick) and hasAnyAncestor(hasTestTag(TestTags.message("m1"))), useUnmergedTree = true)
+            .fetchSemanticsNodes()
+        // 利用者が読み込まれていないので、名前は「…」
+        assertEquals(listOf("…"), clickables.map { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString { it.text } })
     }
 }

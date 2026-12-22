@@ -59,7 +59,7 @@ class MessageGestureTest {
 
     @After fun tearDown() { scope.cancel(); server.close() }
 
-    private fun show(content: String) {
+    private fun show(content: String, header: Boolean = false) {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest) = MockResponse.Builder().code(404).build()
         }
@@ -76,7 +76,7 @@ class MessageGestureTest {
         )
         rule.setContent {
             CompositionLocalProvider(LocalStore provides st, LocalGraph provides ApplicationProvider.getApplicationContext<GiracleApp>().graph) {
-                MaterialTheme { MessageItem(Message(id = "m1", channelId = "c", userId = "u", content = content, createdAt = "2026-12-02T00:00:00.000Z"), false, false, false, false, 0, cb) }
+                MaterialTheme { MessageItem(Message(id = "m1", channelId = "c", userId = "u", content = content, createdAt = "2026-12-02T00:00:00.000Z"), header, false, false, false, 0, cb) }
             }
         }
     }
@@ -111,5 +111,14 @@ class MessageGestureTest {
         }
         assertEquals(0, longPressed)
         assertEquals(1, replied)
+    }
+
+    /** 頭のアイコンを指で押すと、読み上げから外しても (D-151) プロフィールを開く */
+    @Test fun tapAvatarOpensProfile() {
+        show("こんにちは", header = true)
+        // アイコン (36dp) は行の左の余白 12dp・上の余白 8dp の内側
+        row().performTouchInput { click(Offset(30.dp.toPx(), 26.dp.toPx())) }
+        assertEquals(1, userClicks)
+        assertEquals(0, longPressed)
     }
 }
