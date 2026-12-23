@@ -1440,6 +1440,9 @@ class ChatStore(
     /** 通知用に、メンション・チャンネルリンクを名前に置き換えた文 */
     fun plainText(content: String): String = plainTextOf(content, users.value, channels.value, customEmoji.value)
 
+    /** 範囲を選んでコピーするときの、画面で見えている形の文 (D-163) */
+    fun visibleText(content: String): String = VisibleText.of(content, users.value, channels.value, customEmoji.value)
+
     companion object {
         private const val TAG = "ChatStore"
         /** 再同期・復元の記録。配布版でも出す (e2e の手がかり。GiracleNav と同じ扱い) */

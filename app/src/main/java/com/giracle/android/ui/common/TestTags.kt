@@ -123,6 +123,10 @@ object TestTags {
     /** 長押しメニューの「ピン留めする / ピン留めを外す」(D-091) */
     const val MESSAGE_ACTIONS_PIN = "message_actions.pin"
     const val MESSAGE_ACTIONS_PREVIEW = "message_actions.preview"
+    /** 「本文をコピー」の行の右端の「一部だけ」と、それで開く窓・その中の本文 (D-163) */
+    const val MESSAGE_ACTIONS_SELECT_TEXT = "message_actions.select_text"
+    const val SELECT_TEXT = "select_text"
+    const val SELECT_TEXT_BODY = "select_text.body"
     /** チャンネルの上のバーの「ピン留め一覧」 */
     const val CHANNEL_PINS = "channel.pins"
     /** ピン留め一覧のシート */

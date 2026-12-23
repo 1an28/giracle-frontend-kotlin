@@ -176,6 +176,27 @@ class ReleaseAppTest {
         if (!device.wait(Until.gone(chip), 15_000)) fail("押したリアクションが外れない")
         waitFor("サーバーのリアクションが外れる") { admin.recent(channelId).first { it.id == receivedId }.reactions["hooray"] == null }
 
+        // 6b2. 本文の一部を選ぶ (#305、D-163): 長押し → 「一部だけ」→ 文字を長押しすると、Android のメニューが出てコピーできる。
+        //      JVM のテストでは Android のメニュー (別の窓) が出ないので、ここで確かめる。コピーしたものは入力欄に貼って読む
+        wait(res("channel.message:$receivedId"), 5_000, "受信したメッセージ").longClick()
+        wait(res("message_actions.select_text"), 5_000, "「一部だけ」").click()
+        wait(res("select_text.body"), 5_000, "範囲を選ぶ窓の本文").longClick()
+        val copy = wait(By.text(Pattern.compile("Copy|コピー")), 10_000, "選んだ文字に出る Android のメニューのコピー")
+        // ほかに何が並んだか (すべて選択・共有・ほかのアプリの項目) は、端末に入っているもので変わるので記録だけ
+        val menuItems = generateSequence(copy) { it.parent }.last().findObjects(By.clickable(true)).map { it.text ?: it.contentDescription ?: it.findObject(By.textContains(""))?.text }
+        Log.i(TAG, "E2E-RESULT select_text_menu=$menuItems")
+        shot("select_text")
+        copy.click()
+        device.pressBack()
+        if (!device.wait(Until.gone(res("select_text.body")), 5_000)) fail("範囲を選ぶ窓が戻るで閉じない")
+        wait(res("composer.input"), 5_000, "入力欄").click()
+        device.pressKeyCode(android.view.KeyEvent.KEYCODE_PASTE)
+        var pasted: String? = null
+        waitFor("選んでコピーした文字が貼れる", 5_000) { pasted = device.findObject(res("composer.input"))?.text; !pasted.isNullOrBlank() && received.contains(pasted!!.trim()) }
+        Log.i(TAG, "E2E-RESULT select_text=done pasted=$pasted")
+        wait(res("composer.input"), 5_000, "入力欄").text = ""
+        assertAlive("本文の一部のコピーの後")
+
         // 6c. 他のアプリからの共有 (#4) で、画像と文書ファイルを送る。送り先はホームで選ぶ。
         //     アップロード (#20)、画像の読み込みと表示 (Coil。R8 後)、ファイルの表示まで確かめる
         val png = "e2e-$suffix.png"

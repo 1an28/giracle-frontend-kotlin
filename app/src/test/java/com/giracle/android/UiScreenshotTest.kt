@@ -20,6 +20,8 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
@@ -76,7 +78,7 @@ import androidx.compose.ui.test.ForcedSize
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = "w400dp-h860dp-xhdpi")
+@Config(sdk = [35], qualifiers = "w400dp-h860dp-xhdpi", shadows = [NoMagnifier::class])
 class UiScreenshotTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val server = System.getenv("GIRACLE_TEST_SERVER")
@@ -760,6 +762,39 @@ class UiScreenshotTest {
     @Test fun longText() = longTextShots("")
     @Test fun longTextFont2() { org.robolectric.RuntimeEnvironment.setFontScale(2f); longTextShots("_font2") }
     @Test @Config(qualifiers = "w1024dp-h768dp-mdpi") fun longTextTwoPane() = longTextShots("_two_pane")
+
+    /** 本文の一部を選ぶ窓 (D-163)。長押しのメニューと、短い本文・選んだところ・長い本文 */
+    private fun selectTextShots(p: String, theme: String = "light") {
+        assumeTrue(server != null)
+        ApplicationProvider.getApplicationContext<GiracleApp>().graph.prefs.updateSettings { it.copy(theme = theme) }
+        val ch = newChannel("select")
+        val admin = runBlocking { fixture.userList(length = 5, username = adminUser) }.first { it.name == adminUser }
+        val long = send(ch, (1..60).joinToString("\n") { "長文テスト $it 行目" })
+        val short = send(ch, "@<${admin.id}> 集合は 渋谷区神南1-2-3、電話は 03-1234-5678 です。`npm install` も先に")
+
+        startApp()
+        click(TestTags.homeChannel(ch))
+        fun open(id: String) {
+            waitTag(TestTags.message(id))
+            rule.onNodeWithTag(TestTags.message(id)).performSemanticsAction(SemanticsActions.OnLongClick)
+            waitTag(TestTags.MESSAGE_ACTIONS)
+        }
+        open(short); shot("20_select_menu$p")
+        click(TestTags.MESSAGE_ACTIONS_SELECT_TEXT)
+        waitTag(TestTags.SELECT_TEXT_BODY)
+        rule.onNodeWithTag(TestTags.SELECT_TEXT_BODY).performTouchInput { longClick(center) }
+        shot("21_select_short$p")
+        rule.onNodeWithText("閉じる").performClick()
+        waitGone(TestTags.SELECT_TEXT)
+        rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).performScrollToNode(hasTestTag(TestTags.message(long)))
+        open(long); click(TestTags.MESSAGE_ACTIONS_SELECT_TEXT)
+        waitTag(TestTags.SELECT_TEXT_BODY); shot("22_select_long$p")
+    }
+
+    @Test fun selectText() = selectTextShots("")
+    @Test fun selectTextDark() = selectTextShots("_dark", "dark")
+    @Test fun selectTextFont2() { org.robolectric.RuntimeEnvironment.setFontScale(2f); selectTextShots("_font2") }
+    @Test @Config(qualifiers = "w1024dp-h768dp-mdpi") fun selectTextTwoPane() = selectTextShots("_two_pane")
 
     /** 入室の知らせ (システムメッセージ) の行。名前と本文が 1 つの流れで読めること。端末の文字が 1.0 と 2.0 の両方で描く (D-106) */
     private fun systemMessageShot(fontScale: Float, name: String) {
