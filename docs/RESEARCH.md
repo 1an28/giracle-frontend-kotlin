@@ -739,3 +739,19 @@ Web 版に合わせること自体を疑い、まず「受け取る側が 2 番�
 部品 (Media3 など) で配布版が大きくなる見込みで、上の 3 つより大きい作業。
 
 **確かめていないこと**: 実機での見え方・鳴り方。本番のメッセージの長さと、続けて届く頻度。Slack・Discord が長いメッセージを畳むか (Slack の help「Send and read messages」には書かれていなかった。Discord は公式の説明を見つけていない)
+
+## 2026-12-23
+
+### 上を読んでいる間に届いた新着を、良いとされるアプリはどう知らせるか (D-164)
+- 入り口: 「『最新へ』のボタンに件数が付くのは当たり前」を疑った。件数か点か、何を数えるか、自分宛てを分けるか
+- 確かめたこと (子セッションが raw.githubusercontent.com から原文を取って読んだ。動かしてはいない):
+  - **Signal Android** (`c05596c`、`ConversationFragment.kt`・`ConversationRepository.kt`・`MessageTable.kt`・`ConversationScrollToView.java`):
+    最下部へのボタンに、会話の未読の件数を付ける (999 を超えると「999+」)。届いた分だけでなく、データベースの未読すべて。ボタンは 5 行以上離れると出る。
+    自分宛てのメンションは、件数の無い別のボタンで、そこへ跳ぶ
+  - **Telegram Android** (`4a0740d`、`ChatActivity.java`): 同じく未読の件数。届くと足し、見えた分を引き、最下部で 0 にする。足すときに除くのは広告だけで、システムメッセージを除く条件は、足す所には見当たらなかった。
+    メンション・リアクションは別のボタンと件数
+  - **Element X Android** (`608f229`、`TimelineView.kt`・`TimelinePresenter.kt`・`FeatureFlags.kt`): 件数でなく点。ほかの人の新しい出来事が届くと付き、最下部で消える。
+    機能フラグ `JumpToUnread` の裏にあり、既定は無効。フラグの説明には「count badge」とあるが、描いているのは点
+  - **Mattermost** (`2b39385`、`more_messages.tsx`): 向きが逆で、上に残る未読を「N new messages」の帯で出す
+  - **Rocket.Chat** (`66cefaf`、`NavBottomFAB.tsx`): 下向きの矢印だけ
+- 確かめていないこと: Discord・Slack (Discord は公式の説明を検索したが、利用者の投稿しか見つからなかった。Slack は調べていない)。どのアプリも実際の画面

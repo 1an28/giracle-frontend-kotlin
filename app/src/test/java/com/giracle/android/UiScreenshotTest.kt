@@ -763,6 +763,53 @@ class UiScreenshotTest {
     @Test fun longTextFont2() { org.robolectric.RuntimeEnvironment.setFontScale(2f); longTextShots("_font2") }
     @Test @Config(qualifiers = "w1024dp-h768dp-mdpi") fun longTextTwoPane() = longTextShots("_two_pane")
 
+    /** 上を読んでいる間に届いた新着 (D-164)。「未読の始まりへ」と並ぶとき・単独のとき */
+    private fun newBelowShots(p: String, theme: String = "light") {
+        assumeTrue(server != null)
+        ApplicationProvider.getApplicationContext<GiracleApp>().graph.prefs.updateSettings { it.copy(theme = theme) }
+        val ch = newChannel("below")
+        // 60 件: 少ないと、動かした後に名前の行 (24dp) が一覧の上端に来て、上のバーの題名と押せる範囲が重なる (スクロール中の一時の位置)
+        repeat(60) { send(ch, "既読 %02d".format(it)) }
+        val suffix = System.nanoTime().toString().takeLast(8)
+        val other = runBlocking {
+            fixture.createInvite("nb$suffix", 1)
+            val prefs = Prefs(ApplicationProvider.getApplicationContext(), "ui-other4").apply { clearSession() }
+            GiracleApi(buildOkHttp(prefs, null), Endpoint.parse(server!!)!!).also { api ->
+                api.signUp("nb$suffix", "pass1234", "nb$suffix")
+                api.signIn("nb$suffix", "pass1234")
+                api.joinChannel(ch)
+            }
+        }
+        fun arrive(n: Int) = runBlocking { (1..n).map { other.send(ch, "新着 %02d の本文".format(it), emptyList(), null).id }.last() }
+        // 全部既読で開く (既読の時刻がサーバーに無いと、未読の始まりが分からず、並んだところを見られない)
+        runBlocking { fixture.updateReadTime(ch, fixture.history(ch, fetchLength = 1).history.first().createdAt) }
+        fun said(text: String) = hasTestTag(TestTags.CHANNEL_JUMP_LATEST) and androidx.compose.ui.test.hasContentDescription(text)
+        startApp()
+        click(TestTags.homeChannel(ch))
+        waitTag(TestTags.SCREEN_CHANNEL)
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        awaitAdvancing { graph.store.history(ch).value.let { it.loaded && !it.fromCache } }
+        advance(1_000)
+        rule.onNodeWithTag(TestTags.CHANNEL_MESSAGES).performScrollToIndex(15)
+        advance(500); shot("23_new_below_before$p")
+        val last = arrive(12)
+        awaitAdvancing { exists(said("最新へ。新着 12 件")) }
+        shot("24_new_below_with_unread$p")
+        // 最下部へ動くと消え、そこにいる間に届いても出ない
+        click(TestTags.CHANNEL_JUMP_LATEST)
+        waitTag(TestTags.message(last)); waitGone(TestTags.CHANNEL_JUMP_LATEST)
+        repeat(3) {
+            val id = arrive(1)
+            waitTag(TestTags.message(id)); advance(1_000)
+        }
+        assertTrue("最下部にいるのに出ている", !exists(hasTestTag(TestTags.CHANNEL_JUMP_LATEST)))
+    }
+
+    @Test fun newBelow() = newBelowShots("")
+    @Test fun newBelowDark() = newBelowShots("_dark", "dark")
+    @Test fun newBelowFont2() { org.robolectric.RuntimeEnvironment.setFontScale(2f); newBelowShots("_font2") }
+    @Test @Config(qualifiers = "w1024dp-h768dp-mdpi") fun newBelowTwoPane() = newBelowShots("_two_pane")
+
     /** 本文の一部を選ぶ窓 (D-163)。長押しのメニューと、短い本文・選んだところ・長い本文 */
     private fun selectTextShots(p: String, theme: String = "light") {
         assumeTrue(server != null)
