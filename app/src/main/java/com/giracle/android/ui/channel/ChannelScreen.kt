@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -90,7 +91,10 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.Image
 import coil3.compose.rememberAsyncImagePainter
 import com.giracle.android.ui.common.ImageFailureMark
@@ -138,7 +142,6 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     val me by store.me.collectAsStateWithLifecycle()
     val muted by store.mutedChannels.collectAsStateWithLifecycle()
     val readBefore by store.readTimesBefore.collectAsStateWithLifecycle()
-    val inbox by store.inbox.collectAsStateWithLifecycle()
     val pinSupported by store.pinSupported.collectAsStateWithLifecycle()
     val hasPins by store.hasPins.collectAsStateWithLifecycle()
     val settings by graph.prefs.settings.collectAsStateWithLifecycle()
@@ -496,10 +499,25 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         }
     }
 
-    // メンションされたメッセージを表示したら通知を既読にする (Web 版 MentionReadWrapper)
-    LaunchedEffect(channelId, inbox, history.version) {
-        val ids = history.messages.mapTo(HashSet()) { it.id }
-        inbox.filter { it.message.channelId == channelId && it.message.id in ids }.forEach { store.readInbox(it.message.id) }
+    // ---- 自分宛て (メンション・返信) は、画面で見たら受信箱から外す (D-167) ----
+    // [seen] は「いちばん新しく見たもの」だけなので、「最新へ」で飛び越した途中のものを見分けられない。行ごとに見る
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(channelId, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            store.inbox.map { l -> l.mapNotNullTo(HashSet()) { i -> i.message.id.takeIf { i.message.channelId == channelId } } }
+                .distinctUntilChanged()
+                .collectLatest { ids ->
+                    // 自分宛てが無い間 (ふだん) は、スクロールのたびの計算をしない
+                    if (ids.isEmpty()) return@collectLatest
+                    snapshotFlow { if (readArmed && !unreadJumping) listState.layoutInfo.wellShown(ids) else emptyList() }
+                        .collectLatest { shown ->
+                            if (shown.isEmpty()) return@collectLatest
+                            delay(MENTION_SEEN_MS)
+                            // 受信箱が変わるとこの処理は始め直しになるので、外で送る
+                            shown.forEach { scope.launch { store.readInbox(it) } }
+                        }
+                }
+        }
     }
 
     // すべらせて返信できるのは、参加しているチャンネルだけ (入力欄があるとき)
@@ -1021,6 +1039,21 @@ internal fun newBelowOf(history: HistoryState, seen: SeenUntil, latest: Message?
     val more = latest != null && latest.userId != myId && ChatStore.isAfter(latest.createdAt, seen.time)
     return if (n > 0 || more) NewBelow(null) else null
 }
+
+/**
+ * [ids] のうち、中身を読める程度に見えている行のキー。行の半分以上か、画面より長い行なら画面の半分以上が見えているもの
+ * (端に少しのぞいただけでは数えない)
+ */
+private fun LazyListLayoutInfo.wellShown(ids: Set<String>): List<String> {
+    val height = viewportEndOffset - viewportStartOffset
+    return visibleItemsInfo.mapNotNull { row ->
+        val shown = minOf(row.offset + row.size, viewportEndOffset) - maxOf(row.offset, viewportStartOffset)
+        (row.key as? String)?.takeIf { it in ids && shown * 2 >= minOf(row.size, height) }
+    }
+}
+
+/** 自分宛ての発言を見たことにするまでの間。スクロールで通り過ぎた・位置を合わせる途中で一瞬出ただけのものを数えない (D-167) */
+private const val MENTION_SEEN_MS = 500L
 
 /** 「新着」を出すまでの間。最下部で新着を追い始める・追い終えるときの数こまより長く、読んでいる人が遅れを感じない短さ (D-164) */
 private const val NEW_BELOW_GRACE_MS = 100L
