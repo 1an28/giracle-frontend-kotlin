@@ -372,7 +372,7 @@ class ChatStore(
                 readTimesBefore.value = rt
             },
             async { applyHasNew(api.hasNew(), since) },
-            async { inbox.value = api.inbox() },
+            async { applyInbox(api.inbox()) },
             async { customEmoji.value = api.customEmoji() },
             async { runCatching { notificationConfig.value = api.notificationConfig() } },
             async { runCatching { mutedChannels.value = api.mutedChannels().map { it.channelId }.toSet() } },
@@ -559,7 +559,7 @@ class ChatStore(
             async { channels.value = api.channelList() },
             async { applyReadTimes(api.readTimes().associate { it.channelId to it.readTime }, since) },
             async { applyHasNew(api.hasNew(), since) },
-            async { inbox.value = api.inbox() },
+            async { applyInbox(api.inbox()) },
         ).awaitAll()
     }
 
@@ -1157,9 +1157,23 @@ class ChatStore(
         if (pinSupported.value != true) pinSupported.value = true
     }
 
+    /** 既読にした受信箱の発言。サーバーは同じ発言を受信箱へ入れ直さないので、一度入れたら外さない */
+    private val inboxReadIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** 受信箱の発言を既読にする。サーバーへ送り終えるまで待つが、待つのをやめても (画面を離れた など) 送るのは続ける */
     suspend fun readInbox(messageId: String) {
+        inboxReadIds += messageId
         inbox.update { l -> l.filterNot { it.message.id == messageId } }
-        runCatching { api.inboxRead(messageId) }
+        sendInboxRead(messageId).join()
+    }
+
+    private fun sendInboxRead(messageId: String) = scope.launch { runCatching { api.inboxRead(messageId) } }
+
+    /** 読み込んだ受信箱を当てる。手元で既読にしたのに残っているもの (送れなかった・応答が既読より古い) は、出さずに送り直す (D-167) */
+    private fun applyInbox(fetched: List<InboxItem>) {
+        val (read, unread) = fetched.partition { it.message.id in inboxReadIds }
+        inbox.value = unread
+        read.forEach { sendInboxRead(it.message.id) }
     }
 
     suspend fun clearInbox() {
