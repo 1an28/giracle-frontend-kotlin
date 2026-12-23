@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
@@ -49,9 +50,8 @@ fun PressArea(
  * 見た目の位置を保つため、置く側は外側の余白と間隔をそれぞれ 4dp ずつ減らす。
  */
 @Composable
-fun SmallFab48(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun SmallFab48(onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = FloatingActionButtonDefaults.containerColor, content: @Composable () -> Unit) {
     PressArea(onClick, modifier, role = Role.Button) { visual ->
-        val color = FloatingActionButtonDefaults.containerColor
         Surface(Modifier.padding(4.dp), shape = FloatingActionButtonDefaults.smallShape, color = color, contentColor = contentColorFor(color), shadowElevation = 6.dp) {
             Box(visual.defaultMinSize(minWidth = 40.dp, minHeight = 40.dp), contentAlignment = Alignment.Center) { content() }
         }

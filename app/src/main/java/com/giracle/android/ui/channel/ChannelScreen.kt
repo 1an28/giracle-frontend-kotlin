@@ -40,6 +40,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.derivedStateOf
@@ -84,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.core.net.toUri
@@ -112,6 +115,7 @@ import com.giracle.android.ui.common.toast
 import com.giracle.android.ui.common.userMessage
 import com.giracle.android.ui.members.UserSheet
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filter
@@ -406,6 +410,34 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         }
     }
 
+    // ---- 下に新着があることを「最新へ」のボタンに出す (D-164) ----
+    // どこまで見たか。画面に出たいちばん新しいメッセージと、既読の時刻 (別の端末で読んだ・自分が送った) の新しいほう。戻さない
+    var seen by remember(channelId) { mutableStateOf<SeenUntil?>(null) }
+    fun sawUntil(time: String, id: String?) {
+        if (seen.let { it == null || ChatStore.isAfter(time, it.time) }) seen = SeenUntil(time, id)
+    }
+    LaunchedEffect(channelId) {
+        // 位置を合わせ終えるまでは、一瞬出た最新を見たことに数えない (既読・未読の始まりと同じ)
+        snapshotFlow { readArmed }.first { it }
+        // 既読の時刻が無い (初めて開いた) チャンネルは、どこからが新着か分からない。開いた時点の最新より後だけを数える
+        (store.readTimes.value[channelId]?.takeIf { it.isNotEmpty() } ?: store.lastMessage(channelId).value?.createdAt)?.let { sawUntil(it, null) }
+        launch { store.readTimes.map { it[channelId] }.distinctUntilChanged().collect { if (!it.isNullOrEmpty()) sawUntil(it, null) } }
+        snapshotFlow { if (unreadJumping) null else listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key != "newer" }?.key }.collect { key ->
+            val msgs = history.messages
+            val i = msgs.indexOfFirst { it.id == key }
+            // 送信中の仮のものの時刻は端末の時計なので、その次の本物で見る
+            if (i >= 0) (i..msgs.lastIndex).firstOrNull { !msgs[it].pending }?.let { sawUntil(msgs[it].createdAt, msgs[it].id) }
+        }
+    }
+    val newBelow = remember(channelId) { mutableStateOf<NewBelow?>(null) }
+    LaunchedEffect(channelId) {
+        // 最下部で新着を追っている間 (following) は、すぐ見えるので出さない。追い始める前と追い終えた直後のひとこまに出てちらつかないよう、出すときだけ少し待つ
+        snapshotFlow { seen?.takeIf { !following && !unreadJumping }?.let { newBelowOf(history, it, latestInChannel, me?.id) } }.collectLatest {
+            if (it != null && newBelow.value == null) delay(NEW_BELOW_GRACE_MS)
+            newBelow.value = it
+        }
+    }
+
     // ---- 自分の送信: 読んでいる位置に関係なく、送ったものが見えるところへ送る (#58、D-051) ----
     // Element X と同じ考え方 (docs/RESEARCH.md)。送ったものが画面の外にあると、送れたかを確かめるためにスクロールし直すことになる。
     // 一覧に載るのを待ってから動かす。載る前に動かすと、LazyColumn が今の先頭の行 (キー) に位置を合わせ直し、送ったものが画面の外に残る
@@ -572,7 +604,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                             else Loader()
                         }
                     }
-                    val showJump by remember { derivedStateOf { listState.firstVisibleItemIndex > 10 } }
+                    val farFromLatest = remember { derivedStateOf { listState.firstVisibleItemIndex > 10 } }
                     // 未読の始まりが下に隠れたとき (上へ読み進めた後) と、まだ一度も見ていないのに画面の外にあるとき
                     val showUnread = unreadPlace == UnreadPlace.Below || (unreadPlace == UnreadPlace.Above && !unreadSeen)
                     Column(
@@ -587,16 +619,11 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                                 modifier = Modifier.testTag(TestTags.CHANNEL_JUMP_UNREAD),
                             ) { Text("未読の始まりへ", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.labelLarge) }
                         }
-                        if (!history.atEnd || showJump) {
-                            SmallFab48(
-                                onClick = {
-                                    scope.launch {
-                                        if (!store.history(channelId).value.atEnd) runCatching { store.jumpToLatest(channelId) }
-                                        listState.scrollToItem(0)
-                                    }
-                                },
-                                modifier = Modifier.testTag(TestTags.CHANNEL_JUMP_LATEST),
-                            ) { Icon(AppIcons.ArrowDown, "最新へ") }
+                        JumpToLatestButton(!history.atEnd, farFromLatest, newBelow) {
+                            scope.launch {
+                                if (!store.history(channelId).value.atEnd) runCatching { store.jumpToLatest(channelId) }
+                                listState.scrollToItem(0)
+                            }
                         }
                     }
                 }
@@ -743,6 +770,30 @@ private suspend fun LazyListState.scrollToShowTop(id: String, newerShown: Int, m
     val size = item()?.size ?: return false
     scrollToItem(lazyIndex, size + margin - height)
     return true
+}
+
+/**
+ * 「最新へ」のボタン。まだ見ていない新着が下にあれば「新着 3」を付け、近くにいても出す (D-164)。
+ * 件数が変わったときに画面全体を組み直さないよう、State のまま受けてここで読む
+ */
+@Composable
+private fun JumpToLatestButton(always: Boolean, far: State<Boolean>, newBelow: State<NewBelow?>, onClick: () -> Unit) {
+    val new = newBelow.value
+    if (!always && !far.value && new == null) return
+    val colors = MaterialTheme.colorScheme
+    SmallFab48(
+        onClick, Modifier.testTag(TestTags.CHANNEL_JUMP_LATEST),
+        color = if (new != null) colors.primary else FloatingActionButtonDefaults.containerColor,
+    ) {
+        if (new == null) Icon(AppIcons.ArrowDown, "最新へ")
+        else Row(
+            Modifier.padding(start = 8.dp, end = 12.dp).clearAndSetSemantics { contentDescription = new.spoken },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(AppIcons.ArrowDown, null)
+            Text(new.label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }
 
 @Composable
@@ -939,6 +990,42 @@ internal fun unreadTargetOf(history: HistoryState, before: String?, latest: Mess
  */
 internal fun isNewLineBelow(m: Message, newer: Message?, before: String?, myId: String?): Boolean =
     !before.isNullOrEmpty() && m.createdAt == before && newer != null && newer.createdAt != before && newer.userId != myId
+
+/** どこまで見たか。[id] はその時刻のメッセージ (既読の時刻から決めたときは null) */
+internal data class SeenUntil(val time: String, val id: String?)
+
+/** まだ見ていない新着が下にある (D-164)。[count] は件数で、最新まで読み込んでいなくて分からなければ null */
+internal data class NewBelow(val count: Int?) {
+    val label get() = when { count == null -> "新着"; count > 99 -> "新着 99+"; else -> "新着 $count" }
+    /** 読み上げ。押すとどうなるかを先に言う */
+    val spoken get() = if (count == null) "最新へ。新着があります" else "最新へ。新着 $count 件"
+}
+
+/**
+ * [seen] より新しい、まだ見ていない発言が下にあるか。自分 ([myId]) の発言・送信中のもの・システムメッセージは数えない。
+ * 今の一覧から毎回数えるので、消された発言は減り、取り直し・つなぎ直しで入った分は増える。
+ * 最新まで読み込んでいないときは件数を出さず、読み込んだ範囲かチャンネルの最後の発言 [latest] で、有るかだけを見る。
+ * [latest] は 1 件しか分からず、システムメッセージの前に発言があったかもしれないので、システムメッセージでも有ることにする
+ */
+internal fun newBelowOf(history: HistoryState, seen: SeenUntil, latest: Message?, myId: String?): NewBelow? {
+    val msgs = history.messages
+    // 見たものが一覧にあれば、その手前まで。無ければ (消された・時刻しか分からない) 時刻で比べる
+    val at = if (seen.id == null) -1 else msgs.indexOfFirst { it.id == seen.id }
+    var n = 0
+    for (i in msgs.indices) {
+        val m = msgs[i]
+        if (i == at) break
+        if (m.pending) continue
+        if (at < 0 && !ChatStore.isAfter(m.createdAt, seen.time)) break
+        if (m.userId != myId && !m.isSystemMessage) n++
+    }
+    if (history.atEnd) return if (n > 0) NewBelow(n) else null
+    val more = latest != null && latest.userId != myId && ChatStore.isAfter(latest.createdAt, seen.time)
+    return if (n > 0 || more) NewBelow(null) else null
+}
+
+/** 「新着」を出すまでの間。最下部で新着を追い始める・追い終えるときの数こまより長く、読んでいる人が遅れを感じない短さ (D-164) */
+private const val NEW_BELOW_GRACE_MS = 100L
 
 /** 既読にし直す契機 (#153): 最下部にいるか・最新のメッセージ・最新側をサーバーから読み込み済みか */
 private data class ReadKey(val atBottom: Boolean, val newestId: String?, val fresh: Boolean)
