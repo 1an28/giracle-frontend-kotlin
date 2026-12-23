@@ -260,21 +260,25 @@ class LongTextTest {
         rule.onNodeWithTag(TestTags.CHANNEL_NEW_LINE, useUnmergedTree = true).assertIsDisplayed()
     }
 
-    /** 前回の内容 ([old] 件、全部既読) を出している間に、未読 30 件の入った最新が届く。[before] は、届く前にすること */
-    private fun refreshWhileShowingCache(old: Int, before: () -> Unit = {}, after: () -> Unit = {}) {
-        val read = (0 until old).map { "o$it" to "既読 $it" }
+    /**
+     * 前回の内容 (既読 [old] 件と、既に入っている未読 [cachedUnread] 件) を出している間に、新しいものが [arrived] 件増えた最新が届く。
+     * [before] は、届く前にすること
+     */
+    private fun refreshWhileShowingCache(old: Int, cachedUnread: Int = 0, arrived: Int = 30, before: () -> Unit = {}, after: () -> Unit = {}) {
+        val all = (0 until old).map { "o$it" to "既読 $it" } + (0 until cachedUnread + arrived).map { "n$it" to "未読 $it\n二行目\n三行目\n四行目" }
+        val cached = all.take(old + cachedUnread)
         val me = graph.store.me.value
         graph.store.me.value = null // 入っていると restore は何もしない
         graph.store.restore(
             com.giracle.android.data.Snapshot(
                 userId = ME, me = me, channels = graph.store.channels.value, users = graph.store.users.value.values.toList(),
                 readTimes = mapOf("ch" to time(old - 1)), hasNew = mapOf("ch" to true),
-                histories = mapOf("ch" to read.mapIndexed { i, b -> Message(id = b.first, channelId = "ch", userId = "u1", content = b.second, createdAt = time(i)) }.reversed()),
+                histories = mapOf("ch" to cached.mapIndexed { i, b -> Message(id = b.first, channelId = "ch", userId = "u1", content = b.second, createdAt = time(i)) }.reversed()),
             ),
         )
         gate = java.util.concurrent.CountDownLatch(1)
-        open(*(read + (0 until 30).map { "n$it" to "未読 $it" }).toTypedArray())
-        assertTrue("前回の内容が出ている", graph.store.history("ch").value.fromCache && exists(TestTags.message("o${old - 1}")))
+        open(*all.toTypedArray())
+        assertTrue("前回の内容が出ている", graph.store.history("ch").value.fromCache && exists(TestTags.message(cached.last().first)))
         before()
         gate.countDown()
         after()
@@ -282,12 +286,19 @@ class LongTextTest {
         settle()
     }
 
-    /** 前回の内容を出してから最新が届いても、未読の始まりから見せる。最下部へ動かして、見ていないのに既読にしない */
-    @Test fun refreshAfterCacheShowsUnreadStart() {
-        refreshWhileShowingCache(old = 3)
+    /** 未読の始まりが見えていて、まだ見ていない最新は既読になっていない */
+    private fun assertUnreadStartShown() {
+        assertEquals("見ていないのに既読になった", true, graph.store.hasNew.value["ch"])
         rule.onNodeWithTag(TestTags.message("n0")).assertIsDisplayed()
-        assertFalse(exists(TestTags.message("n29")))
-        assertEquals(true, graph.store.hasNew.value["ch"])
+    }
+
+    /**
+     * 前回の内容に未読が入っていて、増えたのが 1 件だけのとき。一覧のずれが 1 なので、位置を合わせないと最下部へ追って既読にしてしまう
+     * (2 件以上なら追わず、0 件ならずれない)
+     */
+    @Test fun refreshAfterCacheShowsUnreadStart() {
+        refreshWhileShowingCache(old = 25, cachedUnread = 10, arrived = 1)
+        assertUnreadStartShown()
     }
 
     /** 最新が届いて位置を合わせる間に新着が続いても、未読の始まりから見せる。合わせられないまま既読にしない */
