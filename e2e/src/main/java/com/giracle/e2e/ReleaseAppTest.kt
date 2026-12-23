@@ -176,6 +176,34 @@ class ReleaseAppTest {
         if (!device.wait(Until.gone(chip), 15_000)) fail("押したリアクションが外れない")
         waitFor("サーバーのリアクションが外れる") { admin.recent(channelId).first { it.id == receivedId }.reactions["hooray"] == null }
 
+        // 調査用 (main に入れない): 「コピー」の直後に戻る / メニューが消えるのを待って戻る を交互に繰り返し、コピーされたかを比べる。
+        // 毎回、先に全文をコピーしておく。貼った文字が全文なら、一部のコピーは失われている
+        repeat(10) { i ->
+            for (waitGone in listOf(false, true)) {
+                wait(res("channel.message:$receivedId"), 5_000, "調査: メッセージ").longClick()
+                wait(By.text("本文をコピー"), 5_000, "調査: 全文のコピー").click()
+                device.wait(Until.gone(res("message_actions.select_text")), 5_000)
+                SystemClock.sleep(500)
+                wait(res("channel.message:$receivedId"), 5_000, "調査: メッセージ").longClick()
+                wait(res("message_actions.select_text"), 5_000, "調査: 一部だけ").click()
+                wait(res("select_text.body"), 5_000, "調査: 窓の本文").longClick()
+                val c = wait(COPY_ITEM, 10_000, "調査: コピー")
+                c.click()
+                val gone = if (waitGone) device.wait(Until.gone(COPY_ITEM), 5_000) else null
+                device.pressBack()
+                device.wait(Until.gone(res("select_text.body")), 5_000)
+                wait(res("composer.input"), 5_000, "調査: 入力欄").click()
+                SystemClock.sleep(500)
+                device.pressKeyCode(android.view.KeyEvent.KEYCODE_PASTE)
+                SystemClock.sleep(1_000)
+                val p = device.findObject(res("composer.input"))?.text
+                Log.i(TAG, "E2E-RESULT probe i=$i waitGone=$waitGone menuGone=$gone pasted=$p full=${p?.trim() == received.trim()}")
+                wait(res("composer.input"), 5_000, "調査: 入力欄").text = ""
+                hideKeyboard()
+            }
+        }
+        fail("調査はここまで (わざと止める)")
+
         // 6b2. 本文の一部を選ぶ (#305、D-163): 長押し → 「一部だけ」→ 文字を長押しすると、Android のメニューが出てコピーできる。
         //      JVM のテストでは Android のメニュー (別の窓) が出ないので、ここで確かめる。コピーしたものは入力欄に貼って読む
         wait(res("channel.message:$receivedId"), 5_000, "受信したメッセージ").longClick()

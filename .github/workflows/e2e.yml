@@ -86,7 +86,7 @@ jobs:
           TARGET: ${{ inputs.target || 'google_apis' }}
         run: .github/scripts/emulator-start.sh
       - name: Run e2e
-        timeout-minutes: 20
+        timeout-minutes: 40
         env:
           PREV_APK: prev-apk/app-release.apk
         run: .github/scripts/e2e-run.sh
