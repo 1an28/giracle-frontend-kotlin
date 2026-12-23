@@ -276,7 +276,9 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             val newest = history.messages.firstOrNull()?.id
             snapshotFlow {
                 val shown = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
-                if (!history.fromCache || shown == null) null else shown != newest || listState.firstVisibleItemScrollOffset > 0
+                // まだ並んでいなければ、一覧の番号で見る。並ぶのを待つと、その前に最新が届いたときに、動いていないことを覚え損ねる (D-165)
+                val atNewest = if (shown == null) listState.firstVisibleItemIndex == 0 else shown == newest
+                if (!history.fromCache) null else !atNewest || listState.firstVisibleItemScrollOffset > 0
             }.collect { if (it != null) movedInCache = it }
         }
         // 指定のメッセージへ飛ぶとき (jumpTo) は、飛び終えたところで既読にしてよくなる ([jump])
