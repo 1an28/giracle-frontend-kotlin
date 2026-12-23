@@ -187,6 +187,8 @@ class ReleaseAppTest {
         Log.i(TAG, "E2E-RESULT select_text_menu=$menuItems")
         shot("select_text")
         copy.click()
+        // メニューはコピーを済ませてから閉じる (Compose 1.13.1 の原文)。待たずに戻ると、端末が重いとき、コピーより先に窓が閉じる (PR #314 の API 37)
+        if (!device.wait(Until.gone(By.text(Pattern.compile("Copy|コピー"))), 5_000)) fail("コピーを押しても、選んだ文字のメニューが閉じない")
         device.pressBack()
         if (!device.wait(Until.gone(res("select_text.body")), 5_000)) fail("範囲を選ぶ窓が戻るで閉じない")
         wait(res("composer.input"), 5_000, "入力欄").click()
@@ -558,6 +560,16 @@ class ReleaseAppTest {
                 tap(findScrolling(res("home.channel:$channelId"), "チャンネル A"))
                 done(By.textContains(reply))
             }
+
+            // 上を読んでいる間に届くと「最新へ」のボタンに出て、押すと届いたものが見える (D-164)
+            val below = "下の新着-$suffix"
+            wait(res("channel.messages"), 5_000, "メッセージの一覧").scroll(Direction.UP, 1.0f)
+            bob.send(channelId, below)
+            wait(By.descContains("最新へ。新着"), 15_000, "「最新へ」のボタンの新着")
+            assertTrue("上を読んでいるのに、届いたものが見えている", device.findObject(By.textContains(below)) == null)
+            shot("ux_new_below")
+            wait(res("channel.jump_latest"), 5_000, "「最新へ」のボタン").click()
+            wait(By.textContains(below), 10_000, "押した後の、届いたもの")
 
             // 切り替える (つなぎ直した後に、一度開いた B へ)。背面に回すと接続を切る設定 (常時接続 OFF) なので、
             // 戻るとつなぎ直して読み込み直す (docs/UI_PRINCIPLES.md の C-2)
