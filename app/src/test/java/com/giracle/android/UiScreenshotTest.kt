@@ -768,7 +768,8 @@ class UiScreenshotTest {
         assumeTrue(server != null)
         ApplicationProvider.getApplicationContext<GiracleApp>().graph.prefs.updateSettings { it.copy(theme = theme) }
         val ch = newChannel("below")
-        repeat(40) { send(ch, "既読 %02d".format(it)) }
+        // 60 件: 少ないと、動かした後に名前の行 (24dp) が一覧の上端に来て、上のバーの題名と押せる範囲が重なる (スクロール中の一時の位置)
+        repeat(60) { send(ch, "既読 %02d".format(it)) }
         val suffix = System.nanoTime().toString().takeLast(8)
         val other = runBlocking {
             fixture.createInvite("nb$suffix", 1)
