@@ -85,6 +85,7 @@ import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.unit.em
 import com.giracle.android.data.MessageParser
 import com.giracle.android.data.Segment
+import com.giracle.android.data.VisibleText
 import com.giracle.android.data.model.FileAttached
 import com.giracle.android.data.model.ImageSize
 import com.giracle.android.data.model.Message
@@ -290,25 +291,23 @@ fun MessageText(
                 is Segment.Link -> link(LinkAnnotation.Url(s.url, TextLinkStyles(SpanStyle(color = colors.tertiary, textDecoration = TextDecoration.Underline))), s.url)
                 is Segment.Mention -> {
                     val isMe = s.userId == myId
-                    val name = names[s.userId] ?: s.userId.take(8)
                     val start = length
-                    link(LinkAnnotation.Clickable("u:${s.userId}", TextLinkStyles(SpanStyle(background = if (isMe) colors.primary else colors.surfaceVariant, color = if (isMe) colors.onPrimary else colors.onSurface, fontWeight = FontWeight.Medium))) { cb.onUserClick(s.userId) }, "@$name")
+                    link(LinkAnnotation.Clickable("u:${s.userId}", TextLinkStyles(SpanStyle(background = if (isMe) colors.primary else colors.surfaceVariant, color = if (isMe) colors.onPrimary else colors.onSurface, fontWeight = FontWeight.Medium))) { cb.onUserClick(s.userId) }, VisibleText.mention(s.userId, names[s.userId]))
                     if (isMe) addStringAnnotation(MENTION_ME, "", start, length)
                 }
                 is Segment.ChannelRef -> {
-                    val name = channels.firstOrNull { it.id == s.channelId }?.name ?: "不明なチャンネル"
-                    link(LinkAnnotation.Clickable("c:${s.channelId}", TextLinkStyles(SpanStyle(fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline))) { cb.onChannelClick(s.channelId) }, "#$name")
+                    val name = channels.firstOrNull { it.id == s.channelId }?.name
+                    link(LinkAnnotation.Clickable("c:${s.channelId}", TextLinkStyles(SpanStyle(fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline))) { cb.onChannelClick(s.channelId) }, VisibleText.channel(name))
                 }
                 is Segment.MessageLink -> {
-                    val name = channels.firstOrNull { it.id == s.channelId }?.name ?: "チャンネル"
-                    link(LinkAnnotation.Clickable("m:${s.messageId}", TextLinkStyles(SpanStyle(color = colors.tertiary))) { cb.onMessageLink(s.channelId, s.messageId) }, "#$name のメッセージ")
+                    val name = channels.firstOrNull { it.id == s.channelId }?.name
+                    link(LinkAnnotation.Clickable("m:${s.messageId}", TextLinkStyles(SpanStyle(color = colors.tertiary))) { cb.onMessageLink(s.channelId, s.messageId) }, VisibleText.messageLink(name))
                 }
                 is Segment.Code -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = colors.surfaceVariant)) { append(s.code) }
                 is Segment.Emoji -> when (val e = emojis[s.code]) {
-                    // 画像は行の中に置く。選択・コピーでは `:<code>` になる
+                    // 画像は行の中に置く。文字としては `:<code>` (コピーする文字は [VisibleText] が決める)
                     is InlineEmoji.Custom -> appendInlineContent(if (live()) inlineEmojiId(e.code) else IDLE_EMOJI, ":<${s.code}>")
-                    is InlineEmoji.Unicode -> append(if (e.drawable) e.char else ":${s.code}:")
-                    null -> append(":<${s.code}>")
+                    is InlineEmoji.Unicode, null -> append(VisibleText.emoji(s.code, e))
                 }
             }
         }

@@ -84,6 +84,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.Image
@@ -175,6 +177,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     var openedLong by rememberSaveable(channelId) { mutableStateOf(emptyList<String>()) }
     var userSheet by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<Message?>(null) }
+    // 範囲を選ぶ窓に出している本文 (D-163)。開いたときの文字のまま持つ。途中で名前が届いたり編集されたりして文字が変わると、選んだ範囲がずれるため
+    var selectText by remember { mutableStateOf<String?>(null) }
     var showPins by remember { mutableStateOf(false) }
 
     // ---- 開く・離れる ----
@@ -634,7 +638,18 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                     scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("link", "&<${m.channelId}:${m.id}>"))) }
                     ctx.toast("リンクをコピーしました"); actionsFor = null
                 }
-                Action(AppIcons.Copy, "本文をコピー") {
+                // 本文が無い (添付だけの) ときは、コピーするものが無いので出さない
+                if (m.content.isNotBlank()) Action(
+                    AppIcons.Copy, "本文をコピー",
+                    // 別の行にするとメニューが長くなり、下の操作が画面の外へ押し出されるので、同じ行の右端に置く (D-163)
+                    trailing = {
+                        TextButton(
+                            onClick = { selectText = store.visibleText(m.content); actionsFor = null },
+                            // 読み上げでは単独で読まれ、「一部だけ」では何の一部か分からないので、言い足す
+                            modifier = Modifier.testTag(TestTags.MESSAGE_ACTIONS_SELECT_TEXT).semantics { contentDescription = "本文の一部だけをコピー" },
+                        ) { Text("一部だけ") }
+                    },
+                ) {
                     scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("text", store.plainText(m.content)))) }
                     actionsFor = null
                 }
@@ -681,6 +696,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("キャンセル") } },
         )
     }
+    selectText?.let { SelectTextDialog(it) { selectText = null } }
     whoReacted?.let { (m, code) -> WhoReactedDialog(m, code, onUser = { userSheet = it; whoReacted = null }) { whoReacted = null } }
     viewing?.let { f ->
         ImageViewer(f, graph.api.fileUrl(f.id), onDismiss = { viewing = null }, onSave = { download(ctx, graph.api.fileUrl(f.id), f, graph.prefs.token) }, onShare = { shareFiles(listOf(f)) })
@@ -733,10 +749,11 @@ private fun Loader() {
 }
 
 @Composable
-private fun Action(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, danger: Boolean = false, tag: String? = null, onClick: () -> Unit) {
+private fun Action(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, danger: Boolean = false, tag: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     val c = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     ListItem(
         leadingContent = { LegacyListLeading { Icon(icon, null, tint = c) } },
+        trailingContent = trailing,
         modifier = Modifier.then(if (tag != null) Modifier.testTag(tag) else Modifier).clickable(onClick = onClick),
         shapes = legacyListItemShapes(),
     ) { Text(label, color = c) }
