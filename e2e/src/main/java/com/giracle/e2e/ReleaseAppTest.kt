@@ -181,12 +181,21 @@ class ReleaseAppTest {
         wait(res("channel.message:$receivedId"), 5_000, "受信したメッセージ").longClick()
         wait(res("message_actions.select_text"), 5_000, "「一部だけ」").click()
         wait(res("select_text.body"), 5_000, "範囲を選ぶ窓の本文").longClick()
-        val copy = wait(By.text(Pattern.compile("Copy|コピー")), 10_000, "選んだ文字に出る Android のメニューのコピー")
+        val copy = wait(COPY_ITEM, 10_000, "選んだ文字に出る Android のメニューのコピー")
         // ほかに何が並んだか (すべて選択・共有・ほかのアプリの項目) は、端末に入っているもので変わるので記録だけ
         val menuItems = generateSequence(copy) { it.parent }.last().findObjects(By.clickable(true)).map { it.text ?: it.contentDescription ?: it.findObject(By.textContains(""))?.text }
         Log.i(TAG, "E2E-RESULT select_text_menu=$menuItems")
         shot("select_text")
         copy.click()
+        // コピーが済むとメニューが消える。それを待ってから戻る (メニューと窓は別の窓なので、続けて送ると戻るが先に効き、コピーされないことがある)。
+        // 消えないときに押し直さない (「コピー」が効かない不具合を隠さないため)
+        if (!device.wait(Until.gone(COPY_ITEM), 5_000)) {
+            shot("copy_no_effect")
+            dumpUi("「コピー」を押してもメニューが消えない")
+            fail("「コピー」を押しても、選んだ文字のメニューが消えない")
+        }
+        shot("select_text_copied")
+        wait(res("select_text.body"), 5_000, "コピーの後も開いている、範囲を選ぶ窓")
         device.pressBack()
         if (!device.wait(Until.gone(res("select_text.body")), 5_000)) fail("範囲を選ぶ窓が戻るで閉じない")
         wait(res("composer.input"), 5_000, "入力欄").click()
@@ -1580,6 +1589,8 @@ class ReleaseAppTest {
         /** アプリの SendTrace のタグ (#70) */
         private const val PERF_TAG = "GiraclePerf"
         private val ALLOW_BUTTON: BySelector = By.res(Pattern.compile(".*:id/permission_allow_button"))
+        /** 選んだ文字に出る Android のメニューの「コピー」(端末の言語で変わる) */
+        private val COPY_ITEM: BySelector = By.text(Pattern.compile("Copy|コピー"))
         private val DENY_BUTTON: BySelector = By.res(Pattern.compile(".*:id/permission_deny_button"))
         /** 読み込みに失敗したときの画面全体の表示 (ui/Root.kt の LoadError) */
         private const val LOAD_ERROR_TEXT = "サーバーから読み込めませんでした"
