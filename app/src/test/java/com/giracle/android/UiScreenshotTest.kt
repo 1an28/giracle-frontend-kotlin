@@ -99,6 +99,9 @@ class UiScreenshotTest {
 
     @After fun tearDown() {
         recorders.forEach { it.close() }
+        // アプリを止める。同じ JVM に残ると、次のテストの準備で送ったものを「自分の発言」として途中まで既読にし、
+        // 開いたときに未読の始まりへ合わせて最新が画面の外になる (#312)
+        ApplicationProvider.getApplicationContext<GiracleApp>().graph.let { it.scope.cancel(); it.ws.stop() }
         if (createdChannels.isEmpty()) return
         runBlocking {
             // 未読の通知が残っているとチャンネル削除がサーバー側で失敗するため先に消す (docs/SERVER_CHANGES.md)
