@@ -187,6 +187,8 @@ class ReleaseAppTest {
         Log.i(TAG, "E2E-RESULT select_text_menu=$menuItems")
         shot("select_text")
         copy.click()
+        // メニューはコピーを済ませてから閉じる (Compose 1.13.1 の原文)。待たずに戻ると、端末が重いとき、コピーより先に窓が閉じる (PR #314 の API 37)
+        if (!device.wait(Until.gone(By.text(Pattern.compile("Copy|コピー"))), 5_000)) fail("コピーを押しても、選んだ文字のメニューが閉じない")
         device.pressBack()
         if (!device.wait(Until.gone(res("select_text.body")), 5_000)) fail("範囲を選ぶ窓が戻るで閉じない")
         wait(res("composer.input"), 5_000, "入力欄").click()
