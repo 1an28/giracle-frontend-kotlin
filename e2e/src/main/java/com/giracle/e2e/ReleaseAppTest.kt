@@ -213,17 +213,18 @@ class ReleaseAppTest {
         shot("url_links")
         assertEquals("本文の URL のうち、リンクになったもの", links, found)
 
-        // 6c. 他のアプリからの共有 (#4) で、画像と文書ファイルを送る。送り先はホームで選ぶ。
+        // 6c. 他のアプリからの共有 (#4) で、画像 2 枚と文書ファイルを送る。送り先はホームで選ぶ。
         //     アップロード (#20)、画像の読み込みと表示 (Coil。R8 後)、ファイルの表示まで確かめる
         val png = "e2e-$suffix.png"
+        val png2 = "e2e-$suffix-2.png"
         val txt = "e2e-$suffix.txt"
-        writeShareFiles(png, txt)
-        val uris = arrayListOf(shareUri(png), shareUri(txt))
+        writeShareFiles(listOf(png, png2), txt)
+        val uris = arrayListOf(shareUri(png), shareUri(png2), shareUri(txt))
         val share = android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).apply {
             type = "*/*"
             putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, uris)
             putExtra(android.content.Intent.EXTRA_TEXT, "共有テスト $suffix")
-            clipData = android.content.ClipData.newRawUri("", uris[0]).apply { addItem(android.content.ClipData.Item(uris[1])) }
+            clipData = android.content.ClipData.newRawUri("", uris[0]).apply { uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) } }
             setPackage(pkg)
             addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -236,21 +237,41 @@ class ReleaseAppTest {
         shot("share_composer")
         wait(res("composer.send"), 5_000, "送信ボタン").click()
         var sharedMsg: ServerApi.Msg? = null
-        waitFor("サーバーに共有の投稿 (添付 2 つと本文) が届く", 20_000) {
-            sharedMsg = admin.recent(channelId).firstOrNull { it.content.contains("共有テスト $suffix") && it.files.size == 2 }
+        waitFor("サーバーに共有の投稿 (添付 3 つと本文) が届く", 20_000) {
+            sharedMsg = admin.recent(channelId).firstOrNull { it.content.contains("共有テスト $suffix") && it.files.size == 3 }
             sharedMsg != null
         }
-        val imageId = sharedMsg!!.files.first { it.second.startsWith("image/") }.first
-        wait(res("channel.image_loaded:$imageId"), 30_000, "送った画像の読み込みと表示")
+        // 写真は 1 つの枠に並ぶ (D-171)
+        val imageIds = sharedMsg!!.files.filter { it.second.startsWith("image/") }.map { it.first }
+        assertEquals("画像の数", 2, imageIds.size)
+        imageIds.forEach { wait(res("channel.image_loaded:$it"), 30_000, "送った画像の読み込みと表示") }
         wait(By.text(txt), 10_000, "送った文書ファイルの表示")
         shot("shared")
         assertAlive("共有の投稿の後")
 
-        // 6b. 画像を押すと全画面で開き、戻るで閉じる (配布版で、拡大用の大きさの読み込みが落ちないこと)
-        wait(res("channel.image_loaded:$imageId"), 5_000, "送った画像").click()
+        // 6b. 画像を押すと全画面で開き、横へめくれ、戻るで閉じる (配布版で、拡大用の大きさの読み込みが落ちないこと。D-172)
+        fun position() = device.findObject(res("channel.image_viewer_position"))?.contentDescription.orEmpty()
+        // 並ぶ順は、サーバーが返した添付の順。どちらから始まってもよいように、開いた枚の番号で見る
+        wait(res("channel.image_loaded:${imageIds[0]}"), 5_000, "送った画像").click()
         wait(res("channel.image_viewer"), 10_000, "画像の全画面表示")
-        SystemClock.sleep(1_500) // 大きい方の読み込みを待つ
+        wait(res("channel.viewer_image_loaded:${imageIds[0]}"), 15_000, "大きい方の読み込み")
+        val opened = position()
         shot("image_viewer")
+        val toNext = opened.startsWith("2 枚中 1 枚目")
+        assertTrue("何枚目か: $opened", toNext || opened.startsWith("2 枚中 2 枚目"))
+        // 端から払うと「戻る」になるので、画面の内側だけを払う
+        fun turn(next: Boolean) {
+            val w = device.displayWidth; val y = device.displayHeight / 2
+            if (next) device.swipe(w * 8 / 10, y, w * 2 / 10, y, 20) else device.swipe(w * 2 / 10, y, w * 8 / 10, y, 20)
+        }
+        turn(toNext)
+        wait(res("channel.viewer_image_loaded:${imageIds[1]}"), 15_000, "めくった先の画像")
+        val other = if (toNext) "2 枚中 2 枚目" else "2 枚中 1 枚目"
+        waitFor("何枚目かが変わる", 5_000) { position().startsWith(other) }
+        shot("image_viewer_turned")
+        turn(!toNext)
+        waitFor("めくって戻れる", 5_000) { position() == opened }
+        Log.i(TAG, "E2E-RESULT photo_pager=$opened -> $other -> ${position()}")
         assertAlive("画像の全画面表示")
         device.pressBack()
         waitFor("画像の全画面表示が閉じる", 5_000) { device.findObject(res("channel.image_viewer")) == null }
@@ -1226,12 +1247,15 @@ class ReleaseAppTest {
         fail("「$what」のスイッチが見つからない"); error("unreachable")
     }
 
-    /** 共有するファイル (64x64 の PNG と、短い文書) をキャッシュの share/ に作る */
-    private fun writeShareFiles(png: String, txt: String) {
+    /** 共有するファイル (色の違う 64x64 の PNG と、短い文書) をキャッシュの share/ に作る */
+    private fun writeShareFiles(pngs: List<String>, txt: String) {
         val dir = File(instr.context.cacheDir, "share").apply { mkdirs() }
-        val bmp = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
-        android.graphics.Canvas(bmp).drawColor(android.graphics.Color.rgb(0x33, 0x99, 0xcc))
-        File(dir, png).outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        val colors = listOf(android.graphics.Color.rgb(0x33, 0x99, 0xcc), android.graphics.Color.rgb(0xcc, 0x66, 0x33))
+        pngs.forEachIndexed { i, name ->
+            val bmp = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(bmp).drawColor(colors[i % colors.size])
+            File(dir, name).outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        }
         File(dir, txt).writeText("共有テストの文書 $suffix\n")
     }
 

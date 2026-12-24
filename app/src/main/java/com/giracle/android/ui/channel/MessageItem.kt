@@ -120,7 +120,8 @@ class MessageCallbacks(
     val onMessageLink: (String, String) -> Unit,
     val onToggleReaction: (Message, String) -> Unit,
     val onReactionLongPress: (Message, String) -> Unit,
-    val onImageClick: (FileAttached) -> Unit,
+    /** 写真を大きく開く。同じ発言の写真を並んでいる順に渡し、押したのが何番目かを添える (横へめくるため。D-172) */
+    val onImageClick: (photos: List<FileAttached>, index: Int) -> Unit,
     val onFileDownload: (FileAttached) -> Unit,
     /** 長い本文を開く (open)・閉じる。growPx は、開くと本文が伸びる高さ (D-160) */
     val onExpand: (m: Message, open: Boolean, growPx: Int) -> Unit,
@@ -506,7 +507,7 @@ private fun Files(files: List<FileAttached>, cb: MessageCallbacks) {
     if (photos.size < 2 || !settings.autoLoadImages) {
         for (f in files) {
             if (f.isImage && settings.autoLoadImages) ImageAttachment(f, cb)
-            else FileCard(f, cb, onOpen = if (f.isImage) { { cb.onImageClick(f) } } else null)
+            else FileCard(f, cb, onOpen = if (f.isImage) { { cb.onImageClick(photos, photos.indexOf(f)) } } else null)
         }
         return
     }
@@ -531,7 +532,7 @@ private fun PhotoGrid(photos: List<FileAttached>, cb: MessageCallbacks) {
                 }
                 AttachedImage(
                     req, "${photos.size} 枚中 ${i + 1} 枚目、${f.actualFileName}", null, graph.ws.state,
-                    onOpen = { cb.onImageClick(f) }, tag = { TestTags.image(f.id, it) }, cell = true,
+                    onOpen = { cb.onImageClick(photos, i) }, tag = { TestTags.image(f.id, it) }, cell = true,
                 )
             }
         }
@@ -590,7 +591,7 @@ private fun ImageAttachment(f: FileAttached, cb: MessageCallbacks) {
     val maxPx = with(LocalDensity.current) { 320.dp.roundToPx() }
     val url = graph.api.fileUrl(f.id)
     val req = remember(url) { ImageRequest.Builder(ctx).data(url).size(maxPx).precision(coil3.size.Precision.INEXACT).build() }
-    AttachedImage(req, f.actualFileName, ratio, graph.ws.state, onOpen = { cb.onImageClick(f) }, tag = { TestTags.image(f.id, it) })
+    AttachedImage(req, f.actualFileName, ratio, graph.ws.state, onOpen = { cb.onImageClick(listOf(f), 0) }, tag = { TestTags.image(f.id, it) })
 }
 
 /**

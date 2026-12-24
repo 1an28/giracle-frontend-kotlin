@@ -71,7 +71,7 @@ class MessageGestureTest {
         val st = ChatStore(GiracleApi(http, ep), WsClient(http, scope) { ep }, prefs, scope)
         val cb = MessageCallbacks(
             onLongPress = { longPressed++ }, onUserClick = { userClicks++ }, onChannelClick = {}, onMessageLink = { _, _ -> },
-            onToggleReaction = { _, _ -> }, onReactionLongPress = { _, _ -> }, onImageClick = {}, onFileDownload = {}, onExpand = { _, _, _ -> },
+            onToggleReaction = { _, _ -> }, onReactionLongPress = { _, _ -> }, onImageClick = { _, _ -> }, onFileDownload = {}, onExpand = { _, _, _ -> },
             onSwipeReply = { replied++ },
         )
         rule.setContent {

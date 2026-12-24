@@ -89,6 +89,10 @@ object TestTags {
     fun image(fileId: String, loaded: Boolean) = (if (loaded) "channel.image_loaded:" else "channel.image:") + fileId
     /** 画像の全画面表示 */
     const val IMAGE_VIEWER = "channel.image_viewer"
+    /** 何枚中何枚目か (2 枚以上のとき。D-172) */
+    const val IMAGE_VIEWER_POSITION = "channel.image_viewer_position"
+    /** 全画面表示の中の 1 枚。読み込みが済むと「channel.viewer_image_loaded:」に変わる */
+    fun viewerImage(fileId: String, loaded: Boolean) = (if (loaded) "channel.viewer_image_loaded:" else "channel.viewer_image:") + fileId
     /** 画像の読み込みに失敗した印 (押すと出し直す、#129) */
     const val IMAGE_RETRY = "channel.image_retry"
     /** 画像がサーバーに無い (404) 印 (#129) */

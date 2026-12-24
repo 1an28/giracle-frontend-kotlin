@@ -4,13 +4,7 @@ import android.app.DownloadManager
 import android.content.ClipData
 import android.content.Context
 import android.os.Environment
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,18 +69,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -95,11 +83,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.compose.foundation.Image
-import coil3.compose.rememberAsyncImagePainter
-import com.giracle.android.ui.common.ImageFailureMark
-import com.giracle.android.ui.common.RetryOnReconnect
-import com.giracle.android.ui.common.imageFailureOf
 import com.giracle.android.ui.common.exposeTestTags
 import com.giracle.android.ui.common.TestTags
 import com.giracle.android.data.ChatStore
@@ -179,7 +162,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     var actionsFor by remember { mutableStateOf<Message?>(null) }
     var pickerFor by remember { mutableStateOf<Message?>(null) }
     var whoReacted by remember { mutableStateOf<Pair<Message, String>?>(null) }
-    var viewing by remember { mutableStateOf<FileAttached?>(null) }
+    // 大きく開いている写真。見ている枚もここに置き、画面が作り直されても戻れるようにする (D-172)
+    var viewing by rememberSaveable(channelId, stateSaver = ViewedPhotos.Saver) { mutableStateOf<ViewedPhotos?>(null) }
     // その場で開いた長いメッセージ (D-160)。行の外に置くので、一覧をスクロールして戻っても・画面が作り直されても、開いたまま
     var openedLong by rememberSaveable(channelId) { mutableStateOf(emptyList<String>()) }
     var userSheet by remember { mutableStateOf<String?>(null) }
@@ -531,7 +515,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             onMessageLink = { ch, id -> if (ch == channelId) scope.launch { jump(id) } else nav.openChannel(ch, id) },
             onToggleReaction = { m, code -> scope.launch { runCatching { store.toggleReaction(m, code) }.onFailure { ctx.toast(it.userMessage()) } } },
             onReactionLongPress = { m, code -> whoReacted = m to code },
-            onImageClick = { viewing = it },
+            onImageClick = { photos, i -> viewing = ViewedPhotos(photos, i) },
             onFileDownload = { f -> download(ctx, graph.api.fileUrl(f.id), f, graph.prefs.token) },
             onExpand = { m, open, grow ->
                 openedLong = if (open) openedLong + m.id else openedLong - m.id
@@ -745,8 +729,11 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     }
     selectText?.let { SelectTextDialog(it) { selectText = null } }
     whoReacted?.let { (m, code) -> WhoReactedDialog(m, code, onUser = { userSheet = it; whoReacted = null }) { whoReacted = null } }
-    viewing?.let { f ->
-        ImageViewer(f, graph.api.fileUrl(f.id), onDismiss = { viewing = null }, onSave = { download(ctx, graph.api.fileUrl(f.id), f, graph.prefs.token) }, onShare = { shareFiles(listOf(f)) })
+    viewing?.let { v ->
+        ImageViewer(
+            v, onPage = { viewing = viewing?.copy(index = it) }, onDismiss = { viewing = null },
+            onSave = { f -> download(ctx, graph.api.fileUrl(f.id), f, graph.prefs.token) }, onShare = { f -> shareFiles(listOf(f)) },
+        )
     }
     userSheet?.let { UserSheet(it) { userSheet = null } }
     if (showPins) PinsSheet(channelId, onJump = { id -> showPins = false; scope.launch { jump(id) } }, onDismiss = { showPins = false })
@@ -856,98 +843,6 @@ private fun WhoReactedDialog(m: Message, code: String, onUser: (String) -> Unit,
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
     )
-}
-
-/**
- * 画像の全画面表示。ピンチ・ダブルタップで拡大し、拡大中は画像の外まで動かせない。タップで閉じる。
- * 拡大しても粗くならないよう、画面の 2 倍 (長辺 4096px まで) の大きさで読み込む。上の「保存」で端末に保存する
- */
-@Composable
-fun ImageViewer(f: FileAttached, url: String, onDismiss: () -> Unit, onSave: () -> Unit, onShare: () -> Unit) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val ctx = LocalContext.current
-        var scale by remember { mutableStateOf(1f) }
-        var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-        var box by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-        // 画像そのものの大きさ (読み込めたら分かる)。画面に収めたとき (Fit) の表示の大きさを求めるのに使う
-        var intrinsic by remember { mutableStateOf<androidx.compose.ui.geometry.Size?>(null) }
-        // 拡大した分だけ動かせる。上限は「表示している画像の大きさ × 倍率 - 画面の大きさ」の半分。
-        // 画面と縦横比が違う画像 (上下・左右に余白が出る) でも、画像の端より外へは動かない
-        fun clamp(o: androidx.compose.ui.geometry.Offset, s: Float): androidx.compose.ui.geometry.Offset {
-            val bw = box.width.toFloat()
-            val bh = box.height.toFloat()
-            val i = intrinsic
-            val (dw, dh) = if (i != null && i.width > 0f && i.height > 0f) {
-                val fit = minOf(bw / i.width, bh / i.height)
-                i.width * fit to i.height * fit
-            } else bw to bh
-            val mx = ((dw * s - bw) / 2f).coerceAtLeast(0f)
-            val my = ((dh * s - bh) / 2f).coerceAtLeast(0f)
-            return androidx.compose.ui.geometry.Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
-        }
-        // 画面の大きさは最初から分かる値 (displayMetrics) を使い、開いた直後に読み直さないようにする
-        val maxSide = remember {
-            val dm = ctx.resources.displayMetrics
-            (maxOf(dm.widthPixels, dm.heightPixels) * 2).coerceIn(1024, 4096)
-        }
-        // INEXACT: 元より大きくは読まない (小さい画像を 4096px に引き伸ばしてメモリを使わない)
-        val req = remember(url, maxSide) {
-            coil3.request.ImageRequest.Builder(ctx).data(url).size(maxSide).precision(coil3.size.Precision.INEXACT)
-                // 一覧の小さい画像と、キャッシュを分ける (一覧が、ここで読んだ大きい画像を使い回してメモリを握り続けないように)
-                .memoryCacheKey("$url#full").build()
-        }
-        val painter = rememberAsyncImagePainter(
-            req, contentScale = ContentScale.Fit,
-            onSuccess = { st ->
-                intrinsic = st.painter.intrinsicSize
-                // 読み込む前に拡大していたら、画像の大きさが分かったところで動かせる幅に収め直す
-                offset = clamp(offset, scale)
-            },
-        )
-        val state by painter.state.collectAsStateWithLifecycle()
-        val failure = imageFailureOf(state)
-        RetryOnReconnect(failure, LocalGraph.current.ws.state) { painter.restart() }
-        Box(
-            Modifier.fillMaxSize().exposeTestTags().testTag(TestTags.IMAGE_VIEWER).background(Color.Black)
-                .onSizeChanged { box = it; offset = clamp(offset, scale) }
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { onDismiss() },
-                        onDoubleTap = { p ->
-                            if (scale > 1f) { scale = 1f; offset = androidx.compose.ui.geometry.Offset.Zero }
-                            else {
-                                // 押した所を中心に 2.5 倍にする
-                                val s = 2.5f
-                                val c = androidx.compose.ui.geometry.Offset(box.width / 2f, box.height / 2f)
-                                scale = s
-                                offset = clamp((c - p) * (s - 1f), s)
-                            }
-                        },
-                    )
-                }
-                .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, 6f)
-                        offset = if (scale == 1f) androidx.compose.ui.geometry.Offset.Zero else clamp(offset + pan, scale)
-                    }
-                },
-        ) {
-            Image(
-                painter, f.actualFileName, contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
-            )
-            // 失敗したら一覧と同じ印を出す。背景を押すと閉じるので、出し直しは印を押したときだけ (#129、D-076)
-            ImageFailureMark(failure, Modifier.align(Alignment.Center), onDark = true, onRetry = { painter.restart() })
-            Row(
-                Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                IconButton(onClick = onShare) { Icon(Icons.Default.Share, "共有", tint = Color.White) }
-                IconButton(onClick = onSave) { Icon(AppIcons.Download, "保存", tint = Color.White) }
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "閉じる", tint = Color.White) }
-            }
-        }
-    }
 }
 
 /** 添付ファイルを端末の「ダウンロード」へ保存する。認証 Cookie を付けて DownloadManager に任せる */
