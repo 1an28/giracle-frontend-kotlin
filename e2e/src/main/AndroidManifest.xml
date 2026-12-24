@@ -9,5 +9,13 @@
             android:authorities="com.giracle.e2e.share"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <!-- アプリが添付を開く先 (D-181)。この種類を受け持つのは、これだけ -->
+        <activity android:name="com.giracle.e2e.OpenedFileActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/x-giracle-e2e" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

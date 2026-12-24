@@ -18,6 +18,7 @@ import java.io.File
  */
 object ShareFiles {
     private const val DIR = "shared"
+    private const val MAX_NAME_BYTES = 200
     private val seq = java.util.concurrent.atomic.AtomicInteger()
 
     fun authority(ctx: Context) = ctx.packageName + ".files"
@@ -53,6 +54,21 @@ object ShareFiles {
         ctx.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    /** パスの区切りや空の名前を避ける */
-    fun safeName(name: String): String = name.replace('/', '_').replace('\\', '_').trim().ifEmpty { "file" }.take(120)
+    /** 共有のために置いた添付を消す (ログアウトのとき) */
+    fun clear(ctx: Context) {
+        File(ctx.cacheDir, DIR).deleteRecursively()
+    }
+
+    /**
+     * パスの区切りや空の名前を避ける。長い名前は、端末のファイル名の上限 (255 バイト。日本語は 1 文字 3 バイト) に収まるよう、
+     * 拡張子を残して縮める (受け取ったアプリが拡張子で種類を見分けることがある)
+     */
+    fun safeName(name: String): String {
+        val n = name.replace('/', '_').replace('\\', '_').trim().ifEmpty { "file" }.let { if (it == "." || it == "..") "file" else it }
+        if (n.toByteArray().size <= MAX_NAME_BYTES) return n
+        val ext = n.substringAfterLast('.', "").takeIf { it.isNotEmpty() && it.length <= 10 }?.let { ".$it" }.orEmpty()
+        var base = n.removeSuffix(ext)
+        while ((base + ext).toByteArray().size > MAX_NAME_BYTES) base = base.dropLast(if (base.last().isLowSurrogate()) 2 else 1)
+        return base + ext
+    }
 }

@@ -39,6 +39,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -121,6 +125,8 @@ class MessageCallbacks(
     val onToggleReaction: (Message, String) -> Unit,
     val onReactionLongPress: (Message, String) -> Unit,
     val onImageClick: (FileAttached) -> Unit,
+    /** 写真以外のファイルを、ほかのアプリで開く (D-181) */
+    val onFileOpen: (FileAttached) -> Unit,
     val onFileDownload: (FileAttached) -> Unit,
     /** 長い本文を開く (open)・閉じる。growPx は、開くと本文が伸びる高さ (D-160) */
     val onExpand: (m: Message, open: Boolean, growPx: Int) -> Unit,
@@ -637,18 +643,33 @@ internal fun AttachedImage(
 
 @Composable
 private fun FileCard(f: FileAttached, cb: MessageCallbacks, onOpen: (() -> Unit)? = null) {
+    val opens = LocalGraph.current.openFiles
+    // 取ってきている間だけ値が入る。ほかの行は組み直さない
+    val opening by remember(f.id, opens) { derivedStateOf { opens.current?.takeIf { it.fileId == f.id && it.shown } } }
     Row(
         Modifier.padding(vertical = 4.dp).widthIn(max = 360.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp))
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
-            .clickable { onOpen?.invoke() ?: cb.onFileDownload(f) }.padding(start = 12.dp),
+            .testTag(TestTags.file(f.id))
+            .clickable(onClickLabel = "開く") { onOpen?.invoke() ?: cb.onFileOpen(f) }.padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(if (f.isImage) AppIcons.Image else AppIcons.File, null, Modifier.size(20.dp))
+        val o = opening
+        val percent = o?.percent
+        when {
+            o == null -> Icon(if (f.isImage) AppIcons.Image else AppIcons.File, null, Modifier.size(20.dp))
+            percent == null -> CircularProgressIndicator(Modifier.size(20.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
+            else -> CircularProgressIndicator({ percent / 100f }, Modifier.size(20.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
+        }
         Column(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp)) {
             Text(f.actualFileName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-            Text(humanSize(f.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val size = humanSize(f.size)
+            Text(
+                if (o == null) size else if (percent == null) "$size・開いています" else "$size・開いています $percent%",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        IconButton(onClick = { cb.onFileDownload(f) }) { Icon(AppIcons.Download, "ダウンロード") }
+        if (o == null) IconButton(onClick = { cb.onFileDownload(f) }) { Icon(AppIcons.Download, "ダウンロード") }
+        else IconButton(onClick = opens::cancel) { Icon(Icons.Default.Close, "開くのをやめる") }
     }
 }
 

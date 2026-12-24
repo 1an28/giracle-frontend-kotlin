@@ -107,7 +107,7 @@ class RowRecomposeCountTest {
         val st = ChatStore(GiracleApi(http, ep), WsClient(http, scope) { ep }, prefs, scope)
         val cb = MessageCallbacks(
             onLongPress = {}, onUserClick = {}, onChannelClick = {}, onMessageLink = { _, _ -> },
-            onToggleReaction = { _, _ -> }, onReactionLongPress = { _, _ -> }, onImageClick = {}, onFileDownload = {}, onExpand = { _, _, _ -> },
+            onToggleReaction = { _, _ -> }, onReactionLongPress = { _, _ -> }, onImageClick = {}, onFileOpen = {}, onFileDownload = {}, onExpand = { _, _, _ -> },
             onSwipeReply = {},
         )
         // 新しいものが先頭 (ChannelScreen の history.messages と同じ並び)。2 人が交互に送る

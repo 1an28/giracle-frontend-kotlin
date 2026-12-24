@@ -531,6 +531,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             onToggleReaction = { m, code -> scope.launch { runCatching { store.toggleReaction(m, code) }.onFailure { ctx.toast(it.userMessage()) } } },
             onReactionLongPress = { m, code -> whoReacted = m to code },
             onImageClick = { viewing = it },
+            onFileOpen = { graph.openFiles.open(scope, ctx, lifecycle, it, saveFile) },
             onFileDownload = { saveFile(it) },
             onExpand = { m, open, grow ->
                 openedLong = if (open) openedLong + m.id else openedLong - m.id
