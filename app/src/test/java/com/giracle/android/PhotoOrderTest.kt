@@ -118,7 +118,7 @@ class PhotoOrderTest {
         PendingShare.content = SharedContent(uris, null)
         PendingShare.target = channelId
         rule.setContent {
-            CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) { Composer(channelId, replyTo = null, onCancelReply = {}) }
+            CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) { Composer(channelId) }
         }
         await { arrived.isNotEmpty() }
     }

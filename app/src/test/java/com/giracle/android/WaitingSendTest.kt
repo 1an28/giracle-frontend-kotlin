@@ -154,7 +154,9 @@ class WaitingSendTest {
     private fun settle() = repeat(20) { rule.mainClock.advanceTimeBy(100); rule.waitForIdle(); Thread.sleep(20) }
 
     private var shown by mutableStateOf(channelId)
-    private var reply by mutableStateOf<Message?>(null)
+    private var reply: Message?
+        get() = Drafts.replyOf(ctx, channelId).target
+        set(m) = Drafts.replyOf(ctx, channelId).set(m)
 
     private fun show(g: AppGraph = graph, vararg names: String) {
         val uris = names.map { NamedProvider.uri(it) }
@@ -165,7 +167,7 @@ class WaitingSendTest {
         }
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides g, LocalStore provides g.store) {
-                Composer(shown, replyTo = reply, onCancelReply = { reply = null }, onRestoreReply = { reply = it })
+                Composer(shown)
             }
         }
         rule.waitForIdle()
