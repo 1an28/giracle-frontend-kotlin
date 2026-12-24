@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- LAN 内のサーバーへの接続 (Android 17 以降。#42、D-031)。接続先が LAN のときだけ求める -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- 添付を「ダウンロード」へ保存するため (Android 9 以前だけ。10 以降は要らず、許可の一覧にも出ない。D-180)。保存を押したときに求める -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
