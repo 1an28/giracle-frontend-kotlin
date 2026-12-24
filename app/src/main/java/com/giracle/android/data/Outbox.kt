@@ -39,6 +39,13 @@ data class OutboxItem(
      * これより前に保存されたものは null (確かめようがないので、これまでどおり送る)
      */
     val userId: String? = null,
+    /**
+     * アップロードがまだ済んでいない添付の数 (D-173)。0 でない間は送らない (添付の抜けた発言にしないため)。
+     * 添付そのものはメモリにしか無いので、アプリが終わったら送れなくなる ([Outbox.load] で [error] を付ける)
+     */
+    val uploading: Int = 0,
+    /** 入力欄に戻すときの、打ったままの本文 ([text] は送るために直したもの)。[uploading] で入れたものだけが持つ */
+    val draft: String? = null,
 )
 
 /**
@@ -47,6 +54,7 @@ data class OutboxItem(
  * - つながったら (WebSocket の接続) 古い順に送る。途中でまたネットワークで失敗したら、そこで止める
  * - サーバーには送信の重複を防ぐ仕組みが無い (S-8) ので、送り直す前に最近の履歴を見て、
  *   同じものがその後に自分から送られていれば「届いていた」とみなして送らない ([findDelivered]、#66)
+ * - 添付のアップロードを待つ発言も入れる ([OutboxItem.uploading]、D-173)。済むまでは [flush] の対象にしない
  * - 保存は [SafeFile] で 1 本にまとめ、メインスレッドの外で書く (#67)。書くのは書く時点の最新の中身
  */
 class Outbox(file: File) {
@@ -72,10 +80,50 @@ class Outbox(file: File) {
 
     suspend fun add(channelId: String, text: String, fileIds: List<String>, replyTo: String?, userId: String?, now: Long = System.currentTimeMillis()): OutboxItem {
         val item = OutboxItem(UUID.randomUUID().toString(), channelId, text, fileIds, replyTo, now, userId = userId)
-        _items.update { it + item }
-        save()
+        add(item)
         return item
     }
+
+    /** 一覧に出すのは呼んだその場、戻るのは端末に書き終えてから */
+    suspend fun add(item: OutboxItem) {
+        _items.update { it + item }
+        save()
+    }
+
+    /** 添付のアップロードが全部済んだ。以後は [flush] で送れる。取りやめ・ログアウトで無くなっていたら false */
+    suspend fun uploaded(localId: String, fileIds: List<String>): Boolean =
+        change(localId, { it.uploading > 0 && it.error == null }) { it.copy(fileIds = fileIds, uploading = 0) } != null
+
+    /** 添付をアップロードできなかった。自動では送らない。取りやめ・ログアウトで無くなっていたら false */
+    suspend fun uploadFailed(localId: String, reason: String): Boolean =
+        change(localId, { it.uploading > 0 }) { it.copy(error = reason) } != null
+
+    /** [ok] を満たす項目を書き換えて保存する。満たすものが無ければ null */
+    private suspend fun change(localId: String, ok: (OutboxItem) -> Boolean, f: (OutboxItem) -> OutboxItem): OutboxItem? {
+        var hit: OutboxItem? = null
+        _items.update { l ->
+            hit = null
+            l.map { if (it.localId == localId && ok(it)) f(it).also { n -> hit = n } else it }
+        }
+        if (hit != null) save()
+        return hit
+    }
+
+    /**
+     * 入力欄に戻すために一覧から外す。外せるのは、送られることのないもの (添付を待っている・失敗した) だけで、送っている最中のものは外さない
+     * (外して戻すと、もう一度送れてしまう)。端末のファイルからは [saveNow] で消す (先に下書きへ書けるように)
+     */
+    fun takeBack(localId: String): OutboxItem? {
+        var hit: OutboxItem? = null
+        _items.update { l ->
+            val item = l.firstOrNull { it.localId == localId && (it.uploading > 0 || it.error != null) }
+            hit = item
+            if (item == null) l else l - item
+        }
+        return hit
+    }
+
+    suspend fun saveNow() = save()
 
     suspend fun remove(localId: String) {
         _items.update { l -> l.filterNot { it.localId == localId } }
@@ -96,7 +144,7 @@ class Outbox(file: File) {
      */
     suspend fun flush(sender: Sender, only: String? = null): Int = mutex.withLock {
         var done = 0
-        val targets = _items.value.filter { if (only != null) it.localId == only else it.error == null }
+        val targets = _items.value.filter { it.uploading == 0 && if (only != null) it.localId == only else it.error == null }
         val recentByChannel = HashMap<String, List<Message>>()
         for (item in targets) {
             val me = sender.myUserId
@@ -121,6 +169,17 @@ class Outbox(file: File) {
                 done++
             } catch (e: ApiException) {
                 if (e.isUnauthorized) { Log.i(TAG, "unauthorized: ${item.localId}"); break }
+                // 応答を失って OkHttp が内側で送り直すと、サーバーは「添付済みのファイル」として断る。1 回目が届いていれば、断られたのではない (D-173)
+                val delivered = if (item.fileIds.isEmpty()) null else try {
+                    findDelivered(item, sender.recent(item.channelId), sender.myUserId, used)
+                } catch (_: IOException) { null } // 確かめられなければ、断られたものとして残す (ApiException も IOException の仲間)
+                if (delivered != null) {
+                    Log.i(TAG, "already delivered (after HTTP ${e.code}): ${item.localId} as ${delivered.id}")
+                    markUsed(delivered.id)
+                    remove(item.localId)
+                    done++
+                    continue
+                }
                 // サーバーに断られた (削除されたチャンネルなど)。自動では送り直さず、利用者に選んでもらう
                 Log.i(TAG, "rejected: ${item.localId} HTTP ${e.code}")
                 _items.update { l -> l.map { if (it.localId == item.localId) it.copy(error = e.body.take(200).ifBlank { "HTTP ${e.code}" }) else it } }
@@ -136,6 +195,9 @@ class Outbox(file: File) {
 
     private fun load(): List<OutboxItem> = runCatching {
         file.readText()?.let { AppJson.decodeFromString(ListSerializer(OutboxItem.serializer()), it) } ?: emptyList()
+    }.map { l ->
+        // 前のプロセスで添付を待っていたもの。添付は残っていないので送れない。黙って消さず、理由を付けて残す (D-173)
+        l.map { if (it.uploading > 0 && it.error == null) it.copy(error = LOST_ATTACHMENTS) else it }
     }.onFailure { Log.w(TAG, "load failed", it) }.getOrDefault(emptyList())
 
     private fun loadUsed(): LinkedHashSet<String> = runCatching {
@@ -169,6 +231,7 @@ class Outbox(file: File) {
 
     companion object {
         private const val TAG = "Outbox"
+        const val LOST_ATTACHMENTS = "アプリが終了したため、添付が外れました"
         /** 端末とサーバーの時計のずれを見込む幅 */
         private const val CLOCK_SLACK_MS = 2 * 60 * 1000L
         private const val MAX_USED = 100

@@ -648,7 +648,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             }
             if (joined) {
                 Box(Modifier.navigationBarsPadding()) {
-                    Composer(channelId, replyTo, { replyTo = null }, inputFocusSignal, onSent)
+                    Composer(channelId, replyTo, { replyTo = null }, inputFocusSignal, onSent, onRestoreReply = { replyTo = it })
                 }
             } else if (channel != null) {
                 Surface(tonalElevation = 2.dp) {

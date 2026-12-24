@@ -301,7 +301,6 @@ internal fun OfflineBanner(loading: Boolean, onRetry: () -> Unit) {
 @Composable
 private fun LoadError(error: String, loading: Boolean, onRetry: () -> Unit) {
     val graph = LocalGraph.current
-    val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().padding(24.dp).testTag(TestTags.LOAD_ERROR), verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text("サーバーから読み込めませんでした", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(8.dp))
@@ -316,7 +315,7 @@ private fun LoadError(error: String, loading: Boolean, onRetry: () -> Unit) {
         Spacer(Modifier.height(16.dp))
         Button(onClick = onRetry, enabled = !loading) { Text(if (loading) "読み込んでいます…" else "再試行") }
         Spacer(Modifier.height(8.dp))
-        OutlinedButton(onClick = { scope.launch { graph.signOut() } }) { Text("ログアウト") }
+        com.giracle.android.ui.common.SignOutButton()
     }
 }
 
