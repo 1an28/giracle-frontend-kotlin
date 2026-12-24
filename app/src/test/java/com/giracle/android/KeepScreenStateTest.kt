@@ -100,11 +100,16 @@ class KeepScreenStateTest {
     @Volatile private var stored = listOf<Message>()
     @Volatile private var readUntil = ""
     @Volatile private var inbox = "[]"
+    /** 返信 (番号 → 返信先の番号) */
+    private var quotes = emptyMap<Int, Int>()
 
     @After fun tearDown() = server.close()
 
-    private fun msg(i: Int) = Message(id = "m$i", channelId = "c0", userId = "u2", content = "発言 $i\n2 行目", createdAt = at(i))
+    private fun msg(i: Int) = Message(id = "m$i", channelId = "c0", userId = "u2", content = "発言 $i\n2 行目", createdAt = at(i), replyingMessageId = quotes[i]?.let { "m$it" })
     private fun ok(data: String) = MockResponse.Builder().addHeader("Content-Type", "application/json").body("""{"message":"ok","data":$data}""").build()
+
+    private fun json(m: Message) =
+        """{"id":"${m.id}","channelId":"c0","userId":"u2","content":"${m.content.replace("\n", "\\n")}","replyingMessageId":${m.replyingMessageId?.let { "\"$it\"" }},"createdAt":"${m.createdAt}"}"""
 
     private fun history(request: RecordedRequest): MockResponse {
         val all = if (request.url.encodedPath.endsWith("/c0")) stored else emptyList()
@@ -113,7 +118,7 @@ class KeepScreenStateTest {
         val from = str("messageIdFrom")?.let { id -> all.firstOrNull { it.id == id }?.createdAt ?: return MockResponse.Builder().code(404).build() } ?: str("messageTimeFrom")
         val list = if (str("fetchDirection") == "newer") all.filter { from == null || it.createdAt >= from }.take(30)
         else all.filter { from == null || it.createdAt <= from }.takeLast(30)
-        val json = list.reversed().joinToString(",") { """{"id":"${it.id}","channelId":"c0","userId":"u2","content":"${it.content.replace("\n", "\\n")}","createdAt":"${it.createdAt}"}""" }
+        val json = list.reversed().joinToString(",", transform = ::json)
         return ok("""{"history":[$json],"atTop":${list.firstOrNull() == all.firstOrNull()},"atEnd":${list.lastOrNull() == all.lastOrNull()}}""")
     }
 
@@ -132,7 +137,7 @@ class KeepScreenStateTest {
                 "/api/server/config", "/api/message/get-new" -> ok("{}")
                 "/api/channel/list" -> ok("[$chs]")
                 "/api/message/read-time/get" -> ok("""[{"channelId":"c0","readTime":"$readUntil"}]""")
-                else -> if ("get-history" in p) history(request) else ok("[]")
+                else -> stored.firstOrNull { p == "/api/message/${it.id}" }?.let { ok(json(it)) } ?: if ("get-history" in p) history(request) else ok("[]")
             }
         }
         server.start()
@@ -269,6 +274,24 @@ class KeepScreenStateTest {
         assertTrue("${shown().keys}", "m119" in shown())
         info(); openC0("m30"); settle()
         assertTrue("${shown().keys}", "m30" in shown())
+    }
+
+    /** 引用で跳んだ先から別の画面へ行って戻っても、「元の位置へ」(D-182) が残り、跳ぶ前の所へ戻れる */
+    @Test fun jumpBackSurvives() {
+        quotes = mapOf(80 to 10)
+        start()
+        openC0(); scrollTo("m80")
+        val before = shown()
+        rule.onNode(androidx.compose.ui.test.hasText("発言 10", substring = true) and androidx.compose.ui.test.hasClickAction()).performClick()
+        waitFor("引用の先") { "m10" in shown() }; settle()
+        val there = shown()
+        info(); back()
+        assertEquals(there, shown())
+        click(TestTags.CHANNEL_JUMP_BACK); settle()
+        assertEquals(before, shown())
+        info(); back()
+        assertEquals(before, shown())
+        assertFalse(exists(TestTags.CHANNEL_JUMP_BACK))
     }
 
     /** 離れている間につなぎ直して、読んでいた範囲が手元から消えても、取り直して同じ所へ戻る */
