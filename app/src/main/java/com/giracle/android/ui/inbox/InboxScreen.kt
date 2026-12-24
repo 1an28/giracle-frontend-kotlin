@@ -35,7 +35,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.data.model.InboxItem
+import com.giracle.android.data.model.Message
 import com.giracle.android.ui.LocalNavigator
+import com.giracle.android.ui.channel.rememberMessage
 import com.giracle.android.ui.common.Avatar
 import com.giracle.android.ui.common.Badge
 import com.giracle.android.ui.common.LocalStore
@@ -92,6 +94,17 @@ fun InboxScreen() {
     }
 }
 
+/**
+ * 一覧に出す文。サーバーの受信箱は添付の情報を返さない (リアルタイムに届いた分だけに付く) ので、
+ * 本文が空で添付も無いときだけ、メッセージを取り直して確かめる (D-170)。届くまで・取れないときは「…」
+ */
+@Composable
+private fun inboxText(m: Message): String {
+    val store = LocalStore.current
+    if (m.content.isNotBlank() || m.files.isNotEmpty()) return store.summaryOf(m)
+    return rememberMessage(m.id, m.channelId)?.let(store::summaryOf) ?: "…"
+}
+
 @Composable
 private fun InboxRow(item: InboxItem, onOpen: () -> Unit, onRead: () -> Unit) {
     val store = LocalStore.current
@@ -105,7 +118,7 @@ private fun InboxRow(item: InboxItem, onOpen: () -> Unit, onRead: () -> Unit) {
                 Badge(if (item.type == "reply") "返信" else "メンション", strong = true)
                 Text(friendlyTime(m.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(store.plainText(m.content), maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            Text(inboxText(m), maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
         }
         IconButton(onClick = onRead) { Icon(Icons.Default.Check, "既読にする") }
     }

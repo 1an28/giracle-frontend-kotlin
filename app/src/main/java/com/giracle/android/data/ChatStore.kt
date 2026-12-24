@@ -1280,7 +1280,7 @@ class ChatStore(
                 if (prefs.settings.value.notifyInbox && msg.channelId !in mutedChannels.value && notificationConfig.value.let { it.enabled && it.mode != "off" }) {
                     val name = users.value[msg.userId]?.displayName ?: "誰か"
                     val title = if (type == "reply") "$name さんからの返信" else "$name さんからのメンション"
-                    _notices.tryEmit(InAppNotice(title, plainText(msg.content), msg.channelId, msg.id, sender = name, senderId = msg.userId, createdAt = msg.createdAt, forMe = true))
+                    _notices.tryEmit(InAppNotice(title, summaryOf(msg), msg.channelId, msg.id, sender = name, senderId = msg.userId, createdAt = msg.createdAt, forMe = true))
                 }
             }
             "inbox::Deleted" -> {
@@ -1370,7 +1370,7 @@ class ChatStore(
                 val known = users.value[m.userId]?.displayName
                 val name = known ?: "新着メッセージ"
                 val ch = channels.value.firstOrNull { it.id == m.channelId }?.name
-                _notices.tryEmit(InAppNotice(if (ch != null) "$name (#$ch)" else name, plainText(m.content), m.channelId, m.id, sender = known, senderId = m.userId, channelName = ch, createdAt = m.createdAt))
+                _notices.tryEmit(InAppNotice(if (ch != null) "$name (#$ch)" else name, summaryOf(m), m.channelId, m.id, sender = known, senderId = m.userId, channelName = ch, createdAt = m.createdAt))
             }
         }
     }
@@ -1454,6 +1454,12 @@ class ChatStore(
     /** 通知用に、メンション・チャンネルリンクを名前に置き換えた文 */
     fun plainText(content: String): String = plainTextOf(content, users.value, channels.value, customEmoji.value)
 
+    /**
+     * 発言を短く見せるときの文 (通知・返信の引用・「通知」の一覧など。D-170)。本文があれば [plainText]、
+     * 添付だけならホームの行と同じ「[画像]」など、どちらも無ければ [NO_BODY]
+     */
+    fun summaryOf(m: Message): String = if (m.content.isNotBlank()) plainText(m.content) else attachmentLabel(m.files) ?: NO_BODY
+
     /** 範囲を選んでコピーするときの、画面で見えている形の文 (D-163) */
     fun visibleText(content: String): String = VisibleText.of(content, users.value, channels.value, customEmoji.value)
 
@@ -1510,14 +1516,25 @@ class ChatStore(
             val text = when {
                 m.content.isNotBlank() -> plainTextOf(MessageParser.MESSAGE_LINK.replace(m.content, "[リンク]"), users, channels, customEmoji)
                     .replace(WHITESPACE, " ").trim()
-                m.files.isEmpty() -> ""
-                m.files.size == 1 -> m.files[0].let { if (it.isImage) "[画像]" else "[ファイル] ${it.actualFileName}" }
-                m.files.all { it.isImage } -> "[画像 ${m.files.size} 件]"
-                else -> "[ファイル ${m.files.size} 件]"
+                else -> attachmentLabel(m.files).orEmpty()
             }
             val sender = if (m.userId == myId) "あなた" else users[m.userId]?.displayName
             return LastPreview(sender, text, m.createdAt)
         }
+
+        /** 添付だけの発言を言葉にする: 「[画像]」「[ファイル] 名前」「[画像 3 件]」「[ファイル 3 件]」。添付が無ければ null */
+        fun attachmentLabel(files: List<FileAttached>): String? = when {
+            files.isEmpty() -> null
+            files.size == 1 -> files[0].let { if (it.isImage) "[画像]" else "[ファイル] ${it.actualFileName}" }
+            files.all { it.isImage } -> "[画像 ${files.size} 件]"
+            else -> "[ファイル ${files.size} 件]"
+        }
+
+        /**
+         * 本文が空で、添付も分からないときの文 (D-170)。添付の情報が間に合わなかったのか、添付が消されたのかは
+         * 分からないので、「添付」とは言わない
+         */
+        const val NO_BODY = "(本文なし)"
 
         private val WHITESPACE = Regex("""\s+""")
     }
