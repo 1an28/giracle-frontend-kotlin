@@ -84,7 +84,7 @@ private fun download(ctx: Context, graph: AppGraph, f: FileAttached) {
             .setTitle(f.actualFileName)
             .setMimeType(f.type)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, f.actualFileName.replace('/', '_'))
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, ShareFiles.localName(f))
         graph.prefs.token?.let { req.addRequestHeader("Cookie", "token=$it") }
         ctx.getSystemService(DownloadManager::class.java).enqueue(req)
         ctx.toast("ダウンロードを開始しました")

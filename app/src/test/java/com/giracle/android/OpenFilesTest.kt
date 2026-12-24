@@ -79,8 +79,7 @@ class OpenFilesTest {
     private val apk = FileAttached(id = "f3", actualFileName = "app.apk", type = "application/octet-stream", size = 200_000)
 
     @Before fun setUp() {
-        // FileProvider は置き場所を static に覚える。テストごとにキャッシュの場所が変わるので忘れさせる
-        androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.let { (it.get(null) as MutableMap<*, *>).clear() }
+        forgetFileProviderRoots()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.url.encodedPath
@@ -101,6 +100,7 @@ class OpenFilesTest {
     @After fun tearDown() {
         rule.runOnUiThread { graph.openFiles.cancel() }
         server.close()
+        forgetFileProviderRoots()
     }
 
     private fun show(vararg files: FileAttached) {
