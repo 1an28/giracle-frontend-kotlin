@@ -2,4 +2,6 @@
 <!-- 添付を他のアプリへ共有するときに渡すファイルの置き場 (#50。ShareFiles) -->
 <paths>
     <cache-path name="shared" path="shared/" />
+    <!-- 添付をほかのアプリで開くとき (D-181。OpenFiles) -->
+    <cache-path name="opened" path="opened/" />
 </paths>

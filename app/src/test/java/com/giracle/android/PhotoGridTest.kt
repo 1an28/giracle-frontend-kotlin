@@ -97,7 +97,7 @@ class PhotoGridTest {
         }.build())
         val cb = MessageCallbacks(
             onLongPress = {}, onUserClick = {}, onChannelClick = {}, onMessageLink = { _, _ -> }, onToggleReaction = { _, _ -> }, onReactionLongPress = { _, _ -> },
-            onImageClick = { opened += it.id }, onFileDownload = { downloaded += it.id }, onExpand = { _, _, _ -> },
+            onImageClick = { opened += it.id }, onFileOpen = {}, onFileDownload = { downloaded += it.id }, onExpand = { _, _, _ -> },
         )
         val m = Message(id = "m", channelId = "c", userId = "u", content = "写真です", createdAt = "2026-12-24T00:00:00.000Z", files = files)
         rule.setContent {

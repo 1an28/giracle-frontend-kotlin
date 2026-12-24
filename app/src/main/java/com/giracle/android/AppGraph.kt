@@ -111,6 +111,9 @@ class AppGraph(context: Context) {
         enabledSetting = { prefs.settings.value.checkUpdates },
     )
 
+    /** 添付のファイルをほかのアプリで開く (D-181) */
+    val openFiles = com.giracle.android.ui.common.OpenFiles(this)
+
     /** 電波が無くて送れなかったメッセージ (#30、D-029) */
     val outbox = com.giracle.android.data.Outbox(File(appContext.filesDir, "outbox.json"))
 
@@ -446,6 +449,10 @@ class AppGraph(context: Context) {
         com.giracle.android.ui.ChannelShortcuts.clear(appContext)
         snapshotToSave.value = null
         snapshotFile.delete()
+        scope.launch(Dispatchers.IO) {
+            com.giracle.android.ui.common.OpenFiles.clear(appContext)
+            com.giracle.android.ui.common.ShareFiles.clear(appContext)
+        }
         // 状態を捨てて作り直す
         _store.value = newStore()
         sessionLoadStarted = false

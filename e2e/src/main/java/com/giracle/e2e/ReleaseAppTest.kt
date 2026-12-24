@@ -567,6 +567,32 @@ class ReleaseAppTest {
         Log.i(TAG, "E2E-RESULT save_test=done api=$api")
     }
 
+    /** 添付のファイルを押すと、ほかのアプリで開く。開けるアプリが無ければ「ダウンロード」へ保存する (D-181) */
+    @Test fun opensAttachment() {
+        val api = android.os.Build.VERSION.SDK_INT
+        // サーバーが受け取る種類のうち、エミュレータに開けるアプリが無さそうなものを使う
+        val bytes = ByteArray(300_000) { 'a'.code.toByte() }
+        val openId = bob.upload(channelId, "open-$suffix.7z", OpenedFileActivity.TYPE, bytes)
+        bob.send(channelId, "開けるもの $suffix", listOf(openId))
+        val other = "none-$suffix.bz2"
+        val otherId = bob.upload(channelId, other, "application/x-bzip2", bytes)
+        bob.send(channelId, "開けないもの $suffix", listOf(otherId))
+
+        freshLogin()
+        findScrolling(res("home.channel:$channelId"), "確認用チャンネル").click()
+        wait(res("channel.file:$openId"), 20_000, "ファイルの行").click()
+        val text = wait(By.textStartsWith(OpenedFileActivity.PREFIX), 20_000, "開いた先のアプリ").text
+        shot("opened")
+        assertEquals("${OpenedFileActivity.PREFIX} size=${bytes.size} type=${OpenedFileActivity.TYPE}", text)
+        device.pressBack()
+        wait(res("screen.channel"), 10_000, "戻ったチャンネル画面")
+
+        val fallback = if (api > 28) save("unopenable", other, bytes.size) { wait(res("channel.file:$otherId"), 10_000, "開けないファイルの行").click() } else true
+        downloaded(other).forEach { shell("rm -f $it") }
+        assertTrue("開けるアプリが無いとき、保存されない", fallback)
+        Log.i(TAG, "E2E-RESULT open_test=done api=$api")
+    }
+
     /** [action] をして、アプリが出した知らせ (トースト) の文字を返す。出なければ null */
     private fun toastOf(action: () -> Unit): String? {
         var toast: String? = null

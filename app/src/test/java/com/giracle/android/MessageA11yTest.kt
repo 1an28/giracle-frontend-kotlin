@@ -75,7 +75,7 @@ class MessageA11yTest {
         val st = store()
         val cb = MessageCallbacks(
             onLongPress = { longPressed++ }, onUserClick = {}, onChannelClick = {}, onMessageLink = { _, _ -> },
-            onToggleReaction = { _, _ -> }, onReactionLongPress = { _, _ -> }, onImageClick = {}, onFileDownload = {}, onExpand = { _, _, _ -> },
+            onToggleReaction = { _, _ -> }, onReactionLongPress = { _, _ -> }, onImageClick = {}, onFileOpen = {}, onFileDownload = {}, onExpand = { _, _, _ -> },
             onSwipeReply = if (swipe) { _ -> replied++ } else null,
             onPickReaction = if (pick) { _ -> picked++ } else null,
         )
