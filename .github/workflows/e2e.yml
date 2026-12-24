@@ -27,10 +27,14 @@ on:
         description: "システムイメージの種類 (google_apis / google_apis_ps16k など)"
         required: false
         default: "google_apis"
+      test:
+        description: "これだけを流す (ReleaseAppTest のテストの名前。例: savesAttachments)。古い Android で 1 つだけ見るとき (D-180)。空なら全部"
+        required: false
+        default: ""
 
 concurrency:
   # 手動実行で API を変えた回どうしが打ち消し合わないよう、入力も入れる
-  group: e2e-${{ github.ref }}-${{ inputs.api }}-${{ inputs.target }}
+  group: e2e-${{ github.ref }}-${{ inputs.api }}-${{ inputs.target }}-${{ inputs.test }}
   cancel-in-progress: true
 
 jobs:
@@ -52,19 +56,21 @@ jobs:
       # 署名は e2e-run.sh が 2 つの APK を同じ使い捨ての鍵で署名し直してそろえる
       - name: Pick the previous release
         id: prev
+        if: ${{ !inputs.test }}
         run: |
           tag=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
           echo "前の版: $tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Restore previous release APK
         id: prev-cache
+        if: ${{ !inputs.test }}
         uses: actions/cache/restore@v6
         with:
           path: prev-apk/
           key: e2e-prev-${{ steps.prev.outputs.tag }}-v2
       # 作れなくても止めない (ほかの確認は動かす)。e2e-run.sh が、前の版の APK が無いことを失敗にする
       - name: Build previous release APK
-        if: steps.prev-cache.outputs.cache-hit != 'true'
+        if: ${{ !inputs.test && steps.prev-cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         run: .github/scripts/e2e-build-prev.sh "${{ steps.prev.outputs.tag }}"
       # e2e が失敗しても残す (actions/cache の後片付けは、ジョブが通ったときしか保存しない)
@@ -88,7 +94,8 @@ jobs:
       - name: Run e2e
         timeout-minutes: 20
         env:
-          PREV_APK: prev-apk/app-release.apk
+          PREV_APK: ${{ !inputs.test && 'prev-apk/app-release.apk' || '' }}
+          ONLY_TEST: ${{ inputs.test }}
         run: .github/scripts/e2e-run.sh
       - uses: actions/upload-artifact@v7
         if: always()

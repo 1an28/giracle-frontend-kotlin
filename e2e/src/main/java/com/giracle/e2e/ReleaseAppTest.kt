@@ -492,6 +492,57 @@ class ReleaseAppTest {
     }
 
     /**
+     * 添付のファイルと写真を「ダウンロード」へ保存できる (D-180)。ファイルが端末に置かれ、中身の大きさが合うところまで見る。
+     * Android 9 以前は保存に許可が要るので、API 26・28 でも流す (e2e.yml の手動実行の api と test)
+     */
+    @Test fun savesAttachments() {
+        val api = android.os.Build.VERSION.SDK_INT
+        val txt = "save-$suffix.txt"
+        val png = "save-$suffix.png"
+        val txtBytes = ByteArray(5_000) { 'a'.code.toByte() }
+        val pngBytes = java.io.ByteArrayOutputStream().also {
+            android.graphics.Bitmap.createBitmap(320, 240, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLUE) }
+                .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        val txtId = bob.upload(channelId, txt, "text/plain", txtBytes)
+        bob.send(channelId, "文書 $suffix", listOf(txtId))
+        val pngId = bob.upload(channelId, png, "image/png", pngBytes)
+        bob.send(channelId, "写真 $suffix", listOf(pngId))
+
+        freshLogin()
+        findScrolling(res("home.channel:$channelId"), "確認用チャンネル").click()
+        wait(res("channel.image_loaded:$pngId"), 20_000, "写真")
+
+        val file = save("file", txt, txtBytes.size) { wait(By.desc("ダウンロード"), 5_000, "ダウンロードのボタン").click() }
+        wait(res("channel.image_loaded:$pngId"), 5_000, "写真").click()
+        val photo = save("photo", png, pngBytes.size) { wait(By.desc("保存"), 5_000, "写真の保存のボタン").click() }
+        shell("rm -f /sdcard/Download/$txt /sdcard/Download/$png")
+        assertTrue("保存できない (API $api): file=$file photo=$photo", file && photo)
+        Log.i(TAG, "E2E-RESULT save_test=done api=$api")
+    }
+
+    /** [press] で保存を始め、端末の「ダウンロード」に [name] が [size] バイトで置かれたかを返す。出た知らせ (トースト) も記録する */
+    private fun save(kind: String, name: String, size: Int, press: () -> Unit): Boolean {
+        var toast: String? = null
+        runCatching {
+            instr.uiAutomation.executeAndWaitForEvent(
+                { press() },
+                { e ->
+                    val hit = e.eventType == android.view.accessibility.AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+                        e.packageName == pkg && e.className?.contains("Toast") == true
+                    if (hit) toast = e.text.joinToString(" ")
+                    hit
+                },
+                5_000,
+            )
+        }.onFailure { Log.i(TAG, "トーストが出ない: ${it.javaClass.simpleName}: ${it.message}") }
+        shot("save_$kind")
+        val saved = pollUntil(20_000) { shell("stat -c %s /sdcard/Download/$name").trim() == size.toString() }
+        Log.i(TAG, "E2E-RESULT save kind=$kind api=${android.os.Build.VERSION.SDK_INT} saved=$saved toast=$toast")
+        return saved
+    }
+
+    /**
      * よく使う作業 (docs/UI_PRINCIPLES.md の 1 章と 9 章、D-046) の手数と時間を測り、ログに出す。
      * 手数は利用者がする操作 (押す・長押し・すべらせる・戻る) の回数。文字の入力は数えない。
      * 時間は、最後の操作から、終わりの状態の要素が画面に出るまで (エミュレータなので、前の実行との比較だけに使う)。

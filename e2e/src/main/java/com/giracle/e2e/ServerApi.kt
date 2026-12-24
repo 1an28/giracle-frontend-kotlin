@@ -56,8 +56,30 @@ class ServerApi(private val server: String) {
     fun joinChannel(channelId: String) { call("POST", "channel/join", JSONObject().put("channelId", channelId)) }
     fun deleteChannel(channelId: String) { call("DELETE", "channel/delete", JSONObject().put("channelId", channelId)) }
 
-    fun send(channelId: String, text: String) {
-        call("POST", "message/send", JSONObject().put("channelId", channelId).put("message", text).put("fileIds", JSONArray()))
+    fun send(channelId: String, text: String, fileIds: List<String> = emptyList()) {
+        call("POST", "message/send", JSONObject().put("channelId", channelId).put("message", text).put("fileIds", JSONArray(fileIds)))
+    }
+
+    /** 添付をアップロードし、ファイル ID を返す */
+    fun upload(channelId: String, name: String, type: String, bytes: ByteArray): String {
+        val b = "e2e-boundary-${System.nanoTime()}"
+        val c = URL("${server.trimEnd('/')}/api/message/file/upload").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"
+        c.connectTimeout = 10_000
+        c.readTimeout = 20_000
+        c.doOutput = true
+        token?.let { c.setRequestProperty("Cookie", "token=$it") }
+        c.setRequestProperty("Content-Type", "multipart/form-data; boundary=$b")
+        c.outputStream.use {
+            it.write("--$b\r\nContent-Disposition: form-data; name=\"channelId\"\r\n\r\n$channelId\r\n".toByteArray())
+            it.write("--$b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$name\"\r\nContent-Type: $type\r\n\r\n".toByteArray())
+            it.write(bytes)
+            it.write("\r\n--$b--\r\n".toByteArray())
+        }
+        val code = c.responseCode
+        val text = (if (code >= 400) c.errorStream else c.inputStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code >= 400) throw IllegalStateException("upload -> $code: $text")
+        return JSONObject(text).getJSONObject("data").getJSONObject("fileId").getString("id")
     }
 
     /** 新しい順の本文 */
