@@ -107,6 +107,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import okio.BufferedSink
 import okio.ForwardingSink
@@ -120,7 +121,21 @@ class Attachment(val uri: Uri, val name: String, val size: Long) {
     var error by mutableStateOf<String?>(null)
     /** 電波が無くて失敗した (つながったら自動でやり直す。#36) */
     var waitingNetwork by mutableStateOf(false)
+    /** 送る用意はできて、先に選んだ添付が済むのを待っている (D-174) */
+    var queued by mutableStateOf(false)
     var job: Job? = null
+}
+
+/**
+ * 今アップロードが済んだ [a] を、先に済んでいるものの後ろへ動かす (D-174)。サーバーは届いた順に並べるので、
+ * 失敗してやり直した添付は、選んだ位置ではなく後ろに並ぶ。入力欄の並びを、送った後の並びに合わせておく
+ */
+internal fun moveAfterUploaded(list: MutableList<Attachment>, a: Attachment) {
+    val from = list.indexOf(a)
+    val last = list.indexOfLast { it !== a && it.fileId != null }
+    if (from < 0 || last < from) return
+    list.removeAt(from)
+    list.add(last, a)
 }
 
 /**
@@ -195,7 +210,7 @@ object Drafts {
     fun failSend(ctx: android.content.Context, channelId: String, text: String, attachments: List<Attachment>) {
         set(channelId, joinRestored(text, get(ctx, channelId)))
         persist(ctx, channelId)
-        if (attachments.isNotEmpty()) attachmentsOf(channelId).addAll(attachments)
+        if (attachments.isNotEmpty()) attachmentsOf(channelId).addAll(0, attachments) // 本文と同じく前に戻す。先にアップロードしたものなので、順もこれで合う (D-174)
         _restored.tryEmit(Restored(channelId, text))
     }
 
@@ -383,9 +398,13 @@ fun Composer(
 
     // ---- 添付 ----
     // アップロードはアプリの scope で行い、途中でチャンネルを離れても続ける (済んだら、戻ったときに済んだ添付として出る。D-130)。
+    // 送るのは 1 つずつ。サーバーは届いた順に並べて返すので、並行して送ると小さいものが先に並ぶ (#324、D-174)。縮めるのは並行のまま。
     // 外したとき (a.job の取り消し) とログアウト (Drafts.clear) で止める。画面を抱え込まないよう appCtx を使う
     val uploadChannel = channelId
     fun upload(a: Attachment) {
+        // 今送っている・待っているものが全部終わってから送る (成功・失敗・外したのどれでも終わりなので、1 つの失敗で後ろは止まらない)。
+        // 直前の 1 つだけを待つと、それが外されたときに、その前のものを追い越す
+        val before = attachments.mapNotNull { if (it === a) null else it.job?.takeIf(Job::isActive) }
         a.job = graph.scope.launch(Dispatchers.Main.immediate) {
             try {
                 var base = appCtx.uploadFileFrom(a.uri)
@@ -398,9 +417,13 @@ fun Composer(
                     a.error = "ファイルが大きすぎます (上限 ${humanSize(server.messageMaxFileSize)})"
                     return@launch
                 }
+                a.queued = before.any { it.isActive }
+                before.joinAll()
+                a.queued = false
                 val counting = UploadFile(base.name, base.mime, ProgressBody(base.body) { a.progress = it })
                 a.fileId = graph.api.uploadFile(uploadChannel, counting)
                 a.progress = 1f
+                moveAfterUploaded(attachments, a)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -739,7 +762,7 @@ private fun AttachmentChip(a: Attachment, onRemove: () -> Unit) {
         }
         Column(Modifier.weight(1f, fill = false).padding(horizontal = 6.dp, vertical = 4.dp)) {
             Text(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
-            Text(a.error ?: if (a.size >= 0) humanSize(a.size) else "", style = MaterialTheme.typography.labelSmall, color = if (a.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            Text(a.error ?: if (a.queued) "順番待ち" else if (a.size >= 0) humanSize(a.size) else "", style = MaterialTheme.typography.labelSmall, color = if (a.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
         }
         IconButton(onClick = onRemove) { Icon(Icons.Default.Close, "外す", Modifier.size(16.dp)) }
     }
