@@ -15,6 +15,6 @@ class OpenedFileActivity : Activity() {
 
     companion object {
         const val PREFIX = "e2e-opened"
-        const val TYPE = "application/x-giracle-e2e"
+        const val TYPE = "application/x-7z-compressed"
     }
 }
