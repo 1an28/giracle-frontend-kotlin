@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -100,6 +101,23 @@ class KeepScreenStateTest {
     @Volatile private var stored = listOf<Message>()
     @Volatile private var readUntil = ""
     @Volatile private var inbox = "[]"
+    /** 届いた検索の (語, ページ) */
+    private val searches = java.util.concurrent.CopyOnWriteArrayList<Pair<String?, String?>>()
+    @Volatile private var searchDelayMs = 0L
+
+    private fun search(request: RecordedRequest): MockResponse {
+        val word = request.url.queryParameter("content"); val page = request.url.queryParameter("loadIndex")
+        searches += word to page
+        val hits = stored.reversed().filter { word == null || word in it.content }.drop((page!!.toInt() - 1) * 30).take(30)
+        return ok(hits.joinToString(",", "[", "]") { """{"id":"${it.id}","channelId":"c0","userId":"u2","content":"${it.content.replace("\n", " ")}","createdAt":"${it.createdAt}"}""" })
+            .newBuilder().headersDelay(searchDelayMs, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+    }
+    private fun openSearch(word: String) {
+        click(TestTags.HOME_SEARCH)
+        rule.onNodeWithTag(TestTags.SEARCH_INPUT).performTextInput(word); settle()
+    }
+    private fun word() = rule.onNodeWithTag(TestTags.SEARCH_INPUT).fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text
+    private fun list() = rule.onNode(androidx.compose.ui.test.hasScrollToNodeAction() and androidx.compose.ui.test.hasAnyAncestor(hasTestTag(TestTags.SCREEN_SEARCH)))
     /** 返信 (番号 → 返信先の番号) */
     private var quotes = emptyMap<Int, Int>()
 
@@ -134,6 +152,7 @@ class KeepScreenStateTest {
                 "/api/user/info/u1" -> ok("""{"id":"u1","name":"me","ChannelJoin":[$joins]}""")
                 "/api/user/info/u2" -> ok("""{"id":"u2","name":"alice"}""")
                 "/api/message/inbox" -> ok(inbox)
+                "/api/message/search" -> search(request)
                 "/api/server/config", "/api/message/get-new" -> ok("{}")
                 "/api/channel/list" -> ok("[$chs]")
                 "/api/message/read-time/get" -> ok("""[{"channelId":"c0","readTime":"$readUntil"}]""")
@@ -339,6 +358,58 @@ class KeepScreenStateTest {
         rule.mainClock.autoAdvance = true
         assertTrue("一覧が出たこま: ${frames.size}", frames.size >= 3)
         frames.forEach { assertEquals(before, it) }
+    }
+
+    /** 検索: 結果を開いて戻ると、語・読み足した結果・位置が残り、問い合わせ直さない。検索を閉じて開き直したら空から (D-179) */
+    @Test fun searchKeepsWordAndResults() {
+        start()
+        openSearch("発言")
+        waitFor("結果") { exists(TestTags.searchResult("m119")) }
+        list().performScrollToNode(androidx.compose.ui.test.hasText("さらに読み込む")); settle()
+        rule.onNodeWithText("さらに読み込む").performClick(); settle()
+        list().performScrollToNode(hasTestTag(TestTags.searchResult("m70"))); settle()
+        fun y() = rule.onNodeWithTag(TestTags.searchResult("m70")).fetchSemanticsNode().positionInRoot.y
+        val y = y()
+        click(TestTags.searchResult("m70"))
+        waitFor("跳んだ先") { exists(TestTags.message("m70")) }
+        back()
+        assertEquals(y, y(), 0.5f)
+        assertEquals(listOf<Pair<String?, String?>>("発言" to "1", "発言" to "2"), searches.toList())
+        list().performScrollToIndex(0); settle()
+        assertEquals("発言", word())
+        // 続きも読める
+        list().performScrollToNode(androidx.compose.ui.test.hasText("さらに読み込む")); settle()
+        rule.onNodeWithText("さらに読み込む").performClick(); settle()
+        assertEquals("発言" to "3", searches.last())
+        back()
+        click(TestTags.HOME_SEARCH)
+        assertEquals("", word())
+        assertFalse(exists(TestTags.searchResult("m119")))
+    }
+
+    /** 検索が終わる前に離れたら、戻ったときに検索し直す (読み込み中のまま止まらない) */
+    @Test fun unfinishedSearchRunsAgain() {
+        start()
+        searchDelayMs = 60_000
+        openSearch("発言 11")
+        waitFor("検索の問い合わせ") { searches.isNotEmpty() }
+        openC0()
+        searchDelayMs = 0
+        back()
+        waitFor("結果") { exists(TestTags.searchResult("m119")) }
+        assertEquals(2, searches.size)
+    }
+
+    /** 画面が作り直されたら、語は残り、結果は取り直す */
+    @Test fun searchSurvivesRecreation() {
+        val t = StateRestorationTester(rule)
+        start(content = { t.setContent(it) })
+        openSearch("発言 11")
+        waitFor("結果") { exists(TestTags.searchResult("m119")) }
+        t.emulateSavedInstanceStateRestore()
+        waitFor("結果") { exists(TestTags.searchResult("m119")) }
+        assertEquals("発言 11", word())
+        assertEquals(2, searches.size)
     }
 
     /** 通知は、並べ方 (チャンネル別) と位置の両方が残る */

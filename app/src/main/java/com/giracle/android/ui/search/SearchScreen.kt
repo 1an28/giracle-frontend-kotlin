@@ -42,6 +42,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.data.model.Message
 import com.giracle.android.ui.LocalNavigator
@@ -59,6 +64,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** 打つのを止めてから検索を走らせるまでの待ち (D-098)。打つたびにサーバーへ問い合わせない */
@@ -79,29 +85,14 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val channels by store.channels.collectAsStateWithLifecycle()
-    var input by remember { mutableStateOf(TextFieldValue("")) }
-    var channelId by remember { mutableStateOf(initialChannel) }
-    var userId by remember { mutableStateOf(initialUser) }
-    var hasUrl by remember { mutableStateOf(false) }
-    var hasFile by remember { mutableStateOf(false) }
-    var asc by remember { mutableStateOf(false) }
-    val results = remember { mutableStateListOf<Message>() }
-    var page by remember { mutableStateOf(1) }
-    var end by remember { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    // 結果を開いて戻ったときに、語と結果を残す (D-179)。プロセスが終わって戻ったときは、条件だけを保存から戻して検索し直す
+    val s = rememberSaveable(saver = SearchState.saver(nav::keepForCurrent)) { nav.keepForCurrent { SearchState(SearchQuery("", initialChannel, initialUser, false, false, false)) } }
     var chMenu by remember { mutableStateOf(false) }
-    /** 走っている検索。新しい条件で検索し直すときは、古いものを止めて結果が混ざらないようにする (D-098) */
-    var job by remember { mutableStateOf<Job?>(null) }
-    /** 最後に (1 ページ目から) 検索した条件。同じ条件で検索し直さないため */
-    var lastQuery by remember { mutableStateOf<SearchQuery?>(null) }
     val focus = remember { FocusRequester() }
 
-    fun query() = SearchQuery(input.text, channelId, userId, hasUrl, hasFile, asc)
-
-    fun run(reset: Boolean) {
+    fun run(reset: Boolean) = with(s) {
         // 続きの読み込みは、走っている検索があれば重ねない。検索し直しは、走っているものを止めて新しい条件で始める
-        if (!reset && busy) return
+        if (!reset && busy) return@with
         job?.cancel()
         busy = true; error = null
         val p = if (reset) 1 else page + 1
@@ -121,12 +112,14 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
                 val shown = results.mapTo(HashSet()) { it.id }
                 results.addAll(r.filter { it.id !in shown })
                 page = p
+                if (reset) doneQuery = q
                 end = r.isEmpty()
                 r.forEach { store.ensureUser(it.userId) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (current()) error = e.userMessage()
+                // 画面を離れて止まったときは、失敗として残さない
+                if (current() && isActive) error = e.userMessage()
             } finally {
                 if (current()) busy = false
             }
@@ -134,23 +127,28 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
         job = self
         self.start()
     }
-    // ホームから開いたときは、すぐ打てるように入力欄にフォーカスを置く (キーボードが出る)。
-    // チャンネル・送信者を指定して開いたときは、結果を先に見せたいので、キーボードで隠さない (D-098)
-    var wantsFocus by remember { mutableStateOf(initialChannel == null && initialUser == null) }
-    LaunchedEffect(Unit) { if (initialChannel != null || initialUser != null) run(true) }
+    // チャンネル・送信者を指定して開いたとき。戻ってきたときは、離れて途中で止まった検索か、保存から戻した条件だけを検索し直す (D-179)
+    LaunchedEffect(Unit) {
+        // 離れる前の未確定の印が残っていると、語を変えるまで検索が走らない
+        s.input = s.input.copy(composition = null)
+        // 始めた直後 (本体が動き出す前) に離れると、finally が走らず「読み込み中」のまま残る
+        if (s.job?.isActive != true) s.busy = false
+        val q = s.query()
+        if (q != s.doneQuery && shouldAutoSearch(q.content, false, q.channelId, q.userId)) run(true)
+    }
     // 語・条件が変わったら、打つのを止めて SEARCH_DEBOUNCE_MS たってから検索し直す (D-098)。最初の値 (開いたとき) では走らせない
     LaunchedEffect(Unit) {
-        snapshotFlow { query() to (input.composition != null) }
+        snapshotFlow { s.query() to (s.input.composition != null) }
             .drop(1)
             .collectLatest { (q, composing) ->
                 if (!shouldAutoSearch(q.content, composing, q.channelId, q.userId)) return@collectLatest
                 delay(SEARCH_DEBOUNCE_MS)
                 // 検索キー・検索ボタンで既にこの条件を検索していれば、もう一度は送らない
-                if (q != lastQuery) run(true)
+                if (q != s.lastQuery) run(true)
             }
     }
 
-    SubScreen("検索") { pad ->
+    with(s) { SubScreen("検索") { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
             item {
                 Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -189,6 +187,43 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
                 else if (results.isEmpty() && page >= 1 && !end) Unit
             }
         }
+    } }
+}
+
+/** 検索の画面の状態。上に別の画面を重ねている間も残す (D-179) */
+@Stable
+private class SearchState(q: SearchQuery) {
+    var input by mutableStateOf(TextFieldValue(q.content, TextRange(q.content.length)))
+    var channelId by mutableStateOf(q.channelId)
+    var userId by mutableStateOf(q.userId)
+    var hasUrl by mutableStateOf(q.hasUrl)
+    var hasFile by mutableStateOf(q.hasFile)
+    var asc by mutableStateOf(q.asc)
+    val results = mutableStateListOf<Message>()
+    var page by mutableIntStateOf(1)
+    var end by mutableStateOf(true)
+    var busy by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    /** 走っている検索。新しい条件で検索し直すときは、古いものを止めて結果が混ざらないようにする (D-098) */
+    var job by mutableStateOf<Job?>(null)
+    /** 最後に (1 ページ目から) 検索した条件。同じ条件で検索し直さないため */
+    var lastQuery by mutableStateOf<SearchQuery?>(null)
+    /** 結果が出ている条件。[lastQuery] と違えば、検索が途中で止まったか失敗した */
+    var doneQuery: SearchQuery? = null
+    /**
+     * ホームから開いたときは、すぐ打てるように入力欄にフォーカスを置く (キーボードが出る)。
+     * チャンネル・送信者を指定して開いたときと、戻ってきたときは、結果を先に見せたいので、キーボードで隠さない (D-098)
+     */
+    var wantsFocus by mutableStateOf(q.content.isEmpty() && q.channelId == null && q.userId == null)
+
+    fun query() = SearchQuery(input.text, channelId, userId, hasUrl, hasFile, asc)
+
+    companion object {
+        /** 保存するのは条件だけ (結果は大きいので [keep] でメモリに持つ) */
+        fun saver(keep: (() -> SearchState) -> SearchState) = Saver<SearchState, ArrayList<Any?>>(
+            save = { with(it.query()) { arrayListOf(content, channelId, userId, hasUrl, hasFile, asc) } },
+            restore = { v -> keep { SearchState(SearchQuery(v[0] as String, v[1] as String?, v[2] as String?, v[3] as Boolean, v[4] as Boolean, v[5] as Boolean)) } },
+        )
     }
 }
 

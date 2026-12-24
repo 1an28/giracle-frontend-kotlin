@@ -44,9 +44,22 @@ class Navigator {
     /** そのチャンネルが履歴に残っているか (上に別の画面を重ねただけで、戻ってくるか) */
     fun holdsChannel(channelId: String): Boolean = stack.any { it is Screen.Channel && it.channelId == channelId }
 
+    private val kept = HashMap<String, Any>()
+
+    /**
+     * いま出ている画面の状態のうち、保存 (Bundle) には大きすぎるもの (検索の結果など) を、履歴にある間だけメモリに持つ (D-179)。
+     * プロセスが終わると消えるので、画面の側で作り直せるようにしておく
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> keepForCurrent(create: () -> T): T = kept.getOrPut(currentKey, create) as T
+
     private fun removeAt(index: Int) {
         val key = stateKey(index)
-        val s = stack.removeAt(index)
+        dropped(key, stack.removeAt(index))
+    }
+
+    private fun dropped(key: String, s: Screen) {
+        kept.remove(key)
         onDropped(key, s)
     }
 
@@ -69,7 +82,7 @@ class Navigator {
         // 同じチャンネルの中で跳ぶだけなら、画面はそのまま続くので捨てない
         val left = if (top.channelId != channelId) currentKey else null
         stack[stack.lastIndex] = target
-        if (left != null) onDropped(left, top)
+        if (left != null) dropped(left, top)
     }
 
     fun pop(): Boolean {
