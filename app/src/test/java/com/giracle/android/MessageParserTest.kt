@@ -27,6 +27,13 @@ class MessageParserTest {
         )
     }
 
+    /** 前後が日本語でも URL だけを拾う (D-169)。端末の正規表現 (ICU) では意味が違うことがあるので、同じことを e2e でも見る */
+    @Test fun urlNextToJapanese() {
+        for ((before, after) in listOf("詳細は" to "を見て", "リンクー" to "、次", "資料" to "。", "「" to "」", "（" to "）", "→" to "　次"))
+            assertEquals(listOf(Segment.Text(before), Segment.Link("https://example.com/a?b=1"), Segment.Text(after)), MessageParser.parse("${before}https://example.com/a?b=1$after"))
+        for (s in listOf("abchttps://example.com", "1https://example.com", "_https://example.com")) assertEquals(listOf(Segment.Text(s)), MessageParser.parse(s))
+    }
+
     @Test fun emoji() {
         // Web 版の emojiPattern と同じ: `:<code>`。コードは英数字と `_+-` (D-095)
         assertEquals(
