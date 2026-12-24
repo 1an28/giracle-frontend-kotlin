@@ -536,7 +536,9 @@ class ReleaseAppTest {
 
         if (old) {
             // 「今後表示しない」で断ると、確認画面はもう出ない。設定を開く案内を出す
-            shell("pm revoke $pkg android.permission.WRITE_EXTERNAL_STORAGE") // アプリは止められる
+            // 読み取り (一緒に許可される) が残っていると、同じ組なので尋ねずに許可される。取り消すとアプリは止められる
+            shell("pm revoke $pkg android.permission.READ_EXTERNAL_STORAGE")
+            shell("pm revoke $pkg android.permission.WRITE_EXTERNAL_STORAGE")
             launch()
             wait(res("channel.image_loaded:$pngId"), 20_000, "起動し直した後の写真")
             pressFile()
