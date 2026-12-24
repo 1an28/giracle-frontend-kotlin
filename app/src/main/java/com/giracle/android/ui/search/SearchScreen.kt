@@ -37,9 +37,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Stable
@@ -178,13 +185,15 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
                 }
             }
             items(results, key = { it.id }) { m ->
-                ResultRow(m, channels.firstOrNull { it.id == m.channelId }?.name) { nav.openChannel(m.channelId, m.id) }
+                ResultRow(m, channels.firstOrNull { it.id == m.channelId }?.name, doneQuery?.content.orEmpty()) { nav.openChannel(m.channelId, m.id) }
                 HorizontalDivider()
             }
             item {
                 if (busy) CircularProgressIndicator(Modifier.padding(16.dp))
                 else if (results.isNotEmpty() && !end) TextButton(onClick = { run(false) }, modifier = Modifier.fillMaxWidth()) { Text("さらに読み込む") }
-                else if (results.isEmpty() && page >= 1 && !end) Unit
+                // 今の条件で検索し終えて 0 件のときだけ (検索の前・失敗・打ちかけの語では出さない)
+                else if (results.isEmpty() && error == null && doneQuery == query()) Text("見つかりませんでした", Modifier.fillMaxWidth().padding(24.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             }
         }
     } }
@@ -209,7 +218,7 @@ private class SearchState(q: SearchQuery) {
     /** 最後に (1 ページ目から) 検索した条件。同じ条件で検索し直さないため */
     var lastQuery by mutableStateOf<SearchQuery?>(null)
     /** 結果が出ている条件。[lastQuery] と違えば、検索が途中で止まったか失敗した */
-    var doneQuery: SearchQuery? = null
+    var doneQuery by mutableStateOf<SearchQuery?>(null)
     /**
      * ホームから開いたときは、すぐ打てるように入力欄にフォーカスを置く (キーボードが出る)。
      * チャンネル・送信者を指定して開いたときと、戻ってきたときは、結果を先に見せたいので、キーボードで隠さない (D-098)
@@ -230,8 +239,9 @@ private class SearchState(q: SearchQuery) {
 /** 検索の条件 (同じ条件か比べるため) */
 private data class SearchQuery(val content: String, val channelId: String?, val userId: String?, val hasUrl: Boolean, val hasFile: Boolean, val asc: Boolean)
 
+/** [word] は、この結果を出した検索の語 */
 @Composable
-private fun ResultRow(m: Message, channelName: String?, onClick: () -> Unit) {
+private fun ResultRow(m: Message, channelName: String?, word: String, onClick: () -> Unit) {
     val store = LocalStore.current
     val u = rememberUser(m.userId)
     Row(Modifier.fillMaxWidth().testTag(TestTags.searchResult(m.id)).clickable(onClick = onClick).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
@@ -241,7 +251,17 @@ private fun ResultRow(m: Message, channelName: String?, onClick: () -> Unit) {
                 Text(u?.name ?: "…", fontWeight = FontWeight.Bold)
                 Text("#${channelName ?: "?"} ・ ${friendlyTime(m.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (m.content.isNotBlank()) Text(store.plainText(m.content), maxLines = 4, overflow = TextOverflow.Ellipsis)
+            if (m.content.isNotBlank()) {
+                val text = store.plainText(m.content)
+                val fontScale = LocalDensity.current.fontScale
+                // 色だけに頼らず、太字でも示す。1 つの Text のままなので、読み上げは途切れない
+                val mark = SpanStyle(MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold, background = MaterialTheme.colorScheme.primaryContainer)
+                val shown = remember(text, word, fontScale, mark) {
+                    val s = searchSnippet(text, word, fontScale)
+                    AnnotatedString(s.text, s.hits.map { AnnotatedString.Range(mark, it.first, it.last + 1) })
+                }
+                Text(shown, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
             if (m.files.isNotEmpty()) Text("添付 ${m.files.size} 件", style = MaterialTheme.typography.labelSmall)
         }
     }

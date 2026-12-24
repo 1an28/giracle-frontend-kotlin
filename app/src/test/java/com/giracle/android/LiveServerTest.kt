@@ -2,6 +2,7 @@ package com.giracle.android
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.giracle.android.ui.search.searchSnippet
 import com.giracle.android.data.AvatarFreshness
 import com.giracle.android.data.ChatStore
 import com.giracle.android.data.Prefs
@@ -142,6 +143,13 @@ class LiveServerTest {
 
         // 検索・ユーザー一覧・ミュート・通知設定・セッション
         assertTrue(a.api.search("返信", ch, null, null, null, 1, "desc").any { it.content == "返信です" })
+        // 結果の行に付ける印が、サーバーの当たり判定と食い違わない (D-184)。語を分けない・英字だけ大文字小文字を区別しない・全角と半角は別・記号はそのまま
+        val texts = listOf("Meeting NOTES", "meeting and notes", "ＡＢＣ", "ａｂｃ", "abc", "ÉCOLE", "école", "カタカナ", "ｶﾀｶﾅ", "100%", "100 円", "a_b", "a\\b", "か\u3099")
+        val sent = texts.map { a.api.send(ch, it, emptyList(), null).id }
+        for (word in listOf("meeting notes", "notes", "ABC", "ＡＢＣ", "ａｂｃ", "école", "ÉCOLE", "カタカナ", "ｶﾀ", "0%", "a_", "\\", "が", "か")) {
+            val byServer = a.api.search(word, ch, null, null, null, 1, "desc").map { it.id }.toSet()
+            assertEquals("「$word」", texts.filterIndexed { i, _ -> sent[i] in byServer }, texts.filter { searchSnippet(it, word).hits.isNotEmpty() })
+        }
         assertTrue(a.api.userList(username = "bob$suffix").any { it.id == bId })
         a.store.setMuted(ch, true); assertTrue(a.api.mutedChannels().any { it.channelId == ch }); a.store.setMuted(ch, false)
         assertEquals("all", a.api.updateNotificationConfig(true, "all").mode)
