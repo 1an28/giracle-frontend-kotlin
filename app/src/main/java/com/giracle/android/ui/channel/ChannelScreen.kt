@@ -1,9 +1,6 @@
 package com.giracle.android.ui.channel
 
-import android.app.DownloadManager
 import android.content.ClipData
-import android.content.Context
-import android.os.Environment
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -90,7 +87,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -114,6 +110,7 @@ import com.giracle.android.ui.common.Avatar
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.fullTime
+import com.giracle.android.ui.common.rememberFileSaver
 import com.giracle.android.ui.common.rememberUser
 import com.giracle.android.ui.common.toast
 import com.giracle.android.ui.common.userMessage
@@ -213,6 +210,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             android.util.Log.i("ChannelScreen", "refreshHasPins failed: ${e.message}")
         }
     }
+
+    val saveFile = rememberFileSaver()
 
     // 添付を他のアプリへ共有する (#50)。取ってくる間に画面を離れても続ける
     fun shareFiles(files: List<FileAttached>) {
@@ -532,7 +531,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             onToggleReaction = { m, code -> scope.launch { runCatching { store.toggleReaction(m, code) }.onFailure { ctx.toast(it.userMessage()) } } },
             onReactionLongPress = { m, code -> whoReacted = m to code },
             onImageClick = { viewing = it },
-            onFileDownload = { f -> download(ctx, graph.api.fileUrl(f.id), f, graph.prefs.token) },
+            onFileDownload = { saveFile(it) },
             onExpand = { m, open, grow ->
                 openedLong = if (open) openedLong + m.id else openedLong - m.id
                 // 一覧は下端を基準に並ぶので、行が伸びると続きではなく終わりが見える。伸びる分だけ同時にずらし、読んでいた行をその場に残す。
@@ -746,7 +745,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     selectText?.let { SelectTextDialog(it) { selectText = null } }
     whoReacted?.let { (m, code) -> WhoReactedDialog(m, code, onUser = { userSheet = it; whoReacted = null }) { whoReacted = null } }
     viewing?.let { f ->
-        ImageViewer(f, graph.api.fileUrl(f.id), onDismiss = { viewing = null }, onSave = { download(ctx, graph.api.fileUrl(f.id), f, graph.prefs.token) }, onShare = { shareFiles(listOf(f)) })
+        ImageViewer(f, graph.api.fileUrl(f.id), onDismiss = { viewing = null }, onSave = { saveFile(f) }, onShare = { shareFiles(listOf(f)) })
     }
     userSheet?.let { UserSheet(it) { userSheet = null } }
     if (showPins) PinsSheet(channelId, onJump = { id -> showPins = false; scope.launch { jump(id) } }, onDismiss = { showPins = false })
@@ -947,22 +946,6 @@ fun ImageViewer(f: FileAttached, url: String, onDismiss: () -> Unit, onSave: () 
                 IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "閉じる", tint = Color.White) }
             }
         }
-    }
-}
-
-/** 添付ファイルを端末の「ダウンロード」へ保存する。認証 Cookie を付けて DownloadManager に任せる */
-fun download(ctx: Context, url: String, f: FileAttached, token: String?) {
-    try {
-        val req = DownloadManager.Request(url.toUri())
-            .setTitle(f.actualFileName)
-            .setMimeType(f.type)
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, f.actualFileName.replace('/', '_'))
-        if (token != null) req.addRequestHeader("Cookie", "token=$token")
-        ctx.getSystemService(DownloadManager::class.java).enqueue(req)
-        ctx.toast("ダウンロードを開始しました")
-    } catch (e: Exception) {
-        ctx.toast("ダウンロードできません: ${e.message}")
     }
 }
 

@@ -513,32 +513,81 @@ class ReleaseAppTest {
         findScrolling(res("home.channel:$channelId"), "確認用チャンネル").click()
         wait(res("channel.image_loaded:$pngId"), 20_000, "写真")
 
-        val file = save("file", txt, txtBytes.size) { wait(By.desc("ダウンロード"), 5_000, "ダウンロードのボタン").click() }
+        val pressFile = { wait(By.desc("ダウンロード"), 5_000, "ダウンロードのボタン").click() }
+        val storage = shell("dumpsys package $pkg").lines().map { it.trim() }.filter { "EXTERNAL_STORAGE" in it }.distinct()
+        Log.i(TAG, "E2E-RESULT save_permission api=$api $storage")
+        val old = api <= 28
+        if (old) {
+            // 断ると保存せずに知らせ、もう一度押すとまた尋ねる
+            val toast = toastOf { pressFile(); wait(DENY_BUTTON, 10_000, "保存の許可の確認画面"); shot("save_permission"); clickAllowSettled(DENY_BUTTON) }
+            assertEquals("断ったときの知らせ", "許可が無いので、保存しませんでした", toast)
+            pressFile()
+            wait(ALLOW_BUTTON, 10_000, "2 回目の保存の許可の確認画面")
+        } else {
+            assertTrue("Android 10 以降で、ストレージの許可を求めている: $storage", storage.isEmpty())
+        }
+        // 許可すると、押し直さなくても保存が始まる
+        val file = save("file", txt, txtBytes.size) { if (old) clickAllowSettled() else pressFile() }
+        // 写真は、サーバーが作り直すので大きさは比べない
         wait(res("channel.image_loaded:$pngId"), 5_000, "写真").click()
-        val photo = save("photo", png, pngBytes.size) { wait(By.desc("保存"), 5_000, "写真の保存のボタン").click() }
+        val photo = save("photo", png, null) { wait(By.desc("保存"), 5_000, "写真の保存のボタン").click() }
         shell("rm -f /sdcard/Download/$txt /sdcard/Download/$png")
         assertTrue("保存できない (API $api): file=$file photo=$photo", file && photo)
+
+        if (old) {
+            // 「今後表示しない」で断ると、確認画面はもう出ない。設定を開く案内を出す
+            shell("pm revoke $pkg android.permission.WRITE_EXTERNAL_STORAGE") // アプリは止められる
+            launch()
+            wait(res("channel.image_loaded:$pngId"), 20_000, "起動し直した後の写真")
+            pressFile()
+            wait(DENY_BUTTON, 10_000, "取り消した後の許可の確認画面")
+            if (device.findObject(DO_NOT_ASK) == null) {
+                clickAllowSettled(DENY_BUTTON)
+                pressFile()
+            }
+            wait(DO_NOT_ASK, 10_000, "「今後表示しない」").click()
+            clickAllowSettled(DENY_BUTTON)
+            wait(By.text("設定を開く"), 10_000, "設定を開く案内")
+            shot("save_refused")
+            wait(By.text("閉じる"), 5_000, "案内を閉じるボタン").click()
+            pressFile()
+            wait(By.text("設定を開く"), 10_000, "もう一度押したときの案内").click()
+            if (!pollUntil(10_000) { device.currentPackageName == "com.android.settings" }) fail("アプリの設定が開かない: ${device.currentPackageName}")
+            shot("save_settings")
+        }
         Log.i(TAG, "E2E-RESULT save_test=done api=$api")
     }
 
-    /** [press] で保存を始め、端末の「ダウンロード」に [name] が [size] バイトで置かれたかを返す。出た知らせ (トースト) も記録する */
-    private fun save(kind: String, name: String, size: Int, press: () -> Unit): Boolean {
+    /** [action] をして、アプリが出した知らせ (トースト) の文字を返す。出なければ null */
+    private fun toastOf(action: () -> Unit): String? {
         var toast: String? = null
+        var failure: Throwable? = null
         runCatching {
             instr.uiAutomation.executeAndWaitForEvent(
-                { press() },
+                { runCatching(action).onFailure { failure = it } },
                 { e ->
                     val hit = e.eventType == android.view.accessibility.AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
                         e.packageName == pkg && e.className?.contains("Toast") == true
-                    if (hit) toast = e.text.joinToString(" ")
+                    if (hit) toast = e.text.firstOrNull()?.toString()
                     hit
                 },
                 5_000,
             )
         }.onFailure { Log.i(TAG, "トーストが出ない: ${it.javaClass.simpleName}: ${it.message}") }
+        failure?.let { throw it }
+        return toast
+    }
+
+    /** [press] で保存を始め、端末の「ダウンロード」に [name] が置かれたかを返す ([size] があれば大きさも見る)。出た知らせ (トースト) も記録する */
+    private fun save(kind: String, name: String, size: Int?, press: () -> Unit): Boolean {
+        val toast = toastOf(press)
         shot("save_$kind")
-        val saved = pollUntil(20_000) { shell("stat -c %s /sdcard/Download/$name").trim() == size.toString() }
-        Log.i(TAG, "E2E-RESULT save kind=$kind api=${android.os.Build.VERSION.SDK_INT} saved=$saved toast=$toast")
+        var got: Int? = null
+        val saved = pollUntil(20_000) {
+            got = shell("stat -c %s /sdcard/Download/$name").trim().toIntOrNull()
+            if (size == null) (got ?: 0) > 0 else got == size
+        }
+        Log.i(TAG, "E2E-RESULT save kind=$kind api=${android.os.Build.VERSION.SDK_INT} saved=$saved size=$got toast=$toast")
         return saved
     }
 
@@ -1698,6 +1747,8 @@ class ReleaseAppTest {
         private var permClueSeq = 0
         /** アプリの SendTrace のタグ (#70) */
         private const val PERF_TAG = "GiraclePerf"
+        /** 許可の確認画面の「今後表示しない」(Android 9 以前) */
+        private val DO_NOT_ASK: BySelector = By.res(Pattern.compile(".*:id/do_not_ask_checkbox"))
         private val ALLOW_BUTTON: BySelector = By.res(Pattern.compile(".*:id/permission_allow_button"))
         private val DENY_BUTTON: BySelector = By.res(Pattern.compile(".*:id/permission_deny_button"))
         /** 読み込みに失敗したときの画面全体の表示 (ui/Root.kt の LoadError) */
