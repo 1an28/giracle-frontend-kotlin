@@ -129,6 +129,12 @@ class AppGraph(context: Context) {
         scope.launch { outbox.flush(outboxSender, only) }
     }
 
+    /** 送信待ちの 1 件だけを送り、送り終える (か失敗する) まで待つ */
+    suspend fun flushOutboxItem(localId: String) { outbox.flush(outboxSender, localId) }
+
+    /** 添付のアップロードを待っている発言 (D-173) */
+    val waitingSends = com.giracle.android.ui.channel.WaitingSends(this)
+
     private fun newStore() =
         ChatStore(api, ws, prefs, scope) { inForeground || prefs.settings.value.keepConnection }.also { it.appInForeground = inForeground }
 
@@ -435,6 +441,7 @@ class AppGraph(context: Context) {
         store.stop()
         prefs.clearSession()
         com.giracle.android.ui.channel.Drafts.clear(appContext)
+        waitingSends.clear()
         outbox.clear()
         com.giracle.android.ui.ChannelShortcuts.clear(appContext)
         snapshotToSave.value = null

@@ -31,8 +31,8 @@ android {
         applicationId = "io.github.u1an28.giracle.kotlin"
         minSdk = 26
         targetSdk = 37
-        versionCode = 28
-        versionName = "0.11.0"
+        versionCode = 29
+        versionName = "0.11.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "UPDATE_CHECK_URL", "\"$updateCheckUrl\"")
     }
