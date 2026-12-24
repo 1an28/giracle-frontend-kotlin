@@ -99,6 +99,7 @@ class KeepScreenStateTest {
     /** チャンネル c0 の発言 (古い順) */
     @Volatile private var stored = listOf<Message>()
     @Volatile private var readUntil = ""
+    @Volatile private var inbox = "[]"
 
     @After fun tearDown() = server.close()
 
@@ -127,6 +128,7 @@ class KeepScreenStateTest {
                 "/api/user/sign-in" -> ok("""{"userId":"u1"}""")
                 "/api/user/info/u1" -> ok("""{"id":"u1","name":"me","ChannelJoin":[$joins]}""")
                 "/api/user/info/u2" -> ok("""{"id":"u2","name":"alice"}""")
+                "/api/message/inbox" -> ok(inbox)
                 "/api/server/config", "/api/message/get-new" -> ok("{}")
                 "/api/channel/list" -> ok("[$chs]")
                 "/api/message/read-time/get" -> ok("""[{"channelId":"c0","readTime":"$readUntil"}]""")
@@ -308,6 +310,23 @@ class KeepScreenStateTest {
         frames.forEach { assertEquals(before, it) }
     }
 
+    /** 通知は、並べ方 (チャンネル別) と位置の両方が残る */
+    @Test fun inboxKeepsModeAndPlace() {
+        inbox = (0 until 40).joinToString(",", "[", "]") { """{"type":"mention","userId":"u1","messageId":"i$it","happendAt":"${at(it)}","Message":{"id":"i$it","channelId":"c1","userId":"u2","content":"宛 $it","createdAt":"${at(it)}"}}""" }
+        start()
+        click(TestTags.HOME_INBOX)
+        rule.onNodeWithText("チャンネル別").performClick(); settle()
+        rule.onNode(androidx.compose.ui.test.hasScrollToNodeAction()).performScrollToNode(hasTestTag(TestTags.inboxItem("i10"))); settle()
+        fun y() = rule.onNodeWithTag(TestTags.inboxItem("i10")).fetchSemanticsNode().positionInRoot.y
+        val y = y()
+        click(TestTags.inboxItem("i10"))
+        assertTrue(exists(TestTags.SCREEN_CHANNEL))
+        back()
+        assertEquals(y, y(), 0.5f)
+        assertEquals(true, rule.onNodeWithText("チャンネル別").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected))
+    }
+
+    /** チャンネル一覧: 絞り込まない一覧の位置 */
     @Test fun channelBrowserKeepsPlace() {
         start()
         rule.onNode(androidx.compose.ui.test.hasScrollToNodeAction()).performScrollToNode(hasTestTag(TestTags.HOME_CHANNEL_BROWSER)); settle()
