@@ -87,9 +87,9 @@ object TestTags {
     fun systemMessage(messageId: String) = "channel.system_message:$messageId"
     fun reaction(messageId: String, emojiCode: String) = "channel.reaction:$messageId:$emojiCode"
     /** 添付画像。読み込みが済むと「channel.image_loaded:」に変わる */
+    fun image(fileId: String, loaded: Boolean) = (if (loaded) "channel.image_loaded:" else "channel.image:") + fileId
     /** 写真以外の添付の行。押すとほかのアプリで開く (D-181) */
     fun file(fileId: String) = "channel.file:$fileId"
-    fun image(fileId: String, loaded: Boolean) = (if (loaded) "channel.image_loaded:" else "channel.image:") + fileId
     /** 画像の全画面表示 */
     const val IMAGE_VIEWER = "channel.image_viewer"
     /** 画像の読み込みに失敗した印 (押すと出し直す、#129) */

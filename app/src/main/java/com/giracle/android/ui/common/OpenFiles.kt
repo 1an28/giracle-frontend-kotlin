@@ -65,12 +65,12 @@ class OpenFiles(private val graph: AppGraph) {
      * 開けるアプリが無いもの・開くと危ないものは [save] に回す。メインスレッドから呼ぶ
      */
     fun open(scope: CoroutineScope, ctx: Context, lifecycle: Lifecycle, f: FileAttached, save: (FileAttached) -> Unit) {
-        if (current?.fileId == f.id) return
+        if (current?.fileId == f.id && job?.isActive == true) return
         val type = openType(f.actualFileName, f.type) ?: return save(f)
         cancel()
         val o = Opening(f.id)
         current = o
-        job = scope.launch {
+        val started = scope.launch {
             try {
                 val file = coroutineScope {
                     val reveal = launch { delay(SHOW_AFTER_MS); o.shown = true }
@@ -94,10 +94,11 @@ class OpenFiles(private val graph: AppGraph) {
                 ensureActive()
                 Log.w("GiracleOpen", "開けない", e)
                 ctx.toast("開けませんでした: ${e.userMessage()}")
-            } finally {
-                if (current === o) current = null
             }
         }
+        job = started
+        // 本体の finally では、動き出す前に scope が終わったとき (押してすぐ離れた) に走らない
+        started.invokeOnCompletion { if (current === o) current = null }
     }
 
     private suspend fun fetch(ctx: Context, f: FileAttached, o: Opening): File = withContext(Dispatchers.IO) {

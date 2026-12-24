@@ -28,6 +28,10 @@ import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.OpenFiles
 import com.giracle.android.ui.common.ShareFiles
 import com.giracle.android.ui.common.TestTags
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -180,6 +184,21 @@ class OpenFilesTest {
         waitIdle()
         rule.waitUntil(5_000) { parts().isEmpty() }
         assertNull(started())
+    }
+
+    /** 取り始める前に画面が終わっても、「開いている途中」のまま残らず、もう一度押せば開く */
+    @Test fun leavingBeforeItStartsDoesNotBlockTheNextPress() {
+        show(pdf)
+        rule.runOnUiThread {
+            val gone = CoroutineScope(Job() + Dispatchers.Main)
+            graph.openFiles.open(gone, rule.activity, rule.activity.lifecycle, pdf) { saved += it.id }
+            gone.cancel()
+        }
+        rule.waitForIdle()
+        assertTrue(idle())
+        assertEquals(emptyList<String>(), requests.toList())
+        press(pdf); waitIdle()
+        assertEquals("application/pdf", started()!!.type)
     }
 
     @Test fun pressingAnotherFileReplacesTheFirst() {
