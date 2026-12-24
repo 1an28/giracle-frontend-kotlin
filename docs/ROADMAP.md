@@ -14,9 +14,9 @@ docs/SERVER_CHANGES.md は友人に共有済み (2026-11-12)。返事は持ち�
   アプリのプッシュ通知はサーバーの変更なしで動く作りにした (D-019)。作者の方針「Apple は APNs、Web と Android は Web Push」とも一致 (2026-11-13)。
   backend に iOS (APNs) の送信が入ったら、`"web"` 宛ての中身の形が変わっていないかだけ確かめる
 
-## 持ち主にしかできないこと
+## 人間にしかできないこと
 
-Issue にラベル `人間の作業` を付けて置く (https://github.com/1an28/giracle-frontend-kotlin/labels/人間の作業 、D-115・D-116)。持ち主の分が済んだらラベルを外す。
+Issue にラベル `人間の作業` を付けて置く (https://github.com/1an28/giracle-frontend-kotlin/labels/人間の作業 、D-115・D-116)。友人の対応待ちも含め、人間の作業が済んだらラベルを外す。
 持ち主の手 (実機での確認など) を進め方の前提にしない (D-024)。
 
 ## 作業の候補
