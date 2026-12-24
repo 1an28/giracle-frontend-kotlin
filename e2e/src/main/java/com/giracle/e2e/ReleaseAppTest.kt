@@ -528,10 +528,10 @@ class ReleaseAppTest {
         }
         // 許可すると、押し直さなくても保存が始まる
         val file = save("file", txt, txtBytes.size) { if (old) clickAllowSettled() else pressFile() }
-        // 写真は、サーバーが作り直すので大きさは比べない
+        // 写真は、サーバーが WebP に作り直すので大きさは比べない
         wait(res("channel.image_loaded:$pngId"), 5_000, "写真").click()
         val photo = save("photo", png, null) { wait(By.desc("保存"), 5_000, "写真の保存のボタン").click() }
-        shell("rm -f /sdcard/Download/$txt /sdcard/Download/$png")
+        (downloaded(txt) + downloaded(png)).forEach { shell("rm -f $it") }
         assertTrue("保存できない (API $api): file=$file photo=$photo", file && photo)
 
         if (old) {
@@ -605,16 +605,25 @@ class ReleaseAppTest {
         return toast
     }
 
+    /**
+     * 「ダウンロード」にある [name] のファイル。サーバーは写真を WebP に作り直すので、Android は保存した後で、中身に合わせて
+     * 「….png.webp」のように拡張子を足すことがある (MediaProvider。API 35 で見た)。足された名前も見つける
+     */
+    private fun downloaded(name: String): List<String> =
+        shell("find /sdcard/Download -name $name*").lines().map { it.trim() }.filter { it.startsWith("/sdcard/Download/$name") }
+
     /** [press] で保存を始め、端末の「ダウンロード」に [name] が置かれたかを返す ([size] があれば大きさも見る)。出た知らせ (トースト) も記録する */
     private fun save(kind: String, name: String, size: Int?, press: () -> Unit): Boolean {
         val toast = toastOf(press)
         shot("save_$kind")
         var got: Int? = null
+        var path: String? = null
         val saved = pollUntil(20_000) {
-            got = shell("stat -c %s /sdcard/Download/$name").trim().toIntOrNull()
+            path = downloaded(name).firstOrNull()
+            got = path?.let { shell("stat -c %s $it").trim().toIntOrNull() }
             if (size == null) (got ?: 0) > 0 else got == size
         }
-        Log.i(TAG, "E2E-RESULT save kind=$kind api=${android.os.Build.VERSION.SDK_INT} saved=$saved size=$got toast=$toast")
+        Log.i(TAG, "E2E-RESULT save kind=$kind api=${android.os.Build.VERSION.SDK_INT} saved=$saved size=$got path=$path toast=$toast")
         return saved
     }
 
