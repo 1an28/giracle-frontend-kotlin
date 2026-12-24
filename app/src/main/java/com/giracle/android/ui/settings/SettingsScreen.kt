@@ -296,7 +296,8 @@ private fun ColumnScope.SessionTab() {
         val p = if (reset) 1 else page + 1
         val got = runCatching { graph.api.sessions(p) }.getOrDefault(emptyList())
         if (reset) sessions.clear()
-        sessions.addAll(got); page = p; more = got.isNotEmpty()
+        // ページは先頭から数えるので、間にログインが増えると同じものがもう一度届く (D-177)
+        sessions.addAll(got.filter { n -> sessions.none { it.id == n.id } }); page = p; more = got.isNotEmpty()
     }
     LaunchedEffect(Unit) { load(true) }
     Text("ログイン中の端末", style = MaterialTheme.typography.titleSmall)

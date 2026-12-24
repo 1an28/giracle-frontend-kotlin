@@ -19,6 +19,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.io.InterruptedIOException
 
 private val JSON_TYPE = "application/json".toMediaType()
 
@@ -216,12 +218,24 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
     suspend fun updateReadTime(channelId: String, readTime: String) =
         callUnit("POST", "message/read-time/update", obj("channelId" to channelId, "readTime" to readTime))
 
+    /**
+     * 発言を送る。2 回届くと二重の発言になるので、OkHttp に内側で送り直させない (#327、D-176)。
+     * 届いたか分からない切れ方をしたら [MaybeDeliveredException] を投げる
+     */
     suspend fun send(channelId: String, text: String, fileIds: List<String>, replyingMessageId: String?): Message {
         // 通信から解析までを 1 つの withContext で囲み、メインスレッドへ戻るのを終わりの 1 回にする (D-078)。
         // 以前は通信 (IO) と解析 (Default) を別々に囲んでいて、間でメインに戻っていた。押した直後はメインが描画で塞がりやすく、
         // その間解析が始まらなかった (D-068 の記録)。http_body は本文を読み終えた時点、parsed は解析を終えた時点で、どちらもメインに戻る前に記録する (#70)
         return withContext(Dispatchers.Default) {
-            val res = raw("POST", "message/send", obj("channelId" to channelId, "message" to text, "fileIds" to fileIds, "replyingMessageId" to replyingMessageId))
+            val json = obj("channelId" to channelId, "message" to text, "fileIds" to fileIds, "replyingMessageId" to replyingMessageId)
+            val body = SendOnceBody(AppJson.encodeToString(JsonElement.serializer(), json).toRequestBody(JSON_TYPE))
+            val res = try {
+                client.fetchString(Request.Builder().url(url("message/send")).post(body).build())
+            } catch (e: IOException) {
+                // 時間切れは含めない (サーバーがまだ処理しているかもしれず、すぐ確かめても分からない。送信待ちに任せる)
+                if (body.started && e !is ApiException && e !is InterruptedIOException) throw MaybeDeliveredException(e)
+                throw e
+            }
                 .also { com.giracle.android.data.SendTrace.mark("http_body") }
             AppJson.decodeFromString(ApiResponse.serializer(Message.serializer()), res).data
                 .also { com.giracle.android.data.SendTrace.mark("parsed") }

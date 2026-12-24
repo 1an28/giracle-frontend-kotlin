@@ -5,6 +5,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -60,6 +67,52 @@ class SearchScreenTest {
     }
 
     @After fun tearDown() { server.close() }
+
+    /** サーバーと同じく、新しい順に先頭から数えて 30 件ずつ返す。[messages] は新しい順 */
+    private fun servePages(messages: List<Int>) {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (!request.url.encodedPath.endsWith("message/search")) return MockResponse.Builder().code(404).build()
+                val page = request.url.queryParameter("loadIndex")!!.toInt()
+                val body = messages.drop((page - 1) * 30).take(30).joinToString(",") {
+                    """{"id":"p$it","channelId":"ch1","userId":"u1","content":"語 $it","createdAt":"2026-11-14T00:00:00.000Z"}"""
+                }
+                searched += "page$page"
+                return MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body("""{"message":"ok","data":[$body]}""").build()
+            }
+        }
+    }
+
+    /** 1 ページ目の後に発言が 1 件増え、30 件目がもう一度届いても、落ちずに続きが 1 回ずつ出る (D-177) */
+    private fun loadsMoreAfterArrival() {
+        await { rule.onAllNodesWithTag(TestTags.searchResult("p34")).fetchSemanticsNodes().isNotEmpty() }
+        servePages((35 downTo 0).toList())
+        val list = rule.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText("さらに読み込む"))
+        rule.onNodeWithText("さらに読み込む").performClick()
+        await { "page2" in searched }
+        // 一覧の先頭の 1 行は入力欄。その後ろに p34 から p0 までが 1 回ずつ並ぶ
+        await { runCatching { list.performScrollToNode(hasTestTag(TestTags.searchResult("p0"))) }.isSuccess }
+        for ((i, id) in (34 downTo 0).withIndex()) {
+            list.performScrollToIndex(i + 1)
+            rule.onNodeWithTag(TestTags.searchResult("p$id")).assertIsDisplayed()
+        }
+        rule.onNodeWithTag(TestTags.searchResult("p35")).assertDoesNotExist()
+    }
+
+    @Test fun loadMoreAfterArrivalByWord() {
+        servePages((34 downTo 0).toList())
+        show()
+        rule.onNodeWithTag(TestTags.SEARCH_INPUT).performTextInput("語")
+        loadsMoreAfterArrival()
+    }
+
+    /** 「このチャンネルを検索」。語が無いので、どの発言が増えてもページがずれる */
+    @Test fun loadMoreAfterArrivalByChannel() {
+        servePages((34 downTo 0).toList())
+        show(initialChannel = "ch1")
+        loadsMoreAfterArrival()
+    }
 
     /** 画面の時計を進めながら、別のスレッド (偽のサーバー) の処理も待つ (ComposerDraftTest と同じ) */
     private fun await(ms: Long = 10_000, cond: () -> Boolean) {
