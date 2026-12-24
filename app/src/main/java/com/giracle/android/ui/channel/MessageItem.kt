@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -42,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -83,11 +85,12 @@ import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntRect
 import com.giracle.android.data.MessageParser
 import com.giracle.android.data.Segment
 import com.giracle.android.data.VisibleText
 import com.giracle.android.data.model.FileAttached
-import com.giracle.android.data.model.ImageSize
 import com.giracle.android.data.model.Message
 import com.giracle.android.data.model.SystemMessageBody
 import com.giracle.android.data.model.UrlPreview
@@ -498,22 +501,90 @@ private fun UrlPreviewCard(p: UrlPreview) {
 
 @Composable
 private fun Files(files: List<FileAttached>, cb: MessageCallbacks) {
-    val store = LocalStore.current
-    val sizes by store.imageSizes.collectAsStateWithLifecycle()
-    for (f in files) {
-        if (f.isImage) ImageAttachment(f, sizes[f.id], cb) else FileCard(f, cb)
+    val settings by LocalGraph.current.prefs.settings.collectAsStateWithLifecycle()
+    val photos = remember(files) { files.filter { it.isImage } }
+    if (photos.size < 2 || !settings.autoLoadImages) {
+        for (f in files) {
+            if (f.isImage && settings.autoLoadImages) ImageAttachment(f, cb)
+            else FileCard(f, cb, onOpen = if (f.isImage) { { cb.onImageClick(f) } } else null)
+        }
+        return
+    }
+    // 写真が 2 枚以上なら 1 つの枠に並べ、ほかのファイルはその下に出す (D-171)
+    PhotoGrid(photos, cb)
+    for (f in files) if (!f.isImage) FileCard(f, cb)
+}
+
+/** 何枚かの写真を並べる枠。枚数だけで形が決まるので、画像の大きさを待たず、読み込んでも高さが変わらない (D-171) */
+@Composable
+private fun PhotoGrid(photos: List<FileAttached>, cb: MessageCallbacks) {
+    val graph = LocalGraph.current
+    val ctx = LocalContext.current
+    // 復号する大きさは、いちばん広いとき (320dp) のマスに合わせる。狭い幅で小さく測っても読み直さない
+    val decode = with(LocalDensity.current) { remember(photos.size, density) { photoCells(photos.size, PHOTO_GRID_WIDTH.roundToPx(), PHOTO_GRID_GAP.roundToPx()) } }
+    PhotoGridLayout(photos.size, Modifier.padding(vertical = 4.dp).clip(RoundedCornerShape(8.dp))) {
+        photos.forEachIndexed { i, f ->
+            key(f.id) {
+                val url = graph.api.fileUrl(f.id)
+                val req = remember(url, decode, i) {
+                    ImageRequest.Builder(ctx).data(url).size(decode[i].width, decode[i].height).scale(coil3.size.Scale.FILL).precision(coil3.size.Precision.INEXACT).build()
+                }
+                AttachedImage(
+                    req, "${photos.size} 枚中 ${i + 1} 枚目、${f.actualFileName}", null, graph.ws.state,
+                    onOpen = { cb.onImageClick(f) }, tag = { TestTags.image(f.id, it) }, cell = true,
+                )
+            }
+        }
     }
 }
 
+/** [content] に置いた [count] 個を [photoCells] の形に並べる */
 @Composable
-private fun ImageAttachment(f: FileAttached, size: ImageSize?, cb: MessageCallbacks) {
+internal fun PhotoGridLayout(count: Int, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Layout(content, modifier) { measurables, constraints ->
+        val cells = photoCells(count, minOf(constraints.maxWidth, PHOTO_GRID_WIDTH.roundToPx()), PHOTO_GRID_GAP.roundToPx())
+        val placeables = measurables.mapIndexed { i, m -> m.measure(Constraints.fixed(cells[i].width, cells[i].height)) }
+        layout(cells.maxOf { it.right }, cells.maxOf { it.bottom }) {
+            placeables.forEachIndexed { i, p -> p.placeRelative(cells[i].left, cells[i].top) }
+        }
+    }
+}
+
+internal val PHOTO_GRID_WIDTH = 320.dp
+private val PHOTO_GRID_GAP = 4.dp
+
+/**
+ * 幅 [width] に [count] 枚 (2 以上) を並べたときの、1 枚ずつの場所 (D-171)。
+ * 3 枚は大きい 1 枚と小さい 2 枚。ほかは正方形で 1 段に 3 枚まで。最後の段に 1 枚だけ残らないよう、余る分は上の段を 2 枚にする (4 = 2+2、5 = 2+3、7 = 2+2+3)
+ */
+internal fun photoCells(count: Int, width: Int, gap: Int): List<IntRect> {
+    if (count == 3) {
+        val small = (width - 2 * gap) / 3
+        val big = width - gap - small
+        val half = (big - gap) / 2
+        return listOf(IntRect(0, 0, big, big), IntRect(big + gap, 0, width, half), IntRect(big + gap, half + gap, width, big))
+    }
+    val twos = (3 - count % 3) % 3
+    val out = ArrayList<IntRect>(count)
+    var top = 0
+    var row = 0
+    while (out.size < count) {
+        val n = if (row < twos) 2 else 3
+        val size = (width - (n - 1) * gap) / n
+        // 割り切れない分は右端のマスで吸収し、段の右端をそろえる
+        for (i in 0 until n) out += IntRect(i * (size + gap), top, if (i == n - 1) width else i * (size + gap) + size, top + size)
+        top += size + gap
+        row++
+    }
+    return out
+}
+
+@Composable
+private fun ImageAttachment(f: FileAttached, cb: MessageCallbacks) {
     val graph = LocalGraph.current
     val ctx = LocalContext.current
-    val settings by graph.prefs.settings.collectAsStateWithLifecycle()
-    if (!settings.autoLoadImages) {
-        FileCard(f, cb, onOpen = { cb.onImageClick(f) })
-        return
-    }
+    val sizes by LocalStore.current.imageSizes.collectAsStateWithLifecycle()
+    val size = sizes[f.id]
     // 縦横比が分かっていれば先に枠を確保し、読み込み後にレイアウトが跳ねないようにする
     val ratio = size?.let { (it.width.toFloat() / it.height.toFloat()).coerceIn(0.4f, 3f) }
     val maxPx = with(LocalDensity.current) { 320.dp.roundToPx() }
@@ -525,6 +596,7 @@ private fun ImageAttachment(f: FileAttached, size: ImageSize?, cb: MessageCallba
 /**
  * 添付画像の枠。失敗したら枠の中に印を出し、押す・接続が戻ると出し直す。サーバーに無い (404) なら出し直さない (#129、D-076)。
  * 読み込みが済んだかを testTag ([tag]) で外から分かるようにする (画像の読み込みは画面の情報に出ないため。D-016、#20)。
+ * [cell] なら、並べた写真の 1 マス (D-171): 親の決めた大きさいっぱいに、はみ出す端を切って描き、失敗の印は短い言葉にする。
  * [imageLoader] はテストで差し替える
  */
 @Composable
@@ -535,17 +607,22 @@ internal fun AttachedImage(
     connection: StateFlow<WsClient.State>,
     onOpen: () -> Unit,
     tag: (loaded: Boolean) -> String,
+    cell: Boolean = false,
     imageLoader: ImageLoader = SingletonImageLoader.get(LocalPlatformContext.current),
 ) {
-    val painter = rememberAsyncImagePainter(request, imageLoader, contentScale = ContentScale.Fit)
+    val scale = if (cell) ContentScale.Crop else ContentScale.Fit
+    val painter = rememberAsyncImagePainter(request, imageLoader, contentScale = scale)
     val state by painter.state.collectAsStateWithLifecycle()
     val loaded = state is AsyncImagePainter.State.Success
     val failure = imageFailureOf(state)
     RetryOnReconnect(failure, connection) { painter.restart() }
     Box(
-        Modifier.testTag(tag(loaded)).padding(vertical = 4.dp).widthIn(max = 320.dp).heightIn(max = 320.dp)
-            .then(if (ratio != null) Modifier.aspectRatio(ratio) else Modifier.heightIn(min = 120.dp))
-            .clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+        Modifier.testTag(tag(loaded)).then(
+            if (cell) Modifier.fillMaxSize()
+            else Modifier.padding(vertical = 4.dp).widthIn(max = 320.dp).heightIn(max = 320.dp)
+                .then(if (ratio != null) Modifier.aspectRatio(ratio) else Modifier.heightIn(min = 120.dp))
+                .clip(RoundedCornerShape(8.dp)),
+        ).background(MaterialTheme.colorScheme.surfaceVariant)
             // 表示できない形式 (Unsupported) は、全画面表示から保存・共有してほかのアプリで開けるよう、押したら開く
             .clickable(enabled = failure != ImageFailure.Gone) {
                 if (failure == ImageFailure.Retryable) painter.restart() else onOpen()
@@ -553,8 +630,8 @@ internal fun AttachedImage(
         contentAlignment = Alignment.Center,
     ) {
         // 縦横比が分かっていれば枠いっぱいに、分からなければ画像の大きさで描く
-        Image(painter, contentDescription, if (ratio != null) Modifier.fillMaxSize() else Modifier, contentScale = ContentScale.Fit)
-        ImageFailureMark(failure)
+        Image(painter, contentDescription, if (cell || ratio != null) Modifier.fillMaxSize() else Modifier, contentScale = scale)
+        ImageFailureMark(failure, short = cell)
     }
 }
 
