@@ -6,6 +6,7 @@ import com.giracle.android.data.model.*
 import com.giracle.android.data.net.ApiException
 import com.giracle.android.data.net.AppJson
 import com.giracle.android.data.net.GiracleApi
+import com.giracle.android.data.net.MaybeDeliveredException
 import com.giracle.android.data.net.WsClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -1053,8 +1054,17 @@ class ChatStore(
         val n = if (trace != 0) trace else SendLog.next().also { SendLog.log(it, "start", "from=outbox") }
         val t0 = android.os.SystemClock.elapsedRealtime()
         SendLog.log(n, "request", "pending=${localId != null} files=${fileIds.size}")
+        val before = histories[channelId]?.value?.messages.orEmpty().mapTo(HashSet()) { it.id }
+        val startedAt = System.currentTimeMillis()
         val msg = try {
-            api.send(channelId, text, fileIds, replyTo)
+            try {
+                api.send(channelId, text, fileIds, replyTo)
+            } catch (e: MaybeDeliveredException) {
+                SendLog.log(n, "maybe_delivered", "type=${e.cause?.javaClass?.name}")
+                val delivered = findJustSent(OutboxItem("", channelId, text, fileIds, replyTo, startedAt), before, e)
+                SendLog.log(n, if (delivered != null) "delivered" else "resend")
+                delivered ?: api.send(channelId, text, fileIds, replyTo)
+            }
         } catch (e: Throwable) {
             val ms = android.os.SystemClock.elapsedRealtime() - t0
             if (e is CancellationException) SendLog.log(n, "cancelled", "ms=$ms")
@@ -1064,9 +1074,32 @@ class ChatStore(
         }
         SendLog.log(n, "response", "ms=${android.os.SystemClock.elapsedRealtime() - t0} ok=true")
         SendTrace.mark("main_resumed") // 応答の解析の後、呼んだ側 (画面ならメインスレッド) に戻った時点 (#70)
+        synchronized(sentIds) { sentIds += msg.id }
         // WS より先に応答が来た場合でも即座に表示する (重複は除く)
         confirmSent(msg, localId)
         return msg
+    }
+
+    /** このストアで送り終えた発言の ID */
+    private val sentIds = HashSet<String>()
+
+    /**
+     * 応答を受け取れなかった発言が届いていたかを確かめるための、最近の履歴。送り終えたと分かっている発言は除く
+     * (前に送った同じ本文の発言を「届いていた」と取り違えて、発言を失わないため。#327)
+     */
+    suspend fun recentForResend(channelId: String): List<Message> {
+        val recent = api.history(channelId, fetchLength = 30).history
+        return synchronized(sentIds) { recent.filterNot { it.id in sentIds } }
+    }
+
+    /** 応答を受け取れなかった [item] が、サーバーに届いていたか (#327、D-176)。[before] は送る前から見えていたもの。確かめられなければ [cause] を投げる */
+    private suspend fun findJustSent(item: OutboxItem, before: Set<String>, cause: MaybeDeliveredException): Message? {
+        val recent = try {
+            recentForResend(item.channelId)
+        } catch (e: java.io.IOException) {
+            throw cause.apply { addSuppressed(e) }
+        }
+        return Outbox.findDelivered(item, recent.filterNot { it.id in before }, me.value?.id ?: prefs.userId)
     }
 
     /** 本物に置き換わった仮のものの id → 本物の id。画面が、送ったものへ動かす前に置き換わったときに使う ([resolveSent]) */
