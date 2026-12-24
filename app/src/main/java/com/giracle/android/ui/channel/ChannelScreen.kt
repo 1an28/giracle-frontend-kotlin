@@ -187,6 +187,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     // 範囲を選ぶ窓に出している本文 (D-163)。開いたときの文字のまま持つ。途中で名前が届いたり編集されたりして文字が変わると、選んだ範囲がずれるため
     var selectText by remember { mutableStateOf<String?>(null) }
     var showPins by remember { mutableStateOf(false) }
+    // 跳ぶ前に読んでいた所。「元の位置へ」で戻る (D-182)
+    val jumpBack = rememberSaveable(channelId, saver = JumpBack.saver) { JumpBack() }
 
     // ---- 開く・離れる ----
     LaunchedEffect(channelId) {
@@ -241,8 +243,6 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     }
 
     // ---- 指定メッセージへ移動 ----
-    // 跳ぶ前に読んでいた所。「元の位置へ」で戻る (D-182)
-    val jumpBack = rememberSaveable(channelId, saver = JumpBack.saver) { JumpBack() }
     suspend fun jump(messageId: String) {
         // 開いたときの位置合わせの前と、最新を見ているとき (「最新へ」で戻れる) は覚えない
         val from = if (readArmed && !(listState.isAtBottom && history.atEnd)) listState.layoutInfo.jumpPoint(history) else null
@@ -263,8 +263,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         if (found) {
             showFromTop(messageId, newerShown = if (history.atEnd) 0 else 1)
             readArmed = true
-            if (from != null) jumpBack.jumped(from, listState.layoutInfo, history)
             highlight = messageId
+            if (from != null) jumpBack.jumped(from, listState.layoutInfo, history)
             delay(2500)
             highlight = null
         }
@@ -803,8 +803,6 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
 /** 最下部を見ているとみなす、下端からのずれ (px) */
 private const val BOTTOM_SLACK_PX = 200
 
-private val LazyListState.isAtBottom get() = firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset < BOTTOM_SLACK_PX
-
 /**
  * 今の履歴 [history] の [id] のメッセージが見えるところへ動かす。下に [newerShown] 個ぶん新しいものを見せ、それで上端が画面からはみ出すなら、
  * 上端を画面の上 (すき間 [margin]) に合わせて true を返す。長いメッセージを頭から読めるように (D-160)
@@ -1015,6 +1013,8 @@ fun download(ctx: Context, url: String, f: FileAttached, token: String?) {
         ctx.toast("ダウンロードできません: ${e.message}")
     }
 }
+
+private val LazyListState.isAtBottom get() = firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset < BOTTOM_SLACK_PX
 
 /** 未読の始まりが、画面のどこにあるか (一覧は新しいものが下) */
 private enum class UnreadPlace { None, Visible, Above, Below }
