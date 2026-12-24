@@ -116,7 +116,10 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
                 val r = graph.api.search(q.content, q.channelId, q.userId, q.hasUrl.takeIf { it }, q.hasFile.takeIf { it }, p, if (q.asc) "asc" else "desc")
                 if (!current()) return@launch
                 if (reset) results.clear()
-                results.addAll(r)
+                // サーバーのページは先頭から数えるので、間に発言が増えると前のページの終わりがもう一度届く。
+                // 重なったまま足すと、一覧の行のキー (ID) が重なって落ちる (D-177)
+                val shown = results.mapTo(HashSet()) { it.id }
+                results.addAll(r.filter { it.id !in shown })
                 page = p
                 end = r.isEmpty()
                 r.forEach { store.ensureUser(it.userId) }
