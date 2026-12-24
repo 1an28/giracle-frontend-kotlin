@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
+import java.util.Locale
 
 /**
  * 添付を他のアプリへ共有する (#50)。ファイルの取得には認証の Cookie が要るので、URL のままでは渡せない。
@@ -38,7 +39,7 @@ object ShareFiles {
                 res.use {
                     if (!it.isSuccessful) throw ApiException(it.code, it.body.string())
                     // 同じ名前のファイルがあっても上書きしないよう、番号のフォルダに分ける
-                    val out = File(File(dir, i.toString()).apply { mkdirs() }, safeName(f.actualFileName))
+                    val out = File(File(dir, i.toString()).apply { mkdirs() }, localName(f))
                     out.outputStream().use { o -> it.body.byteStream().copyTo(o) }
                     out
                 }
@@ -58,6 +59,38 @@ object ShareFiles {
     fun clear(ctx: Context) {
         File(ctx.cacheDir, DIR).deleteRecursively()
     }
+
+    /**
+     * 端末に置くときのファイル名。サーバーは写真を WebP に作り直すが、名前は送ったときのまま (写真.png)。食い違ったまま保存すると、
+     * Android が「写真.png.webp」のように拡張子を足すので、写真だけ、拡張子をサーバーの言う種類に合わせる (D-185)。画面に出す名前は変えない
+     */
+    fun localName(f: FileAttached): String = safeName(photoName(f.actualFileName, f.type))
+
+    internal fun photoName(name: String, type: String): String {
+        val right = PHOTO_EXTENSIONS[type.substringBefore(';').trim().lowercase(Locale.ROOT)] ?: return name
+        val base = name.trim().substringBeforeLast('.', "")
+        val ext = name.trim().substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when {
+            base.isNotEmpty() && ext in right -> name
+            base.isNotEmpty() && ext in ALL_PHOTO_EXTENSIONS -> "$base.${right.first()}"
+            // 「2026.12」のように、写真の拡張子でないものは名前の一部とみて残す
+            else -> "${name.trim().ifEmpty { "photo" }}.${right.first()}"
+        }
+    }
+
+    /** 写真の種類と拡張子 (最初のものを付ける)。端末の対応表は版によって知らない種類があるので使わない */
+    private val PHOTO_EXTENSIONS = mapOf(
+        "image/webp" to listOf("webp"),
+        "image/gif" to listOf("gif"),
+        "image/jpeg" to listOf("jpg", "jpeg", "jpe", "jfif"),
+        "image/png" to listOf("png"),
+        "image/heic" to listOf("heic", "heif"),
+        "image/heif" to listOf("heif", "heic"),
+        "image/avif" to listOf("avif"),
+        "image/bmp" to listOf("bmp"),
+        "image/tiff" to listOf("tiff", "tif"),
+    )
+    private val ALL_PHOTO_EXTENSIONS = PHOTO_EXTENSIONS.values.flatten().toSet()
 
     /**
      * パスの区切りや空の名前を避ける。長い名前は、端末のファイル名の上限 (255 バイト。日本語は 1 文字 3 バイト) に収まるよう、

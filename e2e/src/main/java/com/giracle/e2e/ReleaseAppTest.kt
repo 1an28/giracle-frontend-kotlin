@@ -535,10 +535,16 @@ class ReleaseAppTest {
         }
         // 許可すると、押し直さなくても保存が始まる
         val file = save("file", txt, txtBytes.size) { if (old) clickAllowSettled() else pressFile() }
-        // 写真は、サーバーが WebP に作り直すので大きさは比べない
+        // 写真は、サーバーが WebP に作り直すので大きさは比べない。名前の拡張子も中身に合わせて保存される (D-185)
+        val webp = "save-$suffix.webp"
         wait(res("channel.image_loaded:$pngId"), 5_000, "写真").click()
-        val photo = save("photo", png, null) { wait(By.desc("保存"), 5_000, "写真の保存のボタン").click() }
-        (downloaded(txt) + downloaded(png)).forEach { shell("rm -f $it") }
+        val photo = save("photo", webp, null) { wait(By.desc("保存"), 5_000, "写真の保存のボタン").click() }
+        // Android が後から拡張子を足す (「….png.webp」) のは保存のすぐ後なので、少し待ってから名前を見る
+        SystemClock.sleep(2_000)
+        val names = (downloaded("save-$suffix")).map { it.substringAfterLast('/') }.sorted()
+        Log.i(TAG, "E2E-RESULT save_names api=$api $names")
+        downloaded("save-$suffix").forEach { shell("rm -f $it") }
+        assertEquals("保存した名前", listOf(txt, webp), names)
         assertTrue("保存できない (API $api): file=$file photo=$photo", file && photo)
 
         if (old) {
@@ -614,8 +620,8 @@ class ReleaseAppTest {
     }
 
     /**
-     * 「ダウンロード」にある [name] のファイル。サーバーは写真を WebP に作り直すので、Android は保存した後で、中身に合わせて
-     * 「….png.webp」のように拡張子を足すことがある (MediaProvider。API 35 で見た)。足された名前も見つける
+     * 「ダウンロード」にある、[name] で始まるファイル。名前と中身の種類が食い違うと、Android は保存した後で
+     * 「….png.webp」のように拡張子を足す (MediaProvider。API 35 で見た)。足された名前も見つける
      */
     private fun downloaded(name: String): List<String> =
         shell("find /sdcard/Download -name $name*").lines().map { it.trim() }.filter { it.startsWith("/sdcard/Download/$name") }
