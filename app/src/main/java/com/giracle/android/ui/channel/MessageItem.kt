@@ -507,7 +507,11 @@ private fun Files(files: List<FileAttached>, cb: MessageCallbacks) {
     if (photos.size < 2 || !settings.autoLoadImages) {
         for (f in files) {
             if (f.isImage && settings.autoLoadImages) ImageAttachment(f, cb)
+<<<<<<< HEAD
             else FileCard(f, cb, onOpen = if (f.isImage) { { cb.onImageClick(photos, photos.indexOf(f)) } } else null)
+=======
+            else FileCard(f, cb, onOpen = if (f.isImage) { { cb.onImageClick(f) } } else null)
+>>>>>>> origin/main
         }
         return
     }
@@ -532,7 +536,11 @@ private fun PhotoGrid(photos: List<FileAttached>, cb: MessageCallbacks) {
                 }
                 AttachedImage(
                     req, "${photos.size} 枚中 ${i + 1} 枚目、${f.actualFileName}", null, graph.ws.state,
+<<<<<<< HEAD
                     onOpen = { cb.onImageClick(photos, i) }, tag = { TestTags.image(f.id, it) }, cell = true,
+=======
+                    onOpen = { cb.onImageClick(f) }, tag = { TestTags.image(f.id, it) }, cell = true,
+>>>>>>> origin/main
                 )
             }
         }
