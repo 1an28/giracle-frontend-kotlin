@@ -63,7 +63,8 @@ fun ChannelBrowserScreen() {
     val scope = rememberCoroutineScope()
     val channels by store.channels.collectAsStateWithLifecycle()
     val me by store.me.collectAsStateWithLifecycle()
-    var query by remember { mutableStateOf("") }
+    // チャンネルを開いて戻ったとき、一覧の位置と一緒に残す (位置だけ残すと、絞り込みの無い一覧の別の所になる。D-178)
+    var query by rememberSaveable { mutableStateOf("") }
     var creating by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Channel?>(null) }
     var leaving by remember { mutableStateOf<Channel?>(null) }
