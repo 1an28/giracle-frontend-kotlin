@@ -195,6 +195,21 @@ class OutboxTest {
         assertFalse(Outbox.isNetworkFailure(IllegalStateException()))
     }
 
+    /** 送る前の履歴には無く、送ると「添付済み」と断られ、見直すと届いていた (1 回目が遅れて届いた)。断られたものにしない (D-173) */
+    @Test fun refusedButDeliveredIsNotAnError() = runBlocking {
+        val ob = newOutbox("refused-delivered.json")
+        ob.add("c", "写真", listOf("f1"), null, "me")
+        val delivered = Message(id = "m1", channelId = "c", userId = "me", content = "写真", createdAt = "2026-12-24T00:00:00.000Z", files = listOf(FileAttached(id = "f1", actualFileName = "a.jpg", type = "image/jpeg")))
+        var asked = 0
+        val sender = object : Outbox.Sender {
+            override suspend fun send(item: OutboxItem): String = throw ApiException(400, "File already attached")
+            override suspend fun recent(channelId: String) = if (asked++ == 0) emptyList() else listOf(delivered)
+            override val myUserId = "me"
+        }
+        assertEquals(1, ob.flush(sender))
+        assertTrue(ob.items.value.isEmpty())
+    }
+
     /** 前のアカウントで入れたものは、別のユーザーとして送らずに捨てる (#74) */
     @Test fun dropsItemsOfAnotherAccount() = runBlocking {
         val ob = newOutbox("other-account.json")

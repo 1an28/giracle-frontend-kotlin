@@ -76,6 +76,26 @@ fun buildOkHttp(store: TokenStore, cacheDir: java.io.File?): OkHttpClient =
         .apply { if (cacheDir != null) cache(okhttp3.Cache(cacheDir, 64L * 1024 * 1024)) }
         .build()
 
+/**
+ * 書き始めた後は、OkHttp に内側で送り直させない本文 (#327、D-176)。
+ * OkHttp は、応答を受け取る前に接続が切れると、サーバーが受け取っていても同じ POST をもう一度送る。
+ * 書き始める前の失敗 (使い回した接続が閉じていた、など) は届いていないので、今までどおり送り直させる
+ */
+class SendOnceBody(private val inner: okhttp3.RequestBody) : okhttp3.RequestBody() {
+    @Volatile var started = false
+        private set
+    override fun contentType() = inner.contentType()
+    override fun contentLength() = inner.contentLength()
+    override fun isOneShot() = started
+    override fun writeTo(sink: okio.BufferedSink) {
+        started = true
+        inner.writeTo(sink)
+    }
+}
+
+/** 送った後に、応答を受け取れないまま接続が切れた。サーバーに届いたかは分からない (#327) */
+class MaybeDeliveredException(cause: IOException) : IOException(cause.message, cause)
+
 /** OkHttp の Call をコルーチンで待つ。キャンセルされたら Call も止める */
 suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
     enqueue(object : Callback {

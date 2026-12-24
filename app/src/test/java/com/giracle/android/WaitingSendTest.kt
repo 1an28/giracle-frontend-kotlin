@@ -78,6 +78,10 @@ class WaitingSendTest {
     private val lostResponses = AtomicInteger()
     @Volatile private var sendCode = 200
     @Volatile private var history = "[]"
+    /** 履歴の問い合わせに応えずに切る */
+    @Volatile private var historyDown = false
+    /** 応答を失わせたら、その後の [historyDown] も立てる (電波がそのまま切れた代わり) */
+    @Volatile private var staysDown = false
 
     private fun json(code: Int, body: String) = MockResponse.Builder().code(code).addHeader("Content-Type", "application/json").body(body).build()
 
@@ -104,12 +108,12 @@ class WaitingSendTest {
                         if (sendCode == 200 && !reused) { accepted.incrementAndGet(); if (files.isNotEmpty()) history = "[$m]" }
                         when {
                             sendCode != 200 -> json(sendCode, "断りました")
-                            lostResponses.getAndUpdate { maxOf(0, it - 1) } > 0 -> MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                            lostResponses.getAndUpdate { maxOf(0, it - 1) } > 0 -> { historyDown = staysDown; MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build() }
                             reused -> json(400, "File already attached")
                             else -> json(200, """{"message":"ok","data":$m}""")
                         }
                     }
-                    path.contains("channel/get-history") -> json(200, """{"message":"ok","data":{"history":$history,"atTop":true,"atEnd":true}}""")
+                    path.contains("channel/get-history") -> if (historyDown) MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build() else json(200, """{"message":"ok","data":{"history":$history,"atTop":true,"atEnd":true}}""")
                     path.endsWith("message/r1") -> json(200, """{"message":"ok","data":{"id":"r1","channelId":"$channelId","userId":"u2","content":"返信先の本文","createdAt":"2026-12-24T00:00:00.000Z"}}""")
                     else -> json(404, "{}")
                 }
@@ -269,15 +273,30 @@ class WaitingSendTest {
         assertEquals(1, uploads.get())
     }
 
-    /** サーバーは受け取ったが応答が届かなかった。送り直すときに、履歴の添付の ID で気づいて二重に送らない */
+    /** サーバーは受け取ったが応答が届かなかった。その場で履歴を見て届いていたと気づき、送り直さない (D-176) */
+    @Test fun noticesDeliveredMessageRightAwayWhenResponseIsLost() {
+        graph.prefs.userId = "me"
+        lostResponses.set(1)
+        pressWhileUploading()
+        uploadGate.countDown()
+        await { sendBodies.isNotEmpty() && graph.waitingSends.held.isEmpty() && item() == null }
+        settle()
+        assertEquals(1, sendBodies.size)
+        assertEquals(1, accepted.get())
+    }
+
+    /** 応答が届かず、その後は履歴も取れなかった。送信待ちに残し、送り直すときに、履歴の添付の ID で気づいて二重に送らない */
     @Test fun doesNotSendTwiceWhenResponseIsLost() {
         graph.prefs.userId = "me"
         lostResponses.set(Int.MAX_VALUE)
+        staysDown = true
         pressWhileUploading()
         uploadGate.countDown()
         await { sendBodies.isNotEmpty() && graph.waitingSends.held.isEmpty() }
-        assertEquals(0, item()?.uploading) // 応答が無いので、送信待ちに残っている
+        assertEquals(0, item()?.uploading) // 届いたか確かめられないので、送信待ちに残っている
         lostResponses.set(0)
+        staysDown = false
+        historyDown = false
         val before = sendBodies.size
         graph.scope.launch { graph.flushOutboxItem(item()!!.localId) }
         await { item() == null }
@@ -293,7 +312,7 @@ class WaitingSendTest {
         pressWhileUploading()
         uploadGate.countDown()
         await { graph.waitingSends.held.isEmpty() }
-        if (item() != null) { // OkHttp が送り直さなかったとき
+        if (item() != null) {
             graph.scope.launch { graph.flushOutboxItem(item()!!.localId) }
         }
         await { item() == null }
