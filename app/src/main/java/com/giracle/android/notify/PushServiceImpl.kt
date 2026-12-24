@@ -3,6 +3,7 @@ package com.giracle.android.notify
 import android.os.Build
 import android.util.Log
 import com.giracle.android.GiracleApp
+import com.giracle.android.data.ChatStore
 import com.giracle.android.data.InAppNotice
 import com.giracle.android.data.model.PushPayload
 import com.giracle.android.data.net.AppJson
@@ -90,9 +91,11 @@ class PushServiceImpl : PushService() {
             val msg = r.message
             val senderId = msg?.userId
             val chName = r.channelName
+            // 添付だけの発言は、プッシュの本文が空。取れたメッセージの添付から文を作る (D-170)
+            val body = if (p.body.isNotBlank()) g.store.plainText(p.body) else msg?.let(g.store::summaryOf) ?: ChatStore.NO_BODY
             Notifier.post(
                 ctx,
-                InAppNotice(p.title, g.store.plainText(p.body), chId, p.data?.messageId, sender = sender, senderId = senderId, channelName = chName, createdAt = msg?.createdAt, forMe = p.data?.forMe ?: true),
+                InAppNotice(p.title, body, chId, p.data?.messageId, sender = sender, senderId = senderId, channelName = chName, createdAt = msg?.createdAt, forMe = p.data?.forMe ?: true),
                 tag = p.data?.messageId ?: p.tag,
             )
         }

@@ -410,7 +410,7 @@ private fun ReplyPreview(replyId: String, channelId: String, cb: MessageCallback
             Avatar(target.userId, 16.dp)
             val u = rememberUser(target.userId)
             Text(u?.name ?: "", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-            Text(LocalStore.current.plainText(target.content).replace('\n', ' '), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(LocalStore.current.summaryOf(target).replace('\n', ' '), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -454,7 +454,7 @@ private fun MessageLinkPreview(channelId: String, messageId: String, cb: Message
                 Text(rememberUser(target.userId)?.name ?: "", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                 Text(friendlyTime(target.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(LocalStore.current.plainText(target.content), maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+            Text(LocalStore.current.summaryOf(target), maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

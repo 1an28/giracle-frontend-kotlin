@@ -203,7 +203,7 @@ private fun ResultRow(m: Message, channelName: String?, onClick: () -> Unit) {
                 Text(u?.name ?: "…", fontWeight = FontWeight.Bold)
                 Text("#${channelName ?: "?"} ・ ${friendlyTime(m.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(store.plainText(m.content), maxLines = 4, overflow = TextOverflow.Ellipsis)
+            if (m.content.isNotBlank()) Text(store.plainText(m.content), maxLines = 4, overflow = TextOverflow.Ellipsis)
             if (m.files.isNotEmpty()) Text("添付 ${m.files.size} 件", style = MaterialTheme.typography.labelSmall)
         }
     }

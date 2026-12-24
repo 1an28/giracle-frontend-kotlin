@@ -733,7 +733,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text("メッセージを削除しますか？") },
-            text = { Text(store.plainText(m.content), maxLines = 4, overflow = TextOverflow.Ellipsis) },
+            text = { Text(store.summaryOf(m), maxLines = 4, overflow = TextOverflow.Ellipsis) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = null

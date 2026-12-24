@@ -610,7 +610,7 @@ fun Composer(
             if (editing != null) EditBanner(channelId, editing) { edits.discard(editing.messageId) }
             replyTo?.let { r ->
                 val u = rememberUser(r.userId)
-                Banner(AppIcons.Reply, "${u?.name ?: ""} へ返信: ${store.plainText(r.content).replace('\n', ' ')}", onCancelReply, Modifier.testTag(TestTags.COMPOSER_REPLY))
+                Banner(AppIcons.Reply, "${u?.name ?: ""} へ返信: ${store.summaryOf(r).replace('\n', ' ')}", onCancelReply, Modifier.testTag(TestTags.COMPOSER_REPLY))
             }
             if (attachments.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
