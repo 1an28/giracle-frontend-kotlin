@@ -17,7 +17,9 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,6 +35,9 @@ class PhotoNameTest {
     private val ctx: Context get() = ApplicationProvider.getApplicationContext()
     private val graph: AppGraph get() = ApplicationProvider.getApplicationContext<GiracleApp>().graph
     private val photo = FileAttached(id = "p1", actualFileName = "trip.PNG", type = "image/webp")
+
+    @Before fun setUp() = forgetFileProviderRoots()
+    @After fun tearDown() = forgetFileProviderRoots()
 
     @Test fun extensionFollowsTheType() {
         fun check(expected: String, name: String, type: String) = assertEquals(expected, ShareFiles.photoName(name, type))
@@ -64,7 +69,6 @@ class PhotoNameTest {
     }
 
     @Test fun sharedWithTheRightExtension() {
-        androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.let { (it.get(null) as MutableMap<*, *>).clear() }
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest) = MockResponse.Builder().body("x").build() }
             server.start()
