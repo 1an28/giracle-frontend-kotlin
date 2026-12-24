@@ -240,6 +240,8 @@ class ReleaseAppTest {
             sharedMsg = admin.recent(channelId).firstOrNull { it.content.contains("共有テスト $suffix") && it.files.size == 2 }
             sharedMsg != null
         }
+        // 選んだ順 (画像、文書) に並ぶ。画像は縮める手間があるので、並行して送ると後ろになりやすい (#324、D-174)
+        assertTrue("添付が選んだ順に並んでいない: ${sharedMsg!!.files}", sharedMsg!!.files.first().second.startsWith("image/"))
         val imageId = sharedMsg!!.files.first { it.second.startsWith("image/") }.first
         wait(res("channel.image_loaded:$imageId"), 30_000, "送った画像の読み込みと表示")
         wait(By.text(txt), 10_000, "送った文書ファイルの表示")
