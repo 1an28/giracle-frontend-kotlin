@@ -282,8 +282,11 @@ class KeepScreenStateTest {
         start()
         openC0(); scrollTo("m80")
         val before = shown()
-        rule.onNode(androidx.compose.ui.test.hasText("発言 10", substring = true) and androidx.compose.ui.test.hasClickAction()).performClick()
-        waitFor("引用の先") { "m10" in shown() }; settle()
+        fun jump() {
+            rule.onNode(androidx.compose.ui.test.hasText("発言 10", substring = true) and androidx.compose.ui.test.hasClickAction()).performClick()
+            waitFor("引用の先") { "m10" in shown() }; settle()
+        }
+        jump()
         val there = shown()
         info(); back()
         assertEquals(there, shown())
@@ -291,6 +294,11 @@ class KeepScreenStateTest {
         assertEquals(before, shown())
         info(); back()
         assertEquals(before, shown())
+        assertFalse(exists(TestTags.CHANNEL_JUMP_BACK))
+        // 跳んだままチャンネルを閉じたら、開き直したときには残さない
+        jump()
+        assertTrue(exists(TestTags.CHANNEL_JUMP_BACK))
+        back(); openC0()
         assertFalse(exists(TestTags.CHANNEL_JUMP_BACK))
     }
 
