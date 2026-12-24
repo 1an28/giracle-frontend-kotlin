@@ -975,7 +975,7 @@ Discord・Slack・Telegram が同じ場面でどうしているか (見ていな
 - 読んだだけ: 編集の途中 (D-153)・添付・アップロード待ちの発言 (D-173) も同じ所 (`AppGraph.signOutLocal`) で消える。端末のプッシュの登録も解くので、入り直すまで通知は届かない。
   期限が切れてからアプリを開くまでは、通知は届くが、通知からの返信は 401 で「返信を送れませんでした」になり、打った文は残らない見込み
 - ほかのアプリ (原文):
-  - Mattermost: 期限が近いことを、日数入りの通知「Session Expired」「Please log in to continue receiving notifications…」で知らせる作り (`scheduleExpiredNotification`)。手元のデータは消す側 (`terminateSession`) を呼ぶ
+  - Mattermost: 期限の時刻に、端末の通知「Session Expired」「Please log in to continue receiving notifications…」が出るよう予約しておく (`scheduleExpiredNotification` の `fireDate`)。手元のデータは消す側 (`terminateSession`) を呼ぶ
   - Element X: 認証の失敗ではセッションの記録を消さず「無効」の印を付け (`isTokenValid = false`)、どのアカウントか・考えられる理由を並べた専用の画面 (`SignedOutView`) を出す
 - 良くなること: 書いたものが消えない。「期限が切れたので入り直してください」と分かり、パスワードだけで元の場所に戻れる
 - 起きる見込み (見立て): 高い。サーバーの作りどおりなら、全員が 14 日に 1 回。ただし本番のサーバーがこの版で動いているかは確かめていない。そのとき下書きや送信待ちがある人だけが、文を失う
