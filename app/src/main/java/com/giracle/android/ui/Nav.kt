@@ -26,10 +26,36 @@ class Navigator {
     val stack = mutableStateListOf<Screen>(Screen.Home)
     val current: Screen get() = stack.last()
 
+    /**
+     * 履歴から外れた画面を、状態の鍵 ([stateKey]) と一緒に知らせる。残した状態 (スクロール位置など) を捨てるため (D-178)。
+     * 外れた画面は、まだ表示されていることがある (次の描画で消える)
+     */
+    var onDropped: (key: String, screen: Screen) -> Unit = { _, _ -> }
+
+    /** いま出ている画面の、状態を残す鍵 */
+    val currentKey: String get() = stateKey(stack.lastIndex)
+
+    /** 履歴の [index] 番目の画面の、状態を残す鍵。同じ画面が 2 つ重なっても別の鍵になるよう、下から何番目かを付ける */
+    private fun stateKey(index: Int): String {
+        val key = stack[index].stableKey()
+        return key + "#" + (0 until index).count { stack[it].stableKey() == key }
+    }
+
+    /** そのチャンネルが履歴に残っているか (上に別の画面を重ねただけで、戻ってくるか) */
+    fun holdsChannel(channelId: String): Boolean = stack.any { it is Screen.Channel && it.channelId == channelId }
+
+    private fun removeAt(index: Int) {
+        val key = stateKey(index)
+        val s = stack.removeAt(index)
+        onDropped(key, s)
+    }
+
     fun push(s: Screen) {
-        // 同じチャンネルを重ねて開かない
         if (stack.last() == s) return
-        if (s is Screen.Channel) stack.removeAll { it is Screen.Channel && it.channelId == s.channelId && it != s }
+        // 同じチャンネルを重ねて開かない。下にあったほうの状態も捨てる (開き直したら、指定のメッセージか未読の始まりから)
+        if (s is Screen.Channel) {
+            for (i in stack.lastIndex downTo 1) if ((stack[i] as? Screen.Channel)?.channelId == s.channelId) removeAt(i)
+        }
         stack.add(s)
     }
 
@@ -39,19 +65,27 @@ class Navigator {
         android.util.Log.i("GiracleNav", "openChannel $channelId msg=$messageId from=" + Throwable().stackTrace.getOrNull(1)?.let { "${it.className}.${it.methodName}:${it.lineNumber}" })
         val target = Screen.Channel(channelId, messageId)
         val top = stack.last()
-        if (top is Screen.Channel) stack[stack.lastIndex] = target else push(target)
+        if (top !is Screen.Channel) return push(target)
+        // 同じチャンネルの中で跳ぶだけなら、画面はそのまま続くので捨てない
+        val left = if (top.channelId != channelId) currentKey else null
+        stack[stack.lastIndex] = target
+        if (left != null) onDropped(left, top)
     }
 
     fun pop(): Boolean {
         if (stack.size <= 1) return false
-        stack.removeAt(stack.lastIndex)
+        removeAt(stack.lastIndex)
         return true
     }
 
     fun reset() {
-        stack.clear()
-        stack.add(Screen.Home)
+        while (pop()) Unit
     }
+}
+
+internal fun Screen.stableKey(): String = when (this) {
+    is Screen.Channel -> "ch:$channelId"
+    else -> toString()
 }
 
 /**
