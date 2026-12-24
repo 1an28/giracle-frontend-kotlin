@@ -416,7 +416,6 @@ private fun ColumnScope.BotTab() {
 @Composable
 private fun ColumnScope.AppTab() {
     val graph = LocalGraph.current
-    val scope = rememberCoroutineScope()
     val server by LocalStore.current.serverConfig.collectAsStateWithLifecycle()
     Text("接続先: ${graph.prefs.serverUrl}", style = MaterialTheme.typography.bodyMedium)
     Text("サーバー: ${server.name}")
@@ -425,7 +424,7 @@ private fun ColumnScope.AppTab() {
         val loader = coil3.SingletonImageLoader.get(graph.appContext)
         loader.memoryCache?.clear(); loader.diskCache?.clear()
     }) { Text("画像キャッシュを消す") }
-    Button(onClick = { scope.launch { graph.signOut() } }) { Text("ログアウト") }
+    com.giracle.android.ui.common.SignOutButton(filled = true)
 }
 
 /**

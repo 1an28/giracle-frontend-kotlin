@@ -121,6 +121,8 @@ class Attachment(val uri: Uri, val name: String, val size: Long) {
     /** 電波が無くて失敗した (つながったら自動でやり直す。#36) */
     var waitingNetwork by mutableStateOf(false)
     var job: Job? = null
+    /** まだ済んでいない (電波待ちを含む) */
+    val uploading: Boolean get() = (fileId == null && error == null) || waitingNetwork
 }
 
 /**
@@ -233,6 +235,8 @@ fun Composer(
     focusSignal: Int = 0,
     /** 送れた (サーバーが受け取った) メッセージの ID を知らせる。画面がそこまで送る (#58) */
     onSent: (String) -> Unit = {},
+    /** 送信待ちから入力欄に戻した発言の返信先 (D-173) */
+    onRestoreReply: (Message) -> Unit = {},
 ) {
     val graph = LocalGraph.current
     val store = LocalStore.current
@@ -383,44 +387,13 @@ fun Composer(
 
     // ---- 添付 ----
     // アップロードはアプリの scope で行い、途中でチャンネルを離れても続ける (済んだら、戻ったときに済んだ添付として出る。D-130)。
-    // 外したとき (a.job の取り消し) とログアウト (Drafts.clear) で止める。画面を抱え込まないよう appCtx を使う
-    val uploadChannel = channelId
-    fun upload(a: Attachment) {
-        a.job = graph.scope.launch(Dispatchers.Main.immediate) {
-            try {
-                var base = appCtx.uploadFileFrom(a.uri)
-                // 写真は送る前に縮める (#28、D-025)。縮めた方が小さいときだけ差し替える
-                if (graph.prefs.settings.value.shrinkImages && ImageShrinker.isTarget(base.mime)) {
-                    val shrunk = withContext(Dispatchers.Default) { ImageShrinker.shrink(appCtx.contentResolver, a.uri, base.mime, a.size) }
-                    if (shrunk != null) base = UploadFile(ImageShrinker.jpegName(base.name), "image/jpeg", shrunk.bytes.toRequestBody("image/jpeg".toMediaType()))
-                }
-                if (base.body.contentLength() >= server.messageMaxFileSize) {
-                    a.error = "ファイルが大きすぎます (上限 ${humanSize(server.messageMaxFileSize)})"
-                    return@launch
-                }
-                val counting = UploadFile(base.name, base.mime, ProgressBody(base.body) { a.progress = it })
-                a.fileId = graph.api.uploadFile(uploadChannel, counting)
-                a.progress = 1f
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (Outbox.isNetworkFailure(e)) {
-                    a.waitingNetwork = true
-                    a.error = "つながったら自動でやり直します"
-                } else a.error = e.userMessage()
-            }
-        }
-    }
+    // 外したとき (a.job の取り消し) とログアウト (Drafts.clear) で止める
+    fun upload(a: Attachment) = startUpload(graph, channelId, a)
     // 電波が無くて失敗した添付は、つながったら (WebSocket の接続) やり直す (#36)
     LaunchedEffect(attachments) {
         graph.ws.state.collect { st ->
             if (st == com.giracle.android.data.net.WsClient.State.Connected) {
-                attachments.filter { it.waitingNetwork }.forEach { a ->
-                    a.waitingNetwork = false
-                    a.error = null
-                    a.progress = 0f
-                    upload(a)
-                }
+                attachments.filter { it.waitingNetwork }.forEach { a -> upload(a) }
             }
         }
     }
@@ -457,8 +430,10 @@ fun Composer(
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { addUris(it) }
     var attachMenu by remember { mutableStateOf(false) }
 
-    // 電波待ちの添付があるときも送らせない (添付が抜けたまま送られないように。外せば送れる)
-    val uploading = attachments.any { (it.fileId == null && it.error == null) || it.waitingNetwork }
+    // アップロードが済んでいない (電波待ちを含む) 添付があるか。あるときに送信を押すと、済むのを待って送る (D-173)
+    val uploading = attachments.any { it.uploading }
+    // 直らない失敗の添付があるときは待たせない (待っても送れない。外せば押せる)
+    val cannotWait = uploading && (editing != null || attachments.any { it.error != null && !it.waitingNetwork })
     val text = state.text.toString()
     // 送るのは前後の空行・末尾の空白を削った本文 (D-125)。上限との比べも、削った後の本文で行う
     val trimmed = com.giracle.android.data.trimSendBody(text)
@@ -468,12 +443,12 @@ fun Composer(
     val length = com.giracle.android.data.sendLength(trimmed, server.messageMaxLength, isKnownEmoji) + (escaped.length - trimmed.length)
     val tooLong = length > server.messageMaxLength
     // 添付だけで送れるのは新しい発言だけ。空の本文での編集は、サーバーが断る (#296)
-    val canSend = !sending && editing?.saving != true && !uploading && !tooLong && (trimmed.isNotEmpty() || (editing == null && attachments.any { it.fileId != null }))
+    val canSend = !sending && editing?.saving != true && !cannotWait && !tooLong && (trimmed.isNotEmpty() || (editing == null && attachments.any { it.fileId != null || it.uploading }))
 
     fun submit() {
         if (!canSend) {
             // 押したのに送らなかった理由 (#94)。中身は記録しない
-            SendLog.log(0, "ignored", "sending=$sending saving=${editing?.saving == true} uploading=$uploading tooLong=$tooLong blank=${trimmed.isEmpty()} editing=${editing != null}")
+            SendLog.log(0, "ignored", "sending=$sending saving=${editing?.saving == true} cannotWait=$cannotWait tooLong=$tooLong blank=${trimmed.isEmpty()} editing=${editing != null}")
             return
         }
         // 編集に入った・抜けた直後で、入力欄がまだ前の本文のままなら送らない (編集の本文を、別のメッセージや新しい発言にしない)
@@ -501,6 +476,16 @@ fun Composer(
                     if (graph.store === sessionStore) appCtx.toast("編集を保存できませんでした: ${e.userMessage()}")
                 } finally { editing.saving = false }
             }
+            return
+        }
+        if (uploading) {
+            // 添付のアップロードが済むのを待って送る。画面より長く生きる所に渡し、入力欄は空けて次を打てるようにする (D-173)
+            val waiting = attachments.toList()
+            state.clearText()
+            Drafts.startSend(channelId)
+            attachments.clear()
+            graph.waitingSends.submit(channelId, body, draft = text, waiting, replyTo)
+            onCancelReply()
             return
         }
         com.giracle.android.data.SendTrace.mark("tap")
@@ -606,7 +591,7 @@ fun Composer(
                 }
                 HorizontalDivider()
             }
-            OutboxBar(channelId)
+            OutboxBar(channelId, onRestoreReply)
             if (editing != null) EditBanner(channelId, editing) { edits.discard(editing.messageId) }
             replyTo?.let { r ->
                 val u = rememberUser(r.userId)
@@ -654,7 +639,7 @@ fun Composer(
                     supportingText = if (tooLong) ({ Text("$length / ${server.messageMaxLength} 文字", color = MaterialTheme.colorScheme.error) }) else null,
                 )
                 IconButton(onClick = ::submit, enabled = canSend, modifier = Modifier.testTag(TestTags.COMPOSER_SEND)) {
-                    if (sending || editing?.saving == true || uploading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    if (sending || editing?.saving == true || cannotWait) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     else Icon(if (editing != null) Icons.Default.Edit else Icons.AutoMirrored.Filled.Send, if (editing != null) "保存" else "送信")
                 }
             }
@@ -758,7 +743,7 @@ internal fun receiveMedia(content: TransferableContent, onUris: (List<Uri>) -> U
 }
 
 /** アップロードの進み具合を数える RequestBody */
-private class ProgressBody(private val inner: okhttp3.RequestBody, private val onProgress: (Float) -> Unit) : okhttp3.RequestBody() {
+internal class ProgressBody(private val inner: okhttp3.RequestBody, private val onProgress: (Float) -> Unit) : okhttp3.RequestBody() {
     override fun contentType() = inner.contentType()
     override fun contentLength() = inner.contentLength()
     override fun writeTo(sink: BufferedSink) {
@@ -778,8 +763,9 @@ private class ProgressBody(private val inner: okhttp3.RequestBody, private val o
 
 /** このチャンネルの送信待ち (#30)。電波が戻ったら自動で送る。断られたものは理由を出す */
 @Composable
-private fun OutboxBar(channelId: String) {
+private fun OutboxBar(channelId: String, onRestoreReply: (Message) -> Unit) {
     val graph = LocalGraph.current
+    val latestOnRestoreReply by rememberUpdatedState(onRestoreReply)
     val all by graph.outbox.items.collectAsStateWithLifecycle()
     val me by LocalStore.current.me.collectAsStateWithLifecycle()
     // 前のアカウントで入れたものは出さない (送るときにも捨てる、#74)
@@ -787,23 +773,34 @@ private fun OutboxBar(channelId: String) {
     if (items.isEmpty()) return
     Column(Modifier.fillMaxWidth().testTag(TestTags.COMPOSER_OUTBOX)) {
         for (item in items) {
+            val held = graph.waitingSends.held[item.localId]
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        if (item.error == null) "送信待ち" else "送れませんでした: ${item.error}",
+                        when {
+                            item.error != null -> "送れませんでした: ${item.error}"
+                            held == null -> "送信待ち"
+                            held.attachments.any { it.waitingNetwork } -> "送信待ち (つながったら添付を送ります)"
+                            else -> "添付を送っています ${held.percent}%"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (item.error == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        maxLines = if (item.error == null) 1 else 2, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        item.text.replace('\n', ' ').ifBlank { "(添付ファイル ${item.fileIds.size} 件)" },
+                        item.text.replace('\n', ' ').ifBlank { "(添付ファイル ${item.fileIds.size + item.uploading} 件)" },
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                     )
                 }
-                TextButton(onClick = { graph.flushOutbox(item.localId) }) { Text("今すぐ送る") }
-                // 画面を離れても取り消しは保存し終える (アプリの scope)
-                TextButton(onClick = { graph.scope.launch { graph.outbox.remove(item.localId) } }) { Text("取り消す") }
+                if (item.uploading > 0 || (held != null && item.error != null)) {
+                    // 本文も添付も返信先も失わずに取りやめる (D-173)
+                    TextButton(onClick = { graph.waitingSends.restore(item) { latestOnRestoreReply(it) } }) { Text("入力欄に戻す") }
+                } else if (held == null) {
+                    TextButton(onClick = { graph.flushOutbox(item.localId) }) { Text("今すぐ送る") }
+                    // 画面を離れても取り消しは保存し終える (アプリの scope)
+                    TextButton(onClick = { graph.scope.launch { graph.outbox.remove(item.localId) } }) { Text("取り消す") }
+                }
             }
         }
         HorizontalDivider()
