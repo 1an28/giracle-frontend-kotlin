@@ -8,6 +8,7 @@
 #              -Pgiracle.updateCheckUrl=http://localhost:3335/latest.json で作る)。空にすると立てず、知らせの確認も飛ばす
 #   PREV_APK : 上書き更新の確認 (D-075 の 3、D-080) の元にする前の版の APK (APP_APK と同じ鍵で署名したもの)。
 #              空なら飛ばす。指定したのにファイルが無ければ (前の版を作れなかった) 失敗にする
+#   ONLY_TEST : ReleaseAppTest のテストの名前。指定すると、それだけを流して終わる (古い Android で 1 つだけ見るとき。D-180)
 # 結果は e2e-out/ (画面・logcat・crash バッファ) に置く。
 set -uo pipefail
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -137,6 +138,20 @@ fi
 # 権限は付けずに入れる (通知の権限の確認画面が出ることも確かめるため)
 [ $UPGRADE_RUN = 1 ] && "$ADB" uninstall "$APP_PKG" > /dev/null 2>&1
 "$ADB" install -r "$APP_APK" || { echo "::error::確かめる APK を入れられない"; exit 1; }
+
+if [ -n "${ONLY_TEST:-}" ]; then
+  logcat_start "$OUT/logcat.txt" "$ONLY_TEST"
+  "$ADB" shell am instrument -w -e appPackage "$APP_PKG" -e server http://localhost:3333 \
+    -e class "com.giracle.e2e.ReleaseAppTest#$ONLY_TEST" "$TEST_PKG/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$OUT/instrument.txt"
+  logcat_stop "$OUT/logcat.txt" "$ONLY_TEST"
+  "$ADB" pull "/sdcard/Android/data/$TEST_PKG/files/screenshots" "$OUT/" > /dev/null 2>&1 || true
+  echo "::group::e2e の結果の印"; grep -o "E2E-RESULT .*" "$OUT/logcat.txt"; echo "::endgroup::"
+  echo "::group::手がかり (操作・ダウンロード・権限・落ちた記録)"
+  grep -E "GiracleE2E|AndroidRuntime|Download(Manager|Provider|Thread)|WRITE_EXTERNAL_STORAGE|GrantPermissions" "$OUT/logcat.txt" | tail -n 200
+  echo "::endgroup::"
+  grep -q '^OK (' "$OUT/instrument.txt" || { echo "::error::$ONLY_TEST が失敗した"; exit 1; }
+  exit 0
+fi
 
 logcat_start "$OUT/logcat.txt" fast
 t0=$(date +%s)
