@@ -120,9 +120,31 @@ class Attachment(val uri: Uri, val name: String, val size: Long) {
     var error by mutableStateOf<String?>(null)
     /** 電波が無くて失敗した (つながったら自動でやり直す。#36) */
     var waitingNetwork by mutableStateOf(false)
+    /** 済んだ順の番号 (小さいほど先)。サーバーはこの順に並べる */
+    var uploadedNo = 0L
+    /** 送る用意はできて、先に選んだ添付が済むのを待っている (D-174) */
+    var queued by mutableStateOf(false)
     var job: Job? = null
     /** まだ済んでいない (電波待ちを含む) */
     val uploading: Boolean get() = (fileId == null && error == null) || waitingNetwork
+}
+
+/**
+ * 今アップロードが済んだ [a] を、先に済んでいるものの後ろへ動かす (D-174)。サーバーは届いた順に並べるので、
+ * 失敗してやり直した添付は、選んだ位置ではなく後ろに並ぶ。入力欄の並びを、送った後の並びに合わせておく
+ */
+internal fun moveAfterUploaded(list: MutableList<Attachment>, a: Attachment) {
+    val from = list.indexOf(a)
+    val last = list.indexOfLast { it !== a && it.fileId != null }
+    if (from < 0 || last < from) return
+    list.removeAt(from)
+    list.add(last, a)
+}
+
+/** 別々にアップロードしていたものを 1 つの並びにした後、済んでいるものどうしを済んだ順に並べ直す (D-173) */
+internal fun sortUploaded(list: MutableList<Attachment>) {
+    val done = list.filter { it.fileId != null }.sortedBy { it.uploadedNo }.iterator()
+    for (i in list.indices) if (list[i].fileId != null) list[i] = done.next()
 }
 
 /**
@@ -197,7 +219,7 @@ object Drafts {
     fun failSend(ctx: android.content.Context, channelId: String, text: String, attachments: List<Attachment>) {
         set(channelId, joinRestored(text, get(ctx, channelId)))
         persist(ctx, channelId)
-        if (attachments.isNotEmpty()) attachmentsOf(channelId).addAll(attachments)
+        if (attachments.isNotEmpty()) attachmentsOf(channelId).addAll(0, attachments) // 本文と同じく前に戻す。先にアップロードしたものなので、順もこれで合う (D-174)
         _restored.tryEmit(Restored(channelId, text))
     }
 
@@ -388,7 +410,7 @@ fun Composer(
     // ---- 添付 ----
     // アップロードはアプリの scope で行い、途中でチャンネルを離れても続ける (済んだら、戻ったときに済んだ添付として出る。D-130)。
     // 外したとき (a.job の取り消し) とログアウト (Drafts.clear) で止める
-    fun upload(a: Attachment) = startUpload(graph, channelId, a)
+    fun upload(a: Attachment) = startUpload(graph, channelId, attachments, a)
     // 電波が無くて失敗した添付は、つながったら (WebSocket の接続) やり直す (#36)
     LaunchedEffect(attachments) {
         graph.ws.state.collect { st ->
@@ -724,7 +746,7 @@ private fun AttachmentChip(a: Attachment, onRemove: () -> Unit) {
         }
         Column(Modifier.weight(1f, fill = false).padding(horizontal = 6.dp, vertical = 4.dp)) {
             Text(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
-            Text(a.error ?: if (a.size >= 0) humanSize(a.size) else "", style = MaterialTheme.typography.labelSmall, color = if (a.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            Text(a.error ?: if (a.queued) "順番待ち" else if (a.size >= 0) humanSize(a.size) else "", style = MaterialTheme.typography.labelSmall, color = if (a.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
         }
         IconButton(onClick = onRemove) { Icon(Icons.Default.Close, "外す", Modifier.size(16.dp)) }
     }
@@ -781,7 +803,7 @@ private fun OutboxBar(channelId: String, onRestoreReply: (Message) -> Unit) {
                             item.error != null -> "送れませんでした: ${item.error}"
                             held == null -> "送信待ち"
                             held.attachments.any { it.waitingNetwork } -> "送信待ち (つながったら添付を送ります)"
-                            else -> "添付を送っています ${held.percent}%"
+                            else -> "添付を送信中 ${held.percent}%"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (item.error == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,

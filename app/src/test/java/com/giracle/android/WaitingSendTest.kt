@@ -368,11 +368,19 @@ class WaitingSendTest {
 
     /** 直らない失敗の添付が見えている間は、待たせる送信を始めさせない */
     @Test fun cannotPressWithFailedAttachment() {
-        rejectedFile = "b.txt"
+        rejectedFile = "a.txt"
         rejectAtOnce = true
         show(graph, "a.txt", "b.txt")
         await { Drafts.attachmentsOf(channelId).any { it.error != null } }
         send.assertIsNotEnabled()
+    }
+
+    /** 待つ間に選んで先に済んだ添付があるとき、戻した後の並びは、サーバーに並ぶ順 (済んだ順) に合わせる */
+    @Test fun restoredAttachmentsFollowServerOrder() {
+        fun a(n: String, no: Long) = com.giracle.android.ui.channel.Attachment(android.net.Uri.EMPTY, n, 1).apply { if (no > 0) { fileId = n; uploadedNo = no } }
+        val list = mutableListOf(a("held", 5), a("heldWaiting", 0), a("new", 3))
+        com.giracle.android.ui.channel.sortUploaded(list)
+        assertEquals(listOf("new", "heldWaiting", "held"), list.map { it.name })
     }
 
     companion object { val NAMES = listOf("a.txt", "b.txt") }

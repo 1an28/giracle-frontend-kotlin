@@ -1,6 +1,7 @@
 package com.giracle.android.ui.channel
 
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.toMutableStateList
 import com.giracle.android.AppGraph
 import com.giracle.android.data.ImageShrinker
 import com.giracle.android.data.Outbox
@@ -17,11 +18,9 @@ import com.giracle.android.ui.common.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,11 +29,19 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.FileNotFoundException
 import java.util.UUID
 
+/** アップロードが済んだ数。[Attachment.uploadedNo] に使う。触るのはメインスレッドだけ */
+private var uploadedCount = 0L
+
 /**
  * 添付 [a] を [channelId] へアップロードし始める (やり直しも同じ)。アプリの scope で行い、画面を離れても続ける (D-130)。
+ * 送るのは、同じ発言の添付 [list] の中で 1 つずつ。サーバーは届いた順に並べて返すので、並行して送ると小さいものが先に並ぶ (#324、D-174)。
+ * 縮めるのは並行に行う。
  * 結果は [a] の fileId・error・waitingNetwork に入る
  */
-internal fun startUpload(graph: AppGraph, channelId: String, a: Attachment) {
+internal fun startUpload(graph: AppGraph, channelId: String, list: MutableList<Attachment>, a: Attachment) {
+    // 今送っている・待っているものが全部終わってから送る (成功・失敗・外したのどれでも終わりなので、1 つの失敗で後ろは止まらない)。
+    // 直前の 1 つだけを待つと、それが外されたときに、その前のものを追い越す
+    val before = list.mapNotNull { if (it === a) null else it.job?.takeIf(Job::isActive) }
     val ctx = graph.appContext
     a.waitingNetwork = false
     a.error = null
@@ -52,9 +59,14 @@ internal fun startUpload(graph: AppGraph, channelId: String, a: Attachment) {
                 a.error = "ファイルが大きすぎます (上限 ${humanSize(max)})"
                 return@launch
             }
+            a.queued = before.any { it.isActive }
+            before.joinAll()
+            a.queued = false
             val counting = UploadFile(base.name, base.mime, ProgressBody(base.body) { a.progress = it })
             a.fileId = graph.api.uploadFile(channelId, counting)
             a.progress = 1f
+            a.uploadedNo = ++uploadedCount
+            moveAfterUploaded(list, a)
         } catch (e: CancellationException) {
             throw e
         } catch (e: FileNotFoundException) {
@@ -76,7 +88,7 @@ internal fun startUpload(graph: AppGraph, channelId: String, a: Attachment) {
  * 触るのはメインスレッドだけ
  */
 class WaitingSends(private val graph: AppGraph) {
-    class Held(val attachments: List<Attachment>, val replyTo: Message?) {
+    class Held(val attachments: MutableList<Attachment>, val replyTo: Message?) {
         var job: Job? = null
         val percent: Int get() = (attachments.sumOf { it.progress.toDouble() } / attachments.size * 100).toInt()
     }
@@ -94,7 +106,7 @@ class WaitingSends(private val graph: AppGraph) {
             UUID.randomUUID().toString(), channelId, body, replyTo = replyTo?.id, createdAt = System.currentTimeMillis(),
             userId = sessionStore.me.value?.id ?: graph.prefs.userId, uploading = attachments.size, draft = draft,
         )
-        val h = Held(attachments, replyTo)
+        val h = Held(attachments.toMutableStateList(), replyTo)
         _held[item.localId] = h
         SendLog.log(0, "wait_upload", "len=${body.length} files=${attachments.size} reply=${replyTo != null}")
         h.job = graph.scope.launch(Dispatchers.Main.immediate) {
@@ -102,12 +114,12 @@ class WaitingSends(private val graph: AppGraph) {
             // 箱を端末に書き終えてから、下書きのほうを消す (間でアプリが終わっても、どちらかに残る)
             if (graph.store === sessionStore) Drafts.finishSend(graph.appContext, channelId)
             try {
-                coroutineScope { attachments.map { async { awaitUpload(channelId, it) } }.awaitAll() }
+                awaitUploads(channelId, h.attachments)
             } catch (e: UploadFailed) {
                 if (graph.outbox.uploadFailed(item.localId, e.reason)) graph.appContext.toast("添付を送れませんでした。発言は入力欄の上に残しています")
                 return@launch
             }
-            if (!graph.outbox.uploaded(item.localId, attachments.map { it.fileId!! })) return@launch
+            if (!graph.outbox.uploaded(item.localId, h.attachments.map { it.fileId!! })) return@launch
             graph.flushOutboxItem(item.localId)
             // 断られたら、入力欄に戻せるよう添付を持ち続ける。送れた・電波で送れなかった (箱が後で送る) なら手放す
             if (graph.outbox.items.value.none { it.localId == item.localId && it.error != null }) _held.remove(item.localId)
@@ -116,17 +128,18 @@ class WaitingSends(private val graph: AppGraph) {
 
     private class UploadFailed(val reason: String) : Exception(reason)
 
-    /** [a] のアップロードが済むまで待つ。電波の失敗ならやり直し、直らない失敗なら [UploadFailed] */
-    private suspend fun awaitUpload(channelId: String, a: Attachment) {
+    /** 全部のアップロードが済むまで待つ。電波の失敗はやり直し、直らない失敗があれば [UploadFailed] */
+    private suspend fun awaitUploads(channelId: String, list: MutableList<Attachment>) {
         var wait = retryDelayMs
         while (true) {
-            a.job?.join()
-            if (a.fileId != null) return
-            if (!a.waitingNetwork) throw UploadFailed("${a.name}: ${a.error ?: "中断されました"}")
+            list.mapNotNull { it.job }.joinAll()
+            list.firstOrNull { it.fileId == null && !it.waitingNetwork }?.let { throw UploadFailed("${it.name}: ${it.error ?: "中断されました"}") }
+            val waiting = list.filter { it.waitingNetwork }
+            if (waiting.isEmpty()) return
             // つながった知らせだけに頼らない (接続したまま一瞬切れることがある。D-064)
             withTimeoutOrNull(wait) { graph.ws.state.drop(1).first { it == WsClient.State.Connected } }
             wait = (wait * 2).coerceAtMost(60_000L)
-            startUpload(graph, channelId, a)
+            waiting.forEach { startUpload(graph, channelId, list, it) } // 選んだ順のまま
         }
     }
 
@@ -161,7 +174,9 @@ class WaitingSends(private val graph: AppGraph) {
             // 編集の途中なら止めて (本文は残る) 下書きを出す
             Drafts.editsOf(ctx, taken.channelId).pause()
             Drafts.failSend(ctx, taken.channelId, taken.draft ?: taken.text, h?.attachments.orEmpty())
-            h?.attachments?.filter { it.waitingNetwork }?.forEach { startUpload(graph, taken.channelId, it) }
+            val list = Drafts.attachmentsOf(taken.channelId)
+            sortUploaded(list) // 待つ間に選んだ添付が、先に済んでいることがある
+            h?.attachments?.filter { it.waitingNetwork }?.forEach { startUpload(graph, taken.channelId, list, it) }
             if (reply != null) onReply(reply)
             if (replyLost) ctx.toast("返信先のメッセージが見つからないため、返信ではなくなりました")
             graph.outbox.saveNow() // 下書きに書いてから、箱のほうを消す

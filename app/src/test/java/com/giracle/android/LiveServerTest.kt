@@ -128,6 +128,11 @@ class LiveServerTest {
         assertEquals("dot.png", withFile.files.first().actualFileName)
         val hist = a.api.history(ch)
         assertEquals(2, hist.imageDimensions[fileId]?.width)
+        // 添付は、アップロードした順に並んで返る (fileIds の順ではない)。アプリはこれを当てにして、選んだ順に 1 つずつ送る (#324、D-174)。
+        // サーバーが fileIds の順で返すようになったら、ここが落ちる。そのときは並行に戻せる
+        val inOrder = List(4) { i -> a.api.uploadFile(ch, UploadFile("o$i.txt", "text/plain", "x$i".toRequestBody("text/plain".toMediaType()))) }
+        val ordered = a.store.send(ch, "順番", inOrder.reversed(), null)
+        assertEquals(inOrder, a.api.history(ch).history.first { it.id == ordered.id }.files.map { it.id })
 
         // 既読・新着
         a.store.markRead(ch)

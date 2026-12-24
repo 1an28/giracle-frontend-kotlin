@@ -218,16 +218,7 @@ class ReleaseAppTest {
         val png = "e2e-$suffix.png"
         val txt = "e2e-$suffix.txt"
         writeShareFiles(png, txt)
-        val uris = arrayListOf(shareUri(png), shareUri(txt))
-        val share = android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).apply {
-            type = "*/*"
-            putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, uris)
-            putExtra(android.content.Intent.EXTRA_TEXT, "共有テスト $suffix")
-            clipData = android.content.ClipData.newRawUri("", uris[0]).apply { addItem(android.content.ClipData.Item(uris[1])) }
-            setPackage(pkg)
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        instr.context.startActivity(share)
+        startShare("共有テスト $suffix", png, txt)
         wait(res("home.share_banner"), 15_000, "共有の送り先を選ぶ案内 (ホーム)")
         shot("share_home")
         findScrolling(res("home.channel:$channelId"), "確認用チャンネル (共有の送り先)").click()
@@ -240,6 +231,8 @@ class ReleaseAppTest {
             sharedMsg = admin.recent(channelId).firstOrNull { it.content.contains("共有テスト $suffix") && it.files.size == 2 }
             sharedMsg != null
         }
+        // 選んだ順 (画像、文書) に並ぶ。画像は縮める手間があるので、並行して送ると後ろになりやすい (#324、D-174)
+        assertTrue("添付が選んだ順に並んでいない: ${sharedMsg!!.files}", sharedMsg!!.files.first().second.startsWith("image/"))
         val imageId = sharedMsg!!.files.first { it.second.startsWith("image/") }.first
         wait(res("channel.image_loaded:$imageId"), 30_000, "送った画像の読み込みと表示")
         wait(By.text(txt), 10_000, "送った文書ファイルの表示")
@@ -640,6 +633,30 @@ class ReleaseAppTest {
                 done(res("channel.message:$bFirst"))
             }
             shot("ux_search")
+            // 添付のアップロードが済む前に送信を押し、すぐチャンネルを離れても、1 回だけ、本文と添付がそろって届く (D-173)。
+            // 済む前に押せたかは回線と端末の速さによるので、判定にせず記録に出す (waited)
+            val early = "先に送信-$suffix"
+            val png = "early-$suffix.png"
+            val txt = "early-$suffix.txt"
+            writeShareFiles(png, txt)
+            File(File(instr.context.cacheDir, "share"), txt).writeText("0123456789abcdef".repeat(25_000)) // 400KB (サーバーの上限は 512KB)
+            val earlySince = logcatClock()
+            startShare(early, png, txt)
+            wait(res("home.share_banner"), 15_000, "共有の送り先を選ぶ案内 (ホーム)")
+            findScrolling(res("home.channel:$channelId"), "チャンネル A (共有の送り先)").click()
+            waitFor("アップロードを待たずに送信を押せる", 15_000) { device.findObject(res("composer.send"))?.isEnabled == true }
+            wait(res("composer.send"), 5_000, "送信ボタン").click()
+            shot("ux_early_send")
+            hideKeyboard()
+            device.pressBack()
+            wait(res("screen.home"), 10_000, "ホーム画面 (送っている間に離れる)")
+            waitFor("サーバーに、先に送信を押した投稿が届く", 60_000) { admin.recent(channelId).any { it.content.contains(early) } }
+            SystemClock.sleep(3_000) // 二重に届くなら、この間に届く
+            val got = admin.recent(channelId).filter { it.content.contains(early) }
+            assertEquals("先に送信を押した投稿の数", 1, got.size)
+            assertEquals("先に送信を押した投稿の添付の数", 2, got[0].files.size)
+            val waited = device.executeShellCommand("logcat -d -s GiracleSend:I").lines().any { "wait_upload" in it && it.take(18) >= earlySince }
+            Log.i(TAG, "E2E-RESULT ux net=$uxNet task=early_send waited=$waited")
             assertAlive("よく使う作業の測定の後")
             Log.i(TAG, "E2E-RESULT ux_test=done net=$uxNet sdk=${android.os.Build.VERSION.SDK_INT}")
         } finally {
@@ -1233,6 +1250,19 @@ class ReleaseAppTest {
         android.graphics.Canvas(bmp).drawColor(android.graphics.Color.rgb(0x33, 0x99, 0xcc))
         File(dir, png).outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
         File(dir, txt).writeText("共有テストの文書 $suffix\n")
+    }
+
+    /** ほかのアプリの「共有」として、文章と 2 つのファイルをアプリに渡す */
+    private fun startShare(text: String, first: String, second: String) {
+        val uris = arrayListOf(shareUri(first), shareUri(second))
+        instr.context.startActivity(android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, uris)
+            putExtra(android.content.Intent.EXTRA_TEXT, text)
+            clipData = android.content.ClipData.newRawUri("", uris[0]).apply { addItem(android.content.ClipData.Item(uris[1])) }
+            setPackage(pkg)
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        })
     }
 
     private fun shareUri(name: String): android.net.Uri = android.net.Uri.parse("content://${ShareProvider.AUTHORITY}/$name")
