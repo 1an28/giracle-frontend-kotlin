@@ -187,6 +187,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     // 範囲を選ぶ窓に出している本文 (D-163)。開いたときの文字のまま持つ。途中で名前が届いたり編集されたりして文字が変わると、選んだ範囲がずれるため
     var selectText by remember { mutableStateOf<String?>(null) }
     var showPins by remember { mutableStateOf(false) }
+    // 跳ぶ前に読んでいた所。「元の位置へ」で戻る (D-182)
+    val jumpBack = rememberSaveable(channelId, saver = JumpBack.saver) { JumpBack() }
 
     // ---- 開く・離れる ----
     LaunchedEffect(channelId) {
@@ -242,6 +244,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
 
     // ---- 指定メッセージへ移動 ----
     suspend fun jump(messageId: String) {
+        // 開いたときの位置合わせの前と、最新を見ているとき (「最新へ」で戻れる) は覚えない
+        val from = if (readArmed && !(listState.isAtBottom && history.atEnd)) listState.layoutInfo.jumpPoint(history) else null
         // 圏外などで取れないときは、落ちずに理由を出す (以前は通知から開いたときに圏外だとアプリが落ちていた)
         // 動かし終えたら (動かせなくても) 既読にしてよい。強調表示の待ち (2.5 秒) は待たない
         val ok = try {
@@ -260,6 +264,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             showFromTop(messageId, newerShown = if (history.atEnd) 0 else 1)
             readArmed = true
             highlight = messageId
+            if (from != null) jumpBack.jumped(from, listState.layoutInfo, history)
             delay(2500)
             highlight = null
         }
@@ -353,6 +358,38 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             }
         }
     }
+    // 跳ぶ前に読んでいた所へ、画面の中の位置まで同じに戻す (D-182)。
+    // 途中で一瞬出たものを見たことにしないよう、「未読の始まりへ」と同じ印 (unreadJumping) で既読・新着の件数・自分宛てを止める
+    fun returnFromJump() {
+        val p = jumpBack.last ?: return
+        if (unreadJumping) return
+        unreadJumping = true
+        scope.launch {
+            try {
+                val found = store.jumpToMessage(channelId, p.id)
+                if (found) {
+                    awaitShown()
+                    // 戻った所が最新に近くても、「最新へ追う」動きで崩さない
+                    alignedAtNewest = history.messages.firstOrNull()?.id
+                    listState.scrollToShowTop(p.id, 0, topMargin) { history }
+                    val i = history.messages.indexOfFirst { it.id == p.id }
+                    if (i >= 0) listState.scrollToItem(i + (if (history.atEnd) 0 else 1), p.offset)
+                } else ctx.toast("元の位置のメッセージを取得できませんでした。削除された可能性があります。")
+                jumpBack.drop(p)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ctx.toast(e.userMessage()) // 圏外など。つながったら押し直せるよう、覚えたままにする
+            } finally {
+                unreadJumping = false
+            }
+        }
+    }
+    // 自分で読み進めて元の位置まで来たら (通り過ぎても) 忘れる
+    LaunchedEffect(jumpBack) {
+        snapshotFlow { jumpBack.last?.takeIf { readArmed && !unreadJumping && jumpBack.reached(listState.layoutInfo, history) } }
+            .collect { if (it != null) jumpBack.drop(it) }
+    }
     // 位置を合わせ終える (readArmed) までは数えない。通知から開くと、飛ぶ前に既読の時刻の前後が一瞬出て、
     // 見ていない未読の始まりが画面に入ることがある (CI の UiScreenshotTest で起きた。D-150)
     LaunchedEffect(unreadPlace, readArmed, unreadJumping) {
@@ -383,7 +420,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     }
 
     // ---- 既読: 最新を表示しているとき ----
-    val atBottom by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < BOTTOM_SLACK_PX } }
+    val atBottom by remember { derivedStateOf { listState.isAtBottom } }
     // 履歴は画面の State (history) から読む。StateFlow の value を直接読むと snapshotFlow が変化に気づかず、
     // 読み込み・取り直しが済んでも既読にし直さないため、未読の丸が残っていた (#153)。
     // 取り直しで一覧の先頭が変わらない (キャッシュに新着が既に入っていた) ときも、キャッシュでなくなったことで既読にする
@@ -485,6 +522,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     }
     val onSent: (String) -> Unit = { id ->
         sentId = id
+        jumpBack.clear()
         // 最新側を読み込んでいないときと、キャッシュを出しているとき (取り直しに失敗した後。D-047) は、
         // 送ったものは一覧に載らない (addMessage が足さない)。最新を読み込み直す。
         // 読み込み直さないと、後の再同期で載ったときに、そのとき読んでいる位置から急に動いてしまう (レビューの指摘)
@@ -631,6 +669,15 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        // いちばん上に置く。出たり消えたりしても、下の 2 つの場所が動かない
+                        if (jumpBack.last != null) {
+                            SmallFab48(onClick = { returnFromJump() }, modifier = Modifier.testTag(TestTags.CHANNEL_JUMP_BACK)) {
+                                Text(
+                                    "元の位置へ", Modifier.padding(horizontal = 12.dp).semantics { contentDescription = "元の位置へ。跳ぶ前に読んでいた所に戻ります" },
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
                         if (showUnread) {
                             SmallFab48(
                                 onClick = { jumpToUnread() },
@@ -638,6 +685,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                             ) { Text("未読の始まりへ", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.labelLarge) }
                         }
                         JumpToLatestButton(!history.atEnd, farFromLatest, newBelow) {
+                            jumpBack.clear()
                             scope.launch {
                                 if (!store.history(channelId).value.atEnd) runCatching { store.jumpToLatest(channelId) }
                                 listState.scrollToItem(0)
@@ -965,6 +1013,8 @@ fun download(ctx: Context, url: String, f: FileAttached, token: String?) {
         ctx.toast("ダウンロードできません: ${e.message}")
     }
 }
+
+private val LazyListState.isAtBottom get() = firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset < BOTTOM_SLACK_PX
 
 /** 未読の始まりが、画面のどこにあるか (一覧は新しいものが下) */
 private enum class UnreadPlace { None, Visible, Above, Below }
