@@ -473,6 +473,13 @@ class ReleaseAppTest {
         // LAN のアドレスのサーバーは、Android 17 以上ではローカルネットワークの権限が要る (#42)。確認画面は別のテストで確かめるので、先に許可しておく
         if ("localhost" !in url && android.os.Build.VERSION.SDK_INT >= 37) shell("pm grant $pkg android.permission.ACCESS_LOCAL_NETWORK")
         launch()
+        // 起動したばかりの端末では、pm clear の後始末 (強制停止) が遅れて、いま起動したアプリを止めることがある (API 35 で見た)。
+        // その記録があるときだけ、起動し直す (アプリが自分で落ちたのを隠さない)
+        SystemClock.sleep(1_500)
+        if (shell("pidof $pkg").isBlank() && "stop $pkg due to clearApplicationUserData" in shell("logcat -d -s ActivityManager:I")) {
+            Log.i(TAG, "E2E-RESULT relaunched_after_clear")
+            launch()
+        }
         val field = wait(r("login.server_url"), 30_000, "ログイン画面")
         shot("launch")
         field.text = url
