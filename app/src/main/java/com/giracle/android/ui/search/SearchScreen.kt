@@ -131,6 +131,8 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
     LaunchedEffect(Unit) {
         // 離れる前の未確定の印が残っていると、語を変えるまで検索が走らない
         s.input = s.input.copy(composition = null)
+        // 始めた直後 (本体が動き出す前) に離れると、finally が走らず「読み込み中」のまま残る
+        if (s.job?.isActive != true) s.busy = false
         val q = s.query()
         if (q != s.doneQuery && shouldAutoSearch(q.content, false, q.channelId, q.userId)) run(true)
     }
