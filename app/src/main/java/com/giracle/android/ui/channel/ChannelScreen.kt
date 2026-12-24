@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -68,6 +67,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -161,11 +162,19 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     val channel = channels.firstOrNull { it.id == channelId }
     val joined = me?.channelJoin?.any { it.channelId == channelId } == true
 
-    val listState = rememberLazyListState()
+    // 上に別の画面を重ねて戻ったときの、離れる前の状態 (D-178)。開き直したときは null。
+    // 保存するときに今の画面から取る ([PlaceKeeper.take]) ので、スクロールのたびには何もしない
+    val keeper = rememberSaveable(channelId, saver = PlaceKeeper.saver) { PlaceKeeper(null) }
+    val back = keeper.back
+    // 位置は番号ではなくメッセージで覚える (離れている間に新着が並ぶと番号がずれる)。最初の描画から合わせて、別の所がひとこま見えないようにする
+    val startAt = remember(channelId) { back?.id?.let { placeIndexOf(store.history(channelId).value, store.resolveSent(it)) } }
+    // 一覧を、離れる前の所に合わせたか
+    var placed by remember(channelId) { mutableStateOf(startAt != null) }
+    val listState = remember { LazyListState(startAt ?: 0, if (startAt != null) back?.offset ?: 0 else 0) }
     // 長いメッセージの上端を画面の上に合わせるときに残す、上のすき間 (新着線が見える高さ。D-160)
     val topMargin = with(LocalDensity.current) { 48.dp.roundToPx() }
     // 上端に合わせたときの、最新のメッセージ。合わせた直後に「最新へ追う」動きで崩さないため
-    var alignedAtNewest by remember(channelId) { mutableStateOf<String?>(null) }
+    var alignedAtNewest by remember(channelId) { mutableStateOf(if (startAt != null) store.history(channelId).value.messages.firstOrNull()?.id else null) }
     suspend fun showFromTop(messageId: String, newerShown: Int) {
         if (listState.scrollToShowTop(messageId, newerShown, topMargin) { history }) alignedAtNewest = history.messages.firstOrNull()?.id
     }
@@ -202,7 +211,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             else error = e.userMessage()
         }
     }
-    DisposableEffect(channelId) { onDispose { store.leaveChannel(channelId) } }
+    DisposableEffect(channelId) { onDispose { store.leaveChannel(channelId, keepAll = nav.holdsChannel(channelId)) } }
     // ピン留めがあるかを、履歴の取得と並べて調べる (履歴の表示を待たせない)。失敗 (古いサーバー・圏外) ならアイコンを出さないだけ (D-091)
     LaunchedEffect(channelId) {
         try {
@@ -241,6 +250,12 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     }
 
     // ---- 指定メッセージへ移動 ----
+    // 跳び終えた (か、跳べないと分かった) 指定。戻ってきたときに跳び直さない (D-178)。同じ所を開き直したときは、残した状態ごと捨てられているので跳ぶ
+    var jumped by remember(channelId) { mutableStateOf(back?.jumped) }
+    fun settled(messageId: String) {
+        readArmed = true
+        if (messageId == jumpTo) jumped = messageId
+    }
     suspend fun jump(messageId: String) {
         // 圏外などで取れないときは、落ちずに理由を出す (以前は通知から開いたときに圏外だとアプリが落ちていた)
         // 動かし終えたら (動かせなくても) 既読にしてよい。強調表示の待ち (2.5 秒) は待たない
@@ -249,47 +264,82 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            readArmed = true
+            settled(messageId)
             ctx.toast(e.userMessage()); return
         }
-        if (!ok) { readArmed = true; ctx.toast("対象のメッセージを取得できませんでした。削除された可能性があります。"); return }
+        if (!ok) { settled(messageId); ctx.toast("対象のメッセージを取得できませんでした。削除された可能性があります。"); return }
         awaitShown()
         val found = store.history(channelId).value.messages.any { it.id == messageId }
-        if (!found) readArmed = true
+        if (!found) settled(messageId)
         if (found) {
             showFromTop(messageId, newerShown = if (history.atEnd) 0 else 1)
-            readArmed = true
+            settled(messageId)
             highlight = messageId
             delay(2500)
             highlight = null
         }
     }
-    LaunchedEffect(jumpTo) { if (jumpTo != null) jump(jumpTo) }
+    LaunchedEffect(jumpTo) {
+        if (jumpTo == null || jumpTo == jumped) return@LaunchedEffect
+        jump(jumpTo)
+    }
 
     // ---- 初回表示位置: 新着線の少し下 (未読の始まりが見えるように) ----
     // キャッシュ (切れていた間の投稿が無い) では未読の始まりが分からないので、取り直した後に合わせる (D-047)。
     // キャッシュを見ている間に利用者がスクロールしていたら、その位置を優先して動かさない
-    var positioned by remember(channelId) { mutableStateOf(jumpTo != null) }
+    var positioned by remember(channelId) { mutableStateOf(jumpTo != null && jumpTo != jumped) }
     val ready = history.loaded && !history.fromCache
     // キャッシュを見ている間に、最新の下端から動いたか (キャッシュを出さなかったら null)。取り直した後の位置では見分けられない:
     // 新しいものが先に並ぶと、一覧は前の最新に留まろうとして、利用者が触れなくても先頭でなくなる (D-160)
     var movedInCache by remember(channelId) { mutableStateOf<Boolean?>(null) }
+    // キャッシュを見ている間の、一覧の一番下の行。取り直した後にもあれば、一覧がその行を保つ
+    var shownInCache by remember(channelId) { mutableStateOf<String?>(null) }
+
+    /** 離れる前に読んでいた所 [place] へ戻す。戻した (戻っていた) ら true。もう無ければ (消された・取れない) false */
+    suspend fun returnTo(place: ReadingPlace): Boolean {
+        // 離れる前の所が最初から出ていて、キャッシュの間に最新まで動かしたなら、ふつうに開いたときと同じ
+        if (placed && movedInCache == false) return false
+        // 出せないまま別の所へ動かしていたら、そちらを優先する
+        if (!placed && movedInCache == true) return true
+        val id = shownInCache.takeIf { placed } ?: store.resolveSent(place.id ?: return false)
+        if (placed && history.messages.any { it.id == id }) return true
+        try {
+            // つなぎ直し・プロセスの終了で、読んでいた範囲が手元から消えていることがある
+            if (!store.jumpToMessage(channelId, id)) return false
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return false
+        }
+        awaitShown()
+        listState.awaitLaidOut({ placeIndexOf(history, id) ?: 0 }) { history }
+        val i = placeIndexOf(history, id) ?: return false
+        listState.scrollToItem(i, if (id == place.id) place.offset else 0)
+        alignedAtNewest = history.messages.firstOrNull()?.id
+        return true
+    }
     LaunchedEffect(ready, history.loaded) {
         if (!ready) {
+            // 前回の内容が、画面より後から届いた (プロセスが終わって戻ったとき)
+            if (!placed) back?.id?.let { placeIndexOf(history, store.resolveSent(it)) }?.let { listState.scrollToItem(it, back.offset); placed = true }
             val newest = history.messages.firstOrNull()?.id
             snapshotFlow {
                 val shown = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
                 // まだ並んでいなければ、一覧の番号で見る。並ぶのを待つと、その前に最新が届いたときに、動いていないことを覚え損ねる (D-165)
                 val atNewest = if (shown == null) listState.firstVisibleItemIndex == 0 else shown == newest
-                if (!history.fromCache) null else !atNewest || listState.firstVisibleItemScrollOffset > 0
-            }.collect { if (it != null) movedInCache = it }
+                if (!history.fromCache) null else (!atNewest || listState.firstVisibleItemScrollOffset > 0) to shown as? String
+            }.collect { if (it != null) { movedInCache = it.first; shownInCache = it.second } }
         }
         // 指定のメッセージへ飛ぶとき (jumpTo) は、飛び終えたところで既読にしてよくなる ([jump])
-        if (positioned) { if (jumpTo == null) readArmed = true; return@LaunchedEffect }
+        if (positioned) { if (jumpTo == null || jumpTo == jumped) readArmed = true; return@LaunchedEffect }
         positioned = true
         try {
+            // 戻す先 (最新側ではない所) があれば、未読の始まりより優先する。最新側を見ていたなら無いので、間に届いた未読の始まりに合わせる
+            if (back?.id != null && returnTo(back)) return@LaunchedEffect
             if (movedInCache ?: (listState.firstVisibleItemIndex > 0)) return@LaunchedEffect
-            val before = readBefore[channelId]
+            // 画面の State (readBefore) ではなくストアから読む。openChannel が今の既読に置き換えた値が State に届くのはこの後で、
+            // 前に開いたときの未読の始まり (もう読んだ所) へ戻ってしまう (D-178)
+            val before = store.readTimesBefore.value[channelId]
             if (before.isNullOrEmpty()) return@LaunchedEffect
             val firstUnread = history.messages.indexOfLast { ChatStore.isAfter(it.createdAt, before) }
             // 未読が 3 つ以内なら最新から見せるが、長いものが並ぶと未読の始まりが画面の上に隠れるので、そのときは合わせる (D-160)
@@ -308,7 +358,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         derivedStateOf { unreadTargetOf(history, readBefore[channelId], latestInChannel) }
     }
     // 一度画面に出たか。出た後は、上 (古い側) へ読み進めて未読の始まりが下に隠れたときだけ出す
-    var unreadSeen by remember(channelId) { mutableStateOf(false) }
+    // 戻ってきたときは、未読の始まりが前と同じなら引き継ぐ (openChannel が、開いた時点の既読を今の既読に置き換える)
+    var unreadSeen by remember(channelId) { mutableStateOf(back?.unreadSeenAt != null && back.unreadSeenAt == store.readTimes.value[channelId].orEmpty()) }
     val unreadPlace by remember(channelId) {
         derivedStateOf {
             when (val t = unreadTarget) {
@@ -415,7 +466,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
 
     // ---- 下に新着があることを「最新へ」のボタンに出す (D-164) ----
     // どこまで見たか。画面に出たいちばん新しいメッセージと、既読の時刻 (別の端末で読んだ・自分が送った) の新しいほう。戻さない
-    var seen by remember(channelId) { mutableStateOf<SeenUntil?>(null) }
+    var seen by remember(channelId) { mutableStateOf(back?.seen) }
     fun sawUntil(time: String, id: String?) {
         if (seen.let { it == null || ChatStore.isAfter(time, it.time) }) seen = SeenUntil(time, id)
     }
@@ -423,7 +474,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         // 位置を合わせ終えるまでは、一瞬出た最新を見たことに数えない (既読・未読の始まりと同じ)
         snapshotFlow { readArmed }.first { it }
         // 既読の時刻が無い (初めて開いた) チャンネルは、どこからが新着か分からない。開いた時点の最新より後だけを数える
-        (store.readTimes.value[channelId]?.takeIf { it.isNotEmpty() } ?: store.lastMessage(channelId).value?.createdAt)?.let { sawUntil(it, null) }
+        (store.readTimes.value[channelId]?.takeIf { it.isNotEmpty() } ?: store.lastMessage(channelId).value?.createdAt?.takeIf { seen == null })?.let { sawUntil(it, null) }
         launch { store.readTimes.map { it[channelId] }.distinctUntilChanged().collect { if (!it.isNullOrEmpty()) sawUntil(it, null) } }
         snapshotFlow { if (unreadJumping) null else listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key != "newer" }?.key }.collect { key ->
             val msgs = history.messages
@@ -519,6 +570,26 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                             shown.forEach { scope.launch { store.readInbox(it) } }
                         }
                 }
+        }
+    }
+
+    // 離れるときに残す状態 (D-178)
+    SideEffect {
+        keeper.take = {
+            val pending = jumpTo != null && jumpTo != jumped
+            val at = when {
+                // まだ跳んでいなければ、戻ったときに跳ぶ
+                pending -> null
+                // 位置を合わせ終える前に離れたら、前に残したものをそのまま
+                !readArmed && movedInCache != true -> back?.id?.let { it to back.offset }
+                // 最新側を見ていたら位置は残さない。戻ったときに、間に届いた未読の始まりへ合わせる
+                atBottom && history.atEnd -> null
+                else -> listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key != "newer" && it.key != "top" }?.let { it.key as String to (-it.offset).coerceAtLeast(0) }
+            }
+            ReadingPlace(
+                id = at?.first, offset = at?.second ?: 0, jumped = jumped, seen = seen,
+                unreadSeenAt = if (unreadSeen) readBefore[channelId].orEmpty() else null,
+            )
         }
     }
 
@@ -752,8 +823,52 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     if (showPins) PinsSheet(channelId, onJump = { id -> showPins = false; scope.launch { jump(id) } }, onDismiss = { showPins = false })
 }
 
+/**
+ * 上に別の画面を重ねている間に残す、チャンネルの画面の状態 (D-178)。
+ * [id] は一番下に見えていたメッセージ (最新側を見ていたら null)、[offset] はその下端が画面の下に隠れている量 (px)、
+ * [jumped] は跳び終えた指定、[unreadSeenAt] は未読の始まりを見たときの、開いた時点の既読の時刻
+ */
+private class ReadingPlace(val id: String?, val offset: Int, val jumped: String?, val seen: SeenUntil?, val unreadSeenAt: String?)
+
+/** [back] は離れる前の状態 (開き直したら null)。[take] は、保存するときに今の状態を作る */
+private class PlaceKeeper(val back: ReadingPlace?) {
+    var take: () -> ReadingPlace? = { back }
+
+    companion object {
+        val saver = Saver<PlaceKeeper, ArrayList<Any?>>(
+            save = { k -> k.take()?.run { arrayListOf(id, offset, jumped, seen?.time, seen?.id, unreadSeenAt) } },
+            restore = { v ->
+                fun s(i: Int) = v[i] as String?
+                PlaceKeeper(ReadingPlace(s(0), v[1] as Int, s(2), s(3)?.let { SeenUntil(it, s(4)) }, s(5)))
+            },
+        )
+    }
+}
+
+/** [id] の行の、一覧の中の番号。無ければ null */
+private fun placeIndexOf(history: HistoryState, id: String): Int? =
+    // 一覧の先頭に「新しい側を読み込み中」の行があると、位置が 1 つずれる
+    history.messages.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let { it + (if (history.atEnd) 0 else 1) }
+
 /** 最下部を見ているとみなす、下端からのずれ (px) */
 private const val BOTTOM_SLACK_PX = 200
+
+/** 今の履歴 [history] の中身が一覧に並ぶまで待つ。まだなら、先に [near] 番目へ動かしておく */
+private suspend fun LazyListState.awaitLaidOut(near: () -> Int, history: () -> HistoryState) {
+    fun shown(): Boolean {
+        val msgs = history().messages
+        val from = if (history().atEnd) 0 else 1
+        val visible = layoutInfo.visibleItemsInfo
+        return layoutInfo.totalItemsCount == msgs.size + from + 1 && visible.isNotEmpty() &&
+            visible.all { it.key == (if (it.index < from) "newer" else msgs.getOrNull(it.index - from)?.id ?: "top") }
+    }
+    // 読み込み直した直後は、一覧がまだ前の中身で並んでいることがある。そこで高さを見ると別の行に合わせてしまうので、今の中身が並ぶまで待つ。
+    // 時間では打ち切らない: 合わせる前に戻ると、呼び元が既読にしてよいことにする。待つ間に届いたものも含めて比べるので、並べばすぐ終わる
+    if (!shown()) {
+        requestScrollToItem(near())
+        snapshotFlow { shown() }.first { it }
+    }
+}
 
 /**
  * 今の履歴 [history] の [id] のメッセージが見えるところへ動かす。下に [newerShown] 個ぶん新しいものを見せ、それで上端が画面からはみ出すなら、
@@ -763,19 +878,7 @@ private suspend fun LazyListState.scrollToShowTop(id: String, newerShown: Int, m
     fun index() = history().messages.indexOfFirst { it.id == id }
     // 一覧の先頭に「新しい側を読み込み中」の行があると、位置が 1 つずれる
     fun loader() = if (history().atEnd) 0 else 1
-    fun shown(): Boolean {
-        val msgs = history().messages
-        val from = loader()
-        val visible = layoutInfo.visibleItemsInfo
-        return layoutInfo.totalItemsCount == msgs.size + from + 1 && visible.isNotEmpty() &&
-            visible.all { it.key == (if (it.index < from) "newer" else msgs.getOrNull(it.index - from)?.id ?: "top") }
-    }
-    // 読み込み直した直後は、一覧がまだ前の中身で並んでいることがある。そこで高さを見ると別の行に合わせてしまうので、今の中身が並ぶまで待つ。
-    // 時間では打ち切らない: 合わせる前に戻ると、呼び元が既読にしてよいことにする。待つ間に届いたものも含めて比べるので、並べばすぐ終わる
-    if (!shown()) {
-        requestScrollToItem((index() + loader() - newerShown).coerceAtLeast(0))
-        snapshotFlow { shown() }.first { it }
-    }
+    awaitLaidOut({ (index() + loader() - newerShown).coerceAtLeast(0) }, history)
     val index = index()
     if (index < 0) return false
     val lazyIndex = index + loader()

@@ -868,18 +868,24 @@ class ChatStore(
 
     /**
      * チャンネルから離れたとき。メモリ節約のため、最新側に揃っていれば末尾を詰める。
+     * [keepAll] は、上に別の画面を重ねただけで戻ってくるとき。読んでいた位置が消えないよう詰めない (D-178)。履歴から外れたら [dropChannel] で詰める。
      * 参加していないチャンネル (プレビュー) は知らせが届かず、消された発言が残るので、「キャッシュから」の印を付けて次に開いたときに取り直す (D-155)
      */
-    fun leaveChannel(channelId: String) {
+    fun leaveChannel(channelId: String, keepAll: Boolean = false) {
         if (currentChannelId == channelId) currentChannelId = null
         val notJoined = me.value?.let { u -> u.channelJoin.none { it.channelId == channelId } } == true
         hist(channelId).update { s ->
             when {
                 notJoined && s.loaded && s.atEnd -> keepAsCache(s)
-                s.atEnd && s.messages.size > KEEP_WHEN_LEFT -> s.copy(messages = s.messages.take(KEEP_WHEN_LEFT), atTop = false, version = s.version + 1)
+                !keepAll && s.atEnd && s.messages.size > KEEP_WHEN_LEFT -> s.copy(messages = s.messages.take(KEEP_WHEN_LEFT), atTop = false, version = s.version + 1)
                 else -> s
             }
         }
+    }
+
+    /** 画面の履歴から外れたとき。まだ表示されていれば、消えるときに [leaveChannel] が詰める */
+    fun dropChannel(channelId: String) {
+        if (currentChannelId != channelId) leaveChannel(channelId)
     }
 
     /** 履歴の応答から、サーバーがピン留めに対応しているかを読み取る ([pinSupported]) */

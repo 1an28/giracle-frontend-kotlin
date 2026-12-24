@@ -35,12 +35,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -167,6 +169,16 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
         }
     }
 
+    // 上に別の画面を重ねている間、下の画面の状態 (rememberSaveable とスクロール位置) を残す (D-178)。
+    // 履歴から外れた画面の分は捨てる。残すと、次に開いたときに前の位置から始まってしまう
+    val screenStates = rememberSaveableStateHolder()
+    SideEffect {
+        nav.onDropped = { key, s ->
+            screenStates.removeState(key)
+            if (s is Screen.Channel) store.dropChannel(s.channelId)
+        }
+    }
+
     BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
 
     CompositionLocalProvider(LocalNavigator provides nav) {
@@ -200,14 +212,22 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
                     // 作り直さず、スクロール位置などの状態ごと移すため、movableContentOf で包む (#39、D-032)
                     val channelKey = (screen as? Screen.Channel)?.channelId
                     val channelContent = remember(channelKey) {
-                        androidx.compose.runtime.movableContentOf { ch: String, msg: String? -> ChannelScreen(ch, msg) }
+                        androidx.compose.runtime.movableContentOf { key: String, ch: String, msg: String? ->
+                            screenStates.SaveableStateProvider(key) { ChannelScreen(ch, msg) }
+                        }
+                    }
+                    // ホームも同じ (幅が変わったときに、一覧の位置を保つ)。いちばん下に 1 つだけなので、鍵は変わらない
+                    val homeContent = remember {
+                        androidx.compose.runtime.movableContentOf { loading: Boolean, showConnection: Boolean ->
+                            screenStates.SaveableStateProvider(HOME_STATE_KEY) { HomeScreen(loading = loading, showConnection = showConnection) }
+                        }
                     }
                     // 幅の広い画面 (タブレット・折りたたみ・横画面) では、ホームとチャンネルを左右に並べる (#29、D-028)
                     val twoPane = maxWidth >= TWO_PANE_MIN_WIDTH && (screen is Screen.Home || screen is Screen.Channel)
                     if (twoPane) {
                         Row(Modifier.fillMaxSize()) {
                             Box(Modifier.width(HOME_PANE_WIDTH).fillMaxHeight().testTag(TestTags.SCREEN_HOME)) {
-                                androidx.compose.runtime.key(Screen.Home.stableKey()) { HomeScreen(loading = !p.ready && !failed, showConnection = !failed) }
+                                homeContent(!p.ready && !failed, !failed)
                             }
                             VerticalDivider()
                             Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
@@ -215,7 +235,7 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
                                     androidx.compose.runtime.key(screen.stableKey()) {
                                         // 1 行が長くなりすぎないよう、読みやすい幅に抑える
                                         Box(Modifier.widthIn(max = CHANNEL_MAX_WIDTH).fillMaxSize().testTag(TestTags.SCREEN_CHANNEL)) {
-                                            channelContent(screen.channelId, screen.messageId)
+                                            channelContent(nav.currentKey, screen.channelId, screen.messageId)
                                         }
                                     }
                                 } else {
@@ -228,19 +248,24 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
                             }
                         }
                     } else {
-                        // 画面ごとに状態 (スクロール位置など) を保つため、キーを付けて描く
+                        // 画面ごとに状態を分けるため、キーを付けて描く
                         androidx.compose.runtime.key(screen.stableKey()) {
                             Box(Modifier.fillMaxSize().testTag(screen.testTag())) {
                                 when (screen) {
-                                    Screen.Home -> HomeScreen(loading = !p.ready && !failed, showConnection = !failed)
-                                    is Screen.Channel -> channelContent(screen.channelId, screen.messageId)
-                                    is Screen.ChannelSettings -> ChannelSettingsScreen(screen.channelId)
-                                    Screen.Inbox -> InboxScreen()
-                                    is Screen.Search -> SearchScreen(screen.channelId, screen.userId)
-                                    Screen.Members -> MembersScreen()
-                                    Screen.ChannelBrowser -> ChannelBrowserScreen()
-                                    Screen.Settings -> SettingsScreen()
-                                    Screen.ManageServer -> ManageServerScreen()
+                                    Screen.Home -> homeContent(!p.ready && !failed, !failed)
+                                    is Screen.Channel -> channelContent(nav.currentKey, screen.channelId, screen.messageId)
+                                    else -> screenStates.SaveableStateProvider(nav.currentKey) {
+                                        when (screen) {
+                                            is Screen.ChannelSettings -> ChannelSettingsScreen(screen.channelId)
+                                            Screen.Inbox -> InboxScreen()
+                                            is Screen.Search -> SearchScreen(screen.channelId, screen.userId)
+                                            Screen.Members -> MembersScreen()
+                                            Screen.ChannelBrowser -> ChannelBrowserScreen()
+                                            Screen.Settings -> SettingsScreen()
+                                            Screen.ManageServer -> ManageServerScreen()
+                                            Screen.Home, is Screen.Channel -> Unit
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -252,6 +277,7 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
     }
 }
 
+private const val HOME_STATE_KEY = "Home#0"
 private val TWO_PANE_MIN_WIDTH = 600.dp
 private val HOME_PANE_WIDTH = 340.dp
 private val CHANNEL_MAX_WIDTH = 840.dp
@@ -266,11 +292,6 @@ private fun Screen.testTag(): String = when (this) {
     Screen.ChannelBrowser -> TestTags.SCREEN_CHANNEL_BROWSER
     Screen.Settings -> TestTags.SCREEN_SETTINGS
     Screen.ManageServer -> TestTags.SCREEN_MANAGE_SERVER
-}
-
-private fun Screen.stableKey(): String = when (this) {
-    is Screen.Channel -> "ch:$channelId"
-    else -> toString()
 }
 
 /**
