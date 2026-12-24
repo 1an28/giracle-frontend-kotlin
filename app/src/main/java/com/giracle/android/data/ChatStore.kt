@@ -106,7 +106,12 @@ data class InAppNotice(
     val createdAt: String? = null,
     /** 自分へのメンション・返信か。続けて届いたときの鳴らし方を分けるのに使う (D-161) */
     val forMe: Boolean = false,
+    /** 添付の写真 (Android 通知に出す。D-189) */
+    val photo: NoticePhoto? = null,
 )
+
+/** 通知に出す写真。[alone] は、発言がこの写真 1 枚だけのとき (文の「[画像]」は写真に置き換わるので、並べて出さない) */
+data class NoticePhoto(val file: FileAttached, val alone: Boolean)
 
 /**
  * ログイン後の状態をすべて持つストア。
@@ -1319,7 +1324,7 @@ class ChatStore(
                 if (prefs.settings.value.notifyInbox && msg.channelId !in mutedChannels.value && notificationConfig.value.let { it.enabled && it.mode != "off" }) {
                     val name = users.value[msg.userId]?.displayName ?: "誰か"
                     val title = if (type == "reply") "$name さんからの返信" else "$name さんからのメンション"
-                    _notices.tryEmit(InAppNotice(title, summaryOf(msg), msg.channelId, msg.id, sender = name, senderId = msg.userId, createdAt = msg.createdAt, forMe = true))
+                    _notices.tryEmit(InAppNotice(title, summaryOf(msg), msg.channelId, msg.id, sender = name, senderId = msg.userId, createdAt = msg.createdAt, forMe = true, photo = photoOf(msg)))
                 }
             }
             "inbox::Deleted" -> {
@@ -1409,7 +1414,7 @@ class ChatStore(
                 val known = users.value[m.userId]?.displayName
                 val name = known ?: "新着メッセージ"
                 val ch = channels.value.firstOrNull { it.id == m.channelId }?.name
-                _notices.tryEmit(InAppNotice(if (ch != null) "$name (#$ch)" else name, summaryOf(m), m.channelId, m.id, sender = known, senderId = m.userId, channelName = ch, createdAt = m.createdAt))
+                _notices.tryEmit(InAppNotice(if (ch != null) "$name (#$ch)" else name, summaryOf(m), m.channelId, m.id, sender = known, senderId = m.userId, channelName = ch, createdAt = m.createdAt, photo = photoOf(m)))
             }
         }
     }
@@ -1560,6 +1565,10 @@ class ChatStore(
             val sender = if (m.userId == myId) "あなた" else users[m.userId]?.displayName
             return LastPreview(sender, text, m.createdAt)
         }
+
+        /** 通知に出す写真 (最初の 1 枚)。無ければ null (D-189) */
+        fun photoOf(m: Message): NoticePhoto? =
+            m.files.firstOrNull { it.isImage }?.let { NoticePhoto(it, alone = m.content.isBlank() && m.files.size == 1) }
 
         /** 添付だけの発言を言葉にする: 「[画像]」「[ファイル] 名前」「[画像 3 件]」「[ファイル 3 件]」。添付が無ければ null */
         fun attachmentLabel(files: List<FileAttached>): String? = when {

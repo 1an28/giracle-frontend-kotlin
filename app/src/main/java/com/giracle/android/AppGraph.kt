@@ -447,6 +447,7 @@ class AppGraph(context: Context) {
         waitingSends.clear()
         outbox.clear()
         com.giracle.android.ui.ChannelShortcuts.clear(appContext)
+        com.giracle.android.notify.Notifier.signOut(appContext)
         snapshotToSave.value = null
         snapshotFile.delete()
         scope.launch(Dispatchers.IO) {
