@@ -13,6 +13,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
@@ -198,6 +199,19 @@ class ReleaseAppTest {
         Log.i(TAG, "E2E-RESULT select_text=done pasted=$pasted")
         wait(res("composer.input"), 5_000, "入力欄").text = ""
         assertAlive("本文の一部のコピーの後")
+
+        // 6b3. 本文の URL がリンクになる (D-169)。正規表現の \b などの意味は、JVM と Android (ICU) で違い、JVM のテストでは見つからない。
+        //      拾った範囲も見るため、読み上げ用の文字に付いた URL を読む。1 行目は比べるための、空白の後ろの URL
+        val base = "https://example.invalid/$suffix"
+        val links = listOf("$base/space", "$base/hiragana", "$base/katakana", "$base/kanji?a=1&b=2", "$base/kagi")
+        bob.send(channelId, "空白 ${links[0]} の後\n詳細は${links[1]}を見て\nリンクー${links[2]}、次\n資料${links[3]}。\n「${links[4]}」\nabchttps://example.invalid/no")
+        wait(By.textContains(links[4]), 15_000, "URL の入ったメッセージ")
+        var found = emptyList<String>()
+        val until = SystemClock.uptimeMillis() + 5_000
+        while (found != links && SystemClock.uptimeMillis() < until) { found = urlsInText(links[4]); SystemClock.sleep(200) }
+        Log.i(TAG, "E2E-RESULT url_links=$found")
+        shot("url_links")
+        assertEquals("本文の URL のうち、リンクになったもの", links, found)
 
         // 6c. 他のアプリからの共有 (#4) で、画像と文書ファイルを送る。送り先はホームで選ぶ。
         //     アップロード (#20)、画像の読み込みと表示 (Coil。R8 後)、ファイルの表示まで確かめる
@@ -1553,6 +1567,18 @@ class ReleaseAppTest {
 
     /** 改行・タブを見える形にする (ログの 1 行に収めるため) */
     private fun String.visible(): String = replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+    /** 画面の [part] を含む文字に付いている、リンクの URL (前から順) */
+    private fun urlsInText(part: String): List<String> {
+        fun find(n: AccessibilityNodeInfo?): CharSequence? {
+            if (n == null) return null
+            n.text?.takeIf { it.contains(part) }?.let { return it }
+            for (i in 0 until n.childCount) find(n.getChild(i))?.let { return it }
+            return null
+        }
+        val text = find(instr.uiAutomation.rootInActiveWindow) as? android.text.Spanned ?: return emptyList()
+        return text.getSpans(0, text.length, android.text.style.URLSpan::class.java).sortedBy { text.getSpanStart(it) }.map { it.url }
+    }
 
     private fun assertAlive(whenDoing: String) {
         if (shell("pidof $pkg").isBlank()) fail("$whenDoing にアプリのプロセスが無い (落ちた可能性。logcat の crash バッファを見る)")
