@@ -152,7 +152,7 @@ internal fun sortUploaded(list: MutableList<Attachment>) {
  * (アプリのプロセスが終わっても残る。ログアウトで消す)。
  */
 object Drafts {
-    private val mem = HashMap<String, String>()
+    private val mem = java.util.concurrent.ConcurrentHashMap<String, String>()
     // 手元に持たない。Android が Context ごとに覚えている (持つと、テストで作り直した Application の前のものを使い続ける)
     private fun prefs(ctx: android.content.Context) =
         ctx.applicationContext.getSharedPreferences("drafts", android.content.Context.MODE_PRIVATE)
@@ -166,6 +166,12 @@ object Drafts {
         val t = mem[channelId] ?: return
         prefs(ctx).edit().apply { if (t.isBlank()) remove(channelId) else putString(channelId, t) }.apply()
     }
+
+    /**
+     * 打った分を全部書く (ログインが切れて残すとき、D-186)。空のものは触らない:
+     * 送信中の本文は、送れたと分かるまで端末のほうに残してある ([startSend])
+     */
+    fun persistAll(ctx: android.content.Context) = mem.forEach { (id, t) -> if (t.isNotBlank()) persist(ctx, id) }
 
     /**
      * 送信を始めた。入力欄を空にしたのに合わせて、送る本文を下書きから外す。
@@ -544,6 +550,7 @@ fun Composer(
                 com.giracle.android.data.SendTrace.mark("http_done", "id=${sent.id}")
                 if (graph.store !== sessionStore) {
                     SendLog.log(trace, "done", "after=session_changed")
+                    if (graph.mayWriteFor(sessionStore, sessionUser)) Drafts.finishSend(appCtx, channelId)
                     return@launch
                 }
                 // 仮のものを出したときは、押した時点で送ったものへ動かしてある
@@ -562,7 +569,7 @@ fun Composer(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (graph.store !== sessionStore) {
+                if (!graph.mayWriteFor(sessionStore, sessionUser)) {
                     // ログアウトした後なので、送信待ちにも下書きにも入れない (上の説明)
                     SendLog.log(trace, "dropped", "reason=session_changed")
                     return@launch
@@ -572,12 +579,12 @@ fun Composer(
                     SendLog.log(trace, "to_outbox")
                     graph.outbox.add(channelId, body, ids, reply, userId = sessionUser)
                     Drafts.finishSend(appCtx, channelId)
-                    appCtx.toast("送信待ちにしました。つながったら送ります")
+                    if (graph.store === sessionStore) appCtx.toast("送信待ちにしました。つながったら送ります")
                 } else {
                     // 下書きに戻す。送信中に次の文を打ち始めていたら、消さずに後ろへ残す。開いている入力欄にも出る
                     SendLog.log(trace, "to_draft")
                     Drafts.failSend(appCtx, channelId, keep, keepAttach)
-                    appCtx.toast("送信できませんでした: ${e.userMessage()}")
+                    if (graph.store === sessionStore) appCtx.toast("送信できませんでした: ${e.userMessage()}")
                 }
             } finally { sending = false }
         }

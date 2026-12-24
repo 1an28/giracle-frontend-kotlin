@@ -5,12 +5,14 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.core.app.RemoteInput
+import com.giracle.android.AppPhase
 import com.giracle.android.GiracleApp
 import com.giracle.android.data.ChatStore
 import com.giracle.android.data.Emojis
 import com.giracle.android.data.Outbox
 import com.giracle.android.data.RawMentionEscape
 import com.giracle.android.data.convertShortcodes
+import com.giracle.android.data.net.ApiException
 import com.giracle.android.data.trimSendBody
 import kotlinx.coroutines.launch
 
@@ -34,14 +36,22 @@ class NotificationActionReceiver : BroadcastReceiver() {
             try {
                 val store = graph.store
                 // 送信待ちに入れるときのユーザー。返信した時点で読む (送信の失敗の後だと、ログアウトで消えていることがある、#74)
-                val replyUser = store.me.value?.id ?: graph.prefs.userId
+                val replyUser = store.me.value?.id ?: graph.prefs.userId ?: graph.prefs.kept?.userId
                 if (intent.action == ACTION_REPLY && !reply.isNullOrEmpty()) {
                     // 返信した会話の通知は残す (#38)。この後に既読時刻が進んでも、既読による消去 (#49) の対象にしない
                     Notifier.keepAfterReply(channelId)
                     val body = convertReply(store, reply)
                     try {
+                        // ログアウトした後に、残っていた通知から返信した。サーバーの URL はログイン画面で変わっているかもしれないので、送らない (D-186)
+                        if (graph.phase.value == AppPhase.SignedOut) throw ApiException(401, "")
                         store.send(channelId, body, emptyList(), messageId)
                     } catch (e: Exception) {
+                        // ログインの期限が切れていたら、書いた文を失わないよう送信待ちに入れる (D-186)
+                        if (replyUser != null && graph.keepsReplyAfter(e)) {
+                            graph.outbox.add(channelId, body, emptyList(), messageId, userId = replyUser)
+                            Notifier.postError(context, "返信はまだ送れていません", tag, "ログインが切れています。アプリを開いて入り直すと送ります")
+                            return@launch
+                        }
                         if (!Outbox.isNetworkFailure(e)) throw e
                         // 電波が無いときは送信待ちに入れ、次につながったときに送る (#30)
                         graph.outbox.add(channelId, body, emptyList(), messageId, userId = replyUser)

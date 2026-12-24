@@ -7,6 +7,7 @@ import com.giracle.android.data.model.ServerConfig
 import com.giracle.android.data.net.ApiException
 import com.giracle.android.data.net.Endpoint
 import com.giracle.android.data.net.GiracleApi
+import com.giracle.android.data.net.SessionEnd
 import com.giracle.android.data.net.WsClient
 import com.giracle.android.data.net.buildOkHttp
 import kotlinx.coroutines.CoroutineScope
@@ -77,6 +78,7 @@ class AppGraph(context: Context) {
 
     fun setForeground(fg: Boolean) {
         inForeground = fg
+        if (!fg) openedFrom = null
         store.appInForeground = fg
     }
 
@@ -177,6 +179,8 @@ class AppGraph(context: Context) {
     /** 書くのを待っているスナップショット。null は「書くものが無い」(書き終えた後・ログアウト後) */
     private val snapshotToSave = MutableStateFlow<com.giracle.android.data.Snapshot?>(null)
     @Volatile private var sessionLoadStarted = false
+    /** ログインの終わり (書きかけのものを残す・捨てる) と、入り直しの引き継ぎを重ねない (D-186) */
+    private val endLock = Any()
 
     init {
         val uid = prefs.userId
@@ -188,6 +192,10 @@ class AppGraph(context: Context) {
             snapshotJob = scope.launch { readSnapshot(uid)?.let { store.restore(it) } }
         } else {
             _phase.value = AppPhase.SignedOut
+            // 入り直さないまま日がたったら、残したものを捨てる (D-186)
+            if (prefs.kept?.isTooOld() == true) scope.launch(Dispatchers.IO) {
+                synchronized(endLock) { if (prefs.kept?.isTooOld() == true) { discardWritten(); prefs.clearSession() } }
+            }
         }
         scope.launch {
             // ログイン状態の移り変わりを記録する (e2e の失敗の手がかり)
@@ -209,7 +217,7 @@ class AppGraph(context: Context) {
         }
         scope.launch {
             // 「セッション切れ」通知を監視 (ストアが作り直されたら付け替える)
-            _store.collectLatest { s -> s.sessionExpired.collect { if (it) signOutLocal() } }
+            _store.collectLatest { s -> s.sessionExpired.collect { if (it) endSession(s, s.sessionEndBody) } }
         }
     }
 
@@ -254,9 +262,9 @@ class AppGraph(context: Context) {
     suspend fun probeServer(): ServerConfig = api.serverConfig()
 
     suspend fun signIn(username: String, password: String) {
+        val serverAtSignIn = endpoint.origin
         val r = api.signIn(username, password)
-        prefs.userId = r.userId
-        _phase.value = AppPhase.SignedIn(r.userId, ready = false)
+        takeOverKept(r.userId, serverAtSignIn)
         // 読み込みはアプリの scope で行い、呼び出し元はその完了を待つだけにする。呼び出し元 (ログイン画面) は
         // 上の行で画面から外れて scope が取り消されるため、そこで読み込むと途中で止まり
         // 「サーバーから読み込めませんでした」になっていた (#12 で発見)。待つ側が取り消されても読み込みは続く。
@@ -353,8 +361,9 @@ class AppGraph(context: Context) {
 
     /** 読み込む。時間をおけば直りうる失敗 (回線の失敗・5xx) なら true を返す (自動でやり直す、D-110) */
     private suspend fun loadSession(userId: String): Boolean {
+        val from = store
         try {
-            store.initialLoad(userId)
+            from.initialLoad(userId)
             // ログアウトで取り消されていたら、前のユーザーの状態を書き戻さない (取り消しは次の中断点まで効かないため)
             currentCoroutineContext().ensureActive()
             _phase.value = AppPhase.SignedIn(userId, ready = true)
@@ -366,7 +375,7 @@ class AppGraph(context: Context) {
             return false
         } catch (e: ApiException) {
             currentCoroutineContext().ensureActive()
-            if (e.isUnauthorized) signOutLocal()
+            if (e.isUnauthorized) endSession(from, e.body)
             else _phase.value = AppPhase.SignedIn(userId, ready = false, error = e.body.ifBlank { e.message })
             // 4xx は待っても直らないので、今までどおりきっかけを待つ。5xx (中継の 502 など) はサーバーが戻れば直る
             return e.code >= 500
@@ -425,7 +434,87 @@ class AppGraph(context: Context) {
         signOutLocal()
     }
 
-    private fun signOutLocal() {
+    /** 書きかけのもの (下書き・編集の途中・送信待ち) を全部捨てる */
+    private fun discardWritten() {
+        com.giracle.android.ui.channel.Drafts.clear(appContext)
+        waitingSends.clear()
+        outbox.clear()
+    }
+
+    /**
+     * サーバーに 401 ([body]) で断られ、[from] のログインが無効になった。期限切れなら、書きかけのものを残して入り直してもらう。
+     * ほかの端末から消された・BAN なら、今までどおり全部消す。理由が分からなければ残す (D-186)
+     */
+    private suspend fun endSession(from: ChatStore, body: String) {
+        val end = askSessionEnd(body)
+        currentCoroutineContext().ensureActive()
+        synchronized(endLock) {
+            // 調べている間にログアウトした・もう一方のきっかけで済んだ
+            if (store !== from) return
+            val uid = prefs.userId
+            val opened = openedFrom?.takeIf { it.first == prefs.lastChannelId }
+            signOutLocal(
+                if (end == SessionEnd.Revoked || uid == null) null
+                else com.giracle.android.data.KeptSession(
+                    serverUrl = prefs.serverUrl.orEmpty(), direct = prefs.directBackend, userId = uid,
+                    username = from.me.value?.name, at = System.currentTimeMillis(), expired = end == SessionEnd.Expired,
+                    openChannelId = opened?.first, openMessageId = opened?.second,
+                ),
+            )
+        }
+    }
+
+    private suspend fun askSessionEnd(body: String): SessionEnd = when {
+        SessionEnd.isBanned(body) -> SessionEnd.Revoked
+        // 端末の鍵が消えてトークンを読めない・通信の回数制限で消された。どちらもサーバーに聞くと「無効」としか返らない
+        prefs.token == null || prefs.rateLimited -> SessionEnd.Unknown
+        else -> SessionEnd.ask(http, endpoint)
+    }
+
+    /**
+     * 通知からの返信が、ログインが切れていて ([e] が 401・回数制限の 429) 断られたのなら、文を送信待ちに残してよいか。
+     * ログインの終わりとしては扱わない (次にアプリを開いたときに分かる)
+     */
+    suspend fun keepsReplyAfter(e: Exception): Boolean = when {
+        e !is ApiException -> false
+        _phase.value == AppPhase.SignedOut -> prefs.kept != null
+        e.code == 429 -> prefs.rateLimited
+        else -> e.isUnauthorized && askSessionEnd(e.body) != SessionEnd.Revoked
+    }
+
+    /** ログインできた [userId] が、残したものの持ち主なら引き継ぎ、違えば捨ててから、画面をログイン済みにする (D-186) */
+    private suspend fun takeOverKept(userId: String, server: okhttp3.HttpUrl) = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+        synchronized(endLock) {
+            val k = prefs.kept
+            val same = k != null && k.userId == userId && !k.isTooOld() && Endpoint.parse(k.serverUrl, k.direct)?.origin == server
+            if (!same) discardWritten()
+            openAfterSignIn = if (same) k?.openChannelId?.let { it to k.openMessageId } else null
+            prefs.startSession(userId, restore = same)
+            if (k != null) android.util.Log.i("GiracleSession", "kept: ${if (same) "restored" else "discarded"}")
+            // 呼び出し元 (ログイン画面) が取り消されても、トークンだけ保存されてログイン画面のまま、にならないよう、続けてここで行う
+            _phase.value = AppPhase.SignedIn(userId, ready = false)
+        }
+    }
+
+    /**
+     * [from] で始めた送信の後始末 (下書き・送信待ちへの書き込み) を、今してよいか。同じログインの間か、
+     * ログインが切れて残した (その後、同じ人が入り直した) ときだけ。ほかの人の所には書かない (#74、D-186)
+     */
+    fun mayWriteFor(from: ChatStore, userId: String?): Boolean {
+        if (store === from) return true
+        if (!from.endedKeeping || userId == null) return false
+        return (prefs.kept?.userId ?: prefs.userId) == userId
+    }
+
+    /** 通知などから開いた (チャンネル, 発言)。開いている間にログインが切れたら、入り直した後に開き直す。背面に回ったら忘れる */
+    @Volatile var openedFrom: Pair<String, String?>? = null
+    @Volatile private var openAfterSignIn: Pair<String, String?>? = null
+
+    /** 入り直した後に開く発言 (1 度だけ渡す) */
+    fun takeOpenAfterSignIn(): Pair<String, String?>? = openAfterSignIn.also { openAfterSignIn = null }
+
+    /** [kept] を渡したら、書きかけのものを消さずに、その人のものとして残す (D-186) */
+    private fun signOutLocal(kept: com.giracle.android.data.KeptSession? = null): Unit = synchronized(endLock) {
         // セッション切れでも、前のユーザー宛ての通知を受け続けないよう配信先の登録を解く
         pushRetry.reset()
         if (prefs.pushEndpoint != null) {
@@ -442,10 +531,17 @@ class AppGraph(context: Context) {
             autoRetryCount = 0
         }
         store.stop()
-        prefs.clearSession()
-        com.giracle.android.ui.channel.Drafts.clear(appContext)
-        waitingSends.clear()
-        outbox.clear()
+        store.endedKeeping = kept != null
+        openedFrom = null
+        openAfterSignIn = null
+        prefs.clearSession(kept)
+        if (kept == null) discardWritten()
+        else {
+            com.giracle.android.ui.channel.Drafts.persistAll(appContext)
+            waitingSends.clear()
+            outbox.detachUploads()
+            scope.launch { outbox.saveNow() }
+        }
         com.giracle.android.ui.ChannelShortcuts.clear(appContext)
         snapshotToSave.value = null
         snapshotFile.delete()

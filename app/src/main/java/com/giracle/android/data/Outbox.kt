@@ -98,6 +98,10 @@ class Outbox(file: File) {
     suspend fun uploadFailed(localId: String, reason: String): Boolean =
         change(localId, { it.uploading > 0 }) { it.copy(error = reason) } != null
 
+    /** ログインが切れた (D-186)。待っている添付はメモリにしか無く、もう送れないので、本文だけを理由を付けて残す。保存は [saveNow] */
+    fun detachUploads() =
+        _items.update { l -> l.map { if (it.uploading > 0 && it.error == null) it.copy(error = SIGNED_OUT_ATTACHMENTS) else it } }
+
     /** [ok] を満たす項目を書き換えて保存する。満たすものが無ければ null */
     private suspend fun change(localId: String, ok: (OutboxItem) -> Boolean, f: (OutboxItem) -> OutboxItem): OutboxItem? {
         var hit: OutboxItem? = null
@@ -232,6 +236,7 @@ class Outbox(file: File) {
     companion object {
         private const val TAG = "Outbox"
         const val LOST_ATTACHMENTS = "アプリが終了したため、添付が外れました"
+        const val SIGNED_OUT_ATTACHMENTS = "ログインが切れたため、添付が外れました"
         /** 端末とサーバーの時計のずれを見込む幅 */
         private const val CLOCK_SLACK_MS = 2 * 60 * 1000L
         private const val MAX_USED = 100

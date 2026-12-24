@@ -34,6 +34,9 @@ class ApiException(val code: Int, val body: String) : IOException("HTTP $code: $
  */
 interface TokenStore {
     var token: String?
+
+    /** 通信の回数制限で断られた。サーバーはそのトークンを消すので、次からは 401 になる (D-186) */
+    fun onRateLimited(token: String) {}
 }
 
 /** すべてのリクエストに Cookie を付け、Set-Cookie で更新されたトークンを保存する */
@@ -44,6 +47,8 @@ class TokenInterceptor(private val store: TokenStore) : Interceptor {
             chain.request().newBuilder().header("Cookie", "token=$token").build()
         } else chain.request()
         val res = chain.proceed(req)
+        // 中継 (Cloudflare など) の 429 ではトークンは消えないので、サーバーの文かどうかも見る
+        if (res.code == 429 && token != null && "Too Many Requests" == runCatching { res.peekBody(64).string().trim('"') }.getOrNull()) store.onRateLimited(token)
         for (h in res.headers("Set-Cookie")) {
             if (!h.startsWith("token=")) continue
             val value = h.substringAfter("token=").substringBefore(';')
