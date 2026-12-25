@@ -101,6 +101,8 @@ class AppGraph(context: Context) {
             mem.keys.filter { it.key == url }.forEach { mem.remove(it) }
         }
     })
+    /** Coil の読み込みに使う。取ったばかりのアイコンを、確かめのためにもう一度取らない (D-201) */
+    val imageLoads: OkHttpClient by lazy { imageHttp.newBuilder().apply { interceptors().add(0, avatars.loads) }.build() }
 
     /**
      * 新しい版の確認 (#147、D-086)。Giracle サーバー用の [http] は使わない (GitHub に Giracle の認証情報を送らない)。

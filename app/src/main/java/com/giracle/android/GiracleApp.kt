@@ -71,7 +71,7 @@ class GiracleApp : Application(), SingletonImageLoader.Factory {
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
             .components {
-                add(OkHttpNetworkFetcherFactory(callFactory = { graph.imageHttp }))
+                add(OkHttpNetworkFetcherFactory(callFactory = { graph.imageLoads }))
                 // AnimatedImageDecoder は Android 9 (API 28) から。Android 8 は GifDecoder を使う (D-157)
                 add(if (Build.VERSION.SDK_INT >= 28) AnimatedImageDecoder.Factory() else GifDecoder.Factory())
             }
