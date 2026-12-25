@@ -797,7 +797,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                 Box(Modifier.navigationBarsPadding()) {
                     Composer(channelId, inputFocusSignal, onSent)
                 }
-            } else if (channel != null) {
+            } else if (channel != null && me != null) { // 自分の情報が届くまでは、参加しているか分からない (D-207)
                 Surface(tonalElevation = 2.dp) {
                     Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("チャンネルプレビュー中", Modifier.weight(1f))
