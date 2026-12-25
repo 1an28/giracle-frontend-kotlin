@@ -69,6 +69,9 @@ class ReadingSpan(val newest: String, val middle: String, val oldest: String)
 /** ピン留めの変化 ([ChatStore.pinEvents]) */
 data class PinEvent(val channelId: String, val messageId: String, val pinned: Boolean)
 
+/** 発言が後から変わった ([ChatStore.revisions])。[text] は直した本文 (短く見せる文)。消されたら null */
+data class Revision(val channelId: String, val messageId: String, val text: String?)
+
 /** 起動を速くするため端末に保存する状態のスナップショット */
 @kotlinx.serialization.Serializable
 data class Snapshot(
@@ -180,6 +183,31 @@ class ChatStore(
     /** ピン留めの変化 (WebSocket・自分の操作)。開いているピン留め一覧が取り直しに使う */
     private val _pinEvents = MutableSharedFlow<PinEvent>(extraBufferCapacity = 16)
     val pinEvents: SharedFlow<PinEvent> = _pinEvents
+
+    /** 発言が直された・消された (WebSocket・自分の操作)。出してある通知の文を直すのに使う (D-205) */
+    private val _revisions = MutableSharedFlow<Revision>(extraBufferCapacity = 64)
+    val revisions: SharedFlow<Revision> = _revisions
+
+    /**
+     * 引用・リンクの埋め込みのために 1 件ずつ取った発言 (手元の履歴に無かったもの。最近の 200 件)。
+     * 直した・消した知らせを受けると、ここも変わる (D-205)
+     */
+    private val quoted = MutableStateFlow<Map<String, Message>>(emptyMap())
+
+    /** 今分かっている発言 [messageId]。履歴に無ければ [quoted] から。どちらにも無ければ null */
+    fun knownMessage(channelId: String, messageId: String): Message? =
+        history(channelId).value.messages.firstOrNull { it.id == messageId } ?: quoted.value[messageId]
+
+    /** [knownMessage] の変化。直すと新しい文が、消すと null が届く */
+    fun observeMessage(channelId: String, messageId: String): Flow<Message?> =
+        combine(history(channelId), quoted) { h, q -> h.messages.firstOrNull { it.id == messageId } ?: q[messageId] }.distinctUntilChanged()
+
+    /** 履歴に無い発言を取り、[observeMessage] に流す。取れなければ何もしない */
+    suspend fun fetchQuoted(messageId: String) {
+        val m = try { api.message(messageId) } catch (e: CancellationException) { throw e } catch (_: Exception) { return }
+        // 消した知らせは deletedIds に入れてから quoted を変えるので、取っている間に消されても戻らない ([withoutDeleted] と同じ)
+        quoted.update { q -> if (isDeleted(m.id)) q else (q - m.id + (m.id to m)).let { if (it.size > 200) it - it.keys.first() else it } }
+    }
 
     /** 現在開いているチャンネル (通知・既読の判定用) */
     @Volatile var currentChannelId: String? = null
@@ -1462,7 +1490,9 @@ class ChatStore(
         deletedIds += id
         hist(channelId).update { s -> s.copy(messages = s.messages.filterNot { it.id == id }, version = s.version + 1) }
         inbox.update { l -> l.filterNot { it.message.id == id } }
+        quoted.update { it - id }
         onLastDeleted(channelId, id)
+        _revisions.tryEmit(Revision(channelId, id, null))
     }
 
     /**
@@ -1595,6 +1625,8 @@ class ChatStore(
                         isPinned = if ("isPinned" in obj) patch?.isPinned ?: old.isPinned else old.isPinned,
                     )
                 }
+                // URL プレビューだけの更新でも本文は付いてくる。文が同じなら、受け取った側で何もしない
+                patch?.content?.takeIf { it.isNotBlank() }?.let { _revisions.tryEmit(Revision(ch, id, plainText(it))) }
             }
             "message::MessageDeleted" -> {
                 val id = str(d, "messageId") ?: return
@@ -1847,6 +1879,7 @@ class ChatStore(
             if (i < 0) s else s.copy(messages = s.messages.toMutableList().also { it[i] = f(it[i]) }, version = s.version + 1)
         }
         lastMessages[channelId]?.update { if (it?.id == id) f(it) else it }
+        quoted.update { q -> q[id]?.let { q + (id to f(it)) } ?: q }
         inbox.update { l -> if (l.none { it.message.id == id }) l else l.map { if (it.message.id == id) it.copy(message = f(it.message)) else it } }
     }
 
