@@ -56,13 +56,15 @@ import kotlinx.coroutines.launch
 fun LoginScreen() {
     val graph = LocalGraph.current
     val scope = rememberCoroutineScope()
-    var url by rememberSaveable { mutableStateOf(graph.prefs.serverUrl ?: "") }
-    var direct by rememberSaveable { mutableStateOf(graph.prefs.directBackend) }
+    // ログインが切れて出てきたとき。サーバーとユーザー名を入れておく (D-186)
+    val kept = androidx.compose.runtime.remember { graph.prefs.kept?.takeIf { !it.isTooOld() } }
+    var url by rememberSaveable { mutableStateOf(kept?.serverUrl ?: graph.prefs.serverUrl ?: "") }
+    var direct by rememberSaveable { mutableStateOf(kept?.direct ?: graph.prefs.directBackend) }
     var server by androidx.compose.runtime.remember { mutableStateOf<ServerConfig?>(null) }
     var busy by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var tab by rememberSaveable { mutableStateOf(0) }
-    var username by rememberSaveable { mutableStateOf("") }
+    var username by rememberSaveable { mutableStateOf(kept?.username ?: "") }
     // 古い入力欄と同じく、画面の回転などでは残す (rememberTextFieldState は rememberSaveable で持つ)
     val passwordState = rememberTextFieldState()
     val password = passwordState.text.toString()
@@ -102,6 +104,11 @@ fun LoginScreen() {
     ) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Giracle", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+            if (kept != null) Text(
+                (if (kept.expired) "ログインの期限が切れました。" else "ログインが切れました。") +
+                    "同じユーザーで入り直すと、書きかけのものは戻ります (別のユーザーで入ると消えます)",
+                Modifier.testTag(TestTags.LOGIN_KEPT_NOTICE),
+            )
             OutlinedTextField(
                 value = url, onValueChange = { url = it; server = null },
                 label = { Text("サーバーの URL") }, placeholder = { Text("https://chat.example.com") },
