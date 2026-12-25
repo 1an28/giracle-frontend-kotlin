@@ -41,22 +41,22 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
             for ((k, v) in query) if (v != null) addQueryParameter(k, v.toString())
         }.build()
 
-    private suspend fun raw(method: String, path: String, body: JsonElement? = null, query: Map<String, Any?> = emptyMap()): String {
+    private suspend fun raw(method: String, path: String, body: JsonElement? = null, query: Map<String, Any?> = emptyMap(), kind: RequestBudget.Kind? = null): String {
         val rb = when {
             body != null -> AppJson.encodeToString(JsonElement.serializer(), body).toRequestBody(JSON_TYPE)
             method == "GET" -> null
             else -> "{}".toRequestBody(JSON_TYPE)
         }
-        val req = Request.Builder().url(url(path, query)).method(method, rb).build()
+        val req = Request.Builder().url(url(path, query)).method(method, rb).apply { if (kind != null) tag(RequestBudget.Kind::class.java, kind) }.build()
         return client.fetchString(req)
     }
 
     // 通信から解析までを 1 つの withContext で囲み、呼んだ側 (多くはメインスレッド) へ戻るのを終わりの 1 回にする。
     // 別々に囲むと間で一度メインに戻り、メインが描画などで塞がっている間は解析が始まらない (D-068 の記録、D-078)。
     // 本文の読み出しは fetchString の中で IO に移り、終われば Default に戻る (メインは通らない)
-    private suspend inline fun <reified T> call(method: String, path: String, body: JsonElement? = null, query: Map<String, Any?> = emptyMap()): T =
+    private suspend inline fun <reified T> call(method: String, path: String, body: JsonElement? = null, query: Map<String, Any?> = emptyMap(), kind: RequestBudget.Kind? = null): T =
         withContext(Dispatchers.Default) {
-            val text = raw(method, path, body, query)
+            val text = raw(method, path, body, query, kind)
             AppJson.decodeFromString(ApiResponse.serializer(serializer<T>()), text).data
         }
 
@@ -228,11 +228,13 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
 
     /**
      * 履歴取得。応答は常に新しい順。fetchLength はサーバー側で最大 30。
+     * POST だが、回数制限では読み込みとして数える (D-209)。送ったものが届いたかの確かめ [forSend] は、送信の続きとして先に通す
      */
-    suspend fun history(channelId: String, messageIdFrom: String? = null, messageTimeFrom: String? = null, fetchLength: Int = 30, direction: String = "older"): HistoryResult =
+    suspend fun history(channelId: String, messageIdFrom: String? = null, messageTimeFrom: String? = null, fetchLength: Int = 30, direction: String = "older", forSend: Boolean = false): HistoryResult =
         call(
             "POST", "channel/get-history/$channelId",
             obj("messageIdFrom" to messageIdFrom, "messageTimeFrom" to messageTimeFrom, "fetchLength" to fetchLength, "fetchDirection" to direction),
+            kind = if (forSend) RequestBudget.Kind.Write else RequestBudget.Kind.Read,
         )
 
     // ---------- メッセージ ----------

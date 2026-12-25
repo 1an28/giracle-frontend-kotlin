@@ -1101,7 +1101,7 @@ class ChatStore(
      * (前に送った同じ本文の発言を「届いていた」と取り違えて、発言を失わないため。#327)
      */
     suspend fun recentForResend(channelId: String): List<Message> {
-        val recent = api.history(channelId, fetchLength = 30).history
+        val recent = api.history(channelId, fetchLength = 30, forSend = true).history
         return synchronized(sentIds) { recent.filterNot { it.id in sentIds } }
     }
 

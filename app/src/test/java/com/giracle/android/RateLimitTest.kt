@@ -1,5 +1,7 @@
 package com.giracle.android
 
+import com.giracle.android.data.net.Endpoint
+import com.giracle.android.data.net.GiracleApi
 import com.giracle.android.data.net.RequestBudget
 import com.giracle.android.data.net.TokenStore
 import com.giracle.android.data.net.URGENT_IMAGE_HEADER
@@ -116,6 +118,22 @@ class RateLimitTest {
         assertEquals(185, authorized.get())
         assertTrue(waitingIcon.none { it.isCompleted } && reads.count { it.isCompleted } == 39)
         assertTrue(urgentHeaderSeen.get() == 0)
+    }
+
+    /** 履歴は POST で取るが、読み込みとして数える。速くさかのぼっても、送信と、送ったものが届いたかの確かめの分を使い切らない (D-209) */
+    @Test fun sendingPassesWhileHistoryWaits() = runBlocking {
+        val api = GiracleApi(http, Endpoint.parse(server.url("/").toString())!!)
+        val pages = List(210) { scope.async { runCatching { api.history("c0") } } }
+        waitFor("読み込みの上限") { authorized.get() >= 180 }
+        Thread.sleep(500)
+        assertEquals(180, authorized.get())
+        // 偽のサーバーの応答は解析できないので、届いた数だけを見る
+        withTimeout(3_000) {
+            repeat(3) { runCatching { api.react("m0", "c0", "tada") } }
+            repeat(2) { runCatching { api.history("c0", forSend = true) } }
+        }
+        assertEquals(185, authorized.get())
+        assertTrue(pages.any { !it.isCompleted })
     }
 
     /** 画面から外れて取り消された画像は、待っていても送らない */
