@@ -719,7 +719,7 @@ class ChatStore(
     /** 1 人分を取る。サーバーが「いない」と答えたら、名前の無い人として置く (また聞かないため)。ほかの失敗は投げる */
     private suspend fun fetchUser(userId: String) {
         try {
-            putUser(api.userInfo(userId))
+            putUser(api.userInfo(userId, bulk = true))
         } catch (e: ApiException) {
             // 中継の 404 と見分けるため、本文も見る
             if (e.code != 404 || "User not found" !in e.body) throw e
@@ -1424,7 +1424,7 @@ class ChatStore(
      * (前に送った同じ本文の発言を「届いていた」と取り違えて、発言を失わないため。#327)
      */
     suspend fun recentForResend(channelId: String): List<Message> {
-        val recent = api.history(channelId, fetchLength = 30).history
+        val recent = api.history(channelId, fetchLength = 30, forSend = true).history
         return synchronized(sentIds) { recent.filterNot { it.id in sentIds } }
     }
 

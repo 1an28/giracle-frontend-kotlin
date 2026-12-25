@@ -22,12 +22,17 @@ class RequestBudget(private val memory: Memory? = null, private val now: () -> L
         /** アイコン・バナーが替わったかの確かめ (D-082) */
         Check(0.5),
         Image(0.7),
+        /** 発言した人などの名前。画面を開くと人数分が一度に出る (D-209) */
+        Name(0.9),
         /** 履歴・一覧など */
         Read(0.9),
         /** 送信・既読など、利用者の操作。残りは、アプリから見えない分のゆとり */
         Write(0.95);
 
         val low get() = this == Check || this == Image
+
+        /** 一度にたくさん出るもの。合わせて [MAX_BULK_REQUESTS] まで */
+        val bulk get() = low || this == Name
     }
 
     inner class Entry internal constructor(internal val token: String?, internal val kind: Kind) {
@@ -82,7 +87,7 @@ class RequestBudget(private val memory: Memory? = null, private val now: () -> L
             if (entries.size >= (limit * kind.share).toInt()) return null
             if (kind != Kind.Write) {
                 val flying = entries.filter { it.expiresAt == null && it.kind != Kind.Write }
-                if (flying.size >= MAX_REQUESTS_PER_HOST || kind.low && flying.count { it.kind.low } >= MAX_IMAGE_REQUESTS) return null
+                if (flying.size >= MAX_REQUESTS_PER_HOST || kind.bulk && flying.count { it.kind.bulk } >= MAX_BULK_REQUESTS) return null
             }
         }
         return Entry(token, kind).also { entries += it }
@@ -152,8 +157,8 @@ class RequestBudget(private val memory: Memory? = null, private val now: () -> L
     companion object {
         /** サーバーの既定 (backend の .env.sample の RATE_LIMIT_AUTHORIZED_COUNT) */
         const val DEFAULT_LIMIT = 200
-        /** 画像と確かめを同時に送る数。残りは履歴・一覧のために空けておく */
-        const val MAX_IMAGE_REQUESTS = 16
+        /** 画像・確かめ・名前を同時に送る数。残り 3 件は、チャンネルを開くとき (履歴 2・ピン留め 1) のために空けておく */
+        const val MAX_BULK_REQUESTS = 15
         /** サーバーの区切り (60 秒) に、取り消したものが遅れて届く分のゆとりを足したもの */
         private const val WINDOW_MS = 61_000L
         private const val LATE_MS = 30_000L
