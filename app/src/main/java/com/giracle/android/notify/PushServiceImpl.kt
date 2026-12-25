@@ -77,10 +77,11 @@ class PushServiceImpl : PushService() {
             // あわせて、ほかの端末で既に読んだかを既読時刻で調べる (#192)。
             // 間に合わなければ分かった分だけで出す (通知を遅らせすぎない。#26)
             val chId = p.data?.channelId
+            val localRead = chId?.let { g.store.readTimes.value[it] }
             val r = PushLookup.resolve(
                 g.api, chId, p.data?.messageId,
                 knownChannelName = chId?.let { id -> g.store.channels.value.firstOrNull { it.id == id }?.name },
-                localReadTime = chId?.let { g.store.readTimes.value[it] },
+                localReadTime = localRead,
                 timeoutMs = LOOKUP_TIMEOUT_MS,
             )
             // 遅れて届いたプッシュで、もう読んだメッセージなら出さない (#192、D-101)。分からないときは出す
@@ -88,16 +89,18 @@ class PushServiceImpl : PushService() {
                 Log.i(TAG, "skip: already read")
                 return@launch
             }
-            val msg = r.message
-            val senderId = msg?.userId
-            val chName = r.channelName
-            // 添付だけの発言は、プッシュの本文が空。取れたメッセージの添付から文を作る (D-170)
-            val body = if (p.body.isNotBlank()) g.store.plainText(p.body) else msg?.let(g.store::summaryOf) ?: ChatStore.NO_BODY
-            Notifier.post(
-                ctx,
-                InAppNotice(p.title, body, chId, p.data?.messageId, sender = sender, senderId = senderId, channelName = chName, createdAt = msg?.createdAt, forMe = p.data?.forMe ?: true, photo = msg?.let(ChatStore::photoOf)),
-                tag = p.data?.messageId ?: p.tag,
-            )
+            fun notice(r: PushLookup.Result): InAppNotice {
+                val msg = r.message
+                // 添付だけの発言は、プッシュの本文が空。取れたメッセージの添付から文を作る (D-170)
+                val body = if (p.body.isNotBlank()) g.store.plainText(p.body) else msg?.let(g.store::summaryOf) ?: ChatStore.NO_BODY
+                return InAppNotice(p.title, body, chId, p.data?.messageId, sender = sender, senderId = msg?.userId, channelName = r.channelName, createdAt = msg?.createdAt, forMe = p.data?.forMe ?: true, photo = msg?.let(ChatStore::photoOf))
+            }
+            Notifier.post(ctx, notice(r), tag = p.data?.messageId ?: p.tag)
+            // 回線の失敗で分からなかったものは、分かった分で先に出してから、裏で聞き直して足す (D-200)
+            if (!r.networkFailed) return@launch
+            val more = PushLookup.retry(r, g.api, chId, p.data?.messageId, localRead, LOOKUP_TIMEOUT_MS)
+            Log.i(TAG, "retry after network failure: message=${more?.message != null} channel=${more?.channelName != null}")
+            if (more != null) Notifier.fill(ctx, notice(more), alreadyRead = more.alreadyRead)
         }
     }
 

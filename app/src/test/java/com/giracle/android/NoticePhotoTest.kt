@@ -14,12 +14,14 @@ import com.giracle.android.data.InAppNotice
 import com.giracle.android.data.model.FileAttached
 import com.giracle.android.data.model.Message
 import com.giracle.android.notify.Notifier
+import com.giracle.android.notify.PushLookup
 import com.giracle.android.notify.PushServiceImpl
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -68,6 +70,7 @@ class NoticePhotoTest {
                     requests += path.substringAfterLast('/')
                     gate.await(20, TimeUnit.SECONDS)
                     return when {
+                        path.endsWith("flaky") && requests.size == 1 -> MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
                         path.endsWith("gif") -> MockResponse.Builder().body(Buffer().write(Base64.getDecoder().decode("R0lGODlhAQABAIAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw=="))).build()
                         path.endsWith("gone") -> MockResponse.Builder().code(404).body("nf").build()
                         else -> MockResponse.Builder().body(Buffer().write(png)).build()
@@ -229,6 +232,22 @@ class NoticePhotoTest {
         gate.countDown()
         settle()
         assertEquals("返信を送れませんでした", current()!!.extras.getString(Notification.EXTRA_TITLE))
+    }
+
+    /** 回線の失敗なら、間をおいてやり直す。断られたものはやり直さない (D-200) */
+    @Test fun retriesNetworkFailureOnly() {
+        val waits = PushLookup.retryWaitsMs
+        PushLookup.retryWaitsMs = listOf(100L)
+        try {
+            post("m1", "", image("flaky"))
+            await("写真") { shown() == listOf("写真") }
+            assertEquals(listOf("flaky", "flaky"), requests.toList())
+            post("m2", "", image("gone"))
+            settle()
+            assertEquals(listOf("flaky", "flaky", "gone"), requests.toList())
+        } finally {
+            PushLookup.retryWaitsMs = waits
+        }
     }
 
     /** プッシュの道 */
