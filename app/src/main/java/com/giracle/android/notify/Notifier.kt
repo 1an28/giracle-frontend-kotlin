@@ -273,9 +273,10 @@ object Notifier {
         }
     }
 
-    /** 通知欄に会話の通知が出ているチャンネル */
+    /** 通知欄に会話の通知が出ているチャンネル。失敗の知らせ ([postError]) に置き換わったものは含まない */
     private fun postedChannels(context: Context): Set<String> =
         context.getSystemService(NotificationManager::class.java).activeNotifications
+            .filter { it.notification.category == NotificationCompat.CATEGORY_MESSAGE }
             .mapNotNullTo(HashSet()) { n -> n.tag?.takeIf { it.startsWith(TAG_PREFIX) }?.removePrefix(TAG_PREFIX) }
 
     /** どの通知にも共通の部分。押すと [n] のメッセージを開く */
@@ -396,7 +397,10 @@ object Notifier {
         synchronized(conversations) { forgetPosted(context, channelId) }
     }
 
-    /** ログアウトしたとき。前の人の会話と写真が次の人に見えないよう、会話の通知を消して忘れる (D-189) */
+    /**
+     * ログアウトしたとき。前の人の会話と写真が次の人に見えないよう、会話の通知を消して忘れる (D-189)。
+     * 返信を送れていない知らせは残す (書きかけが残っていることを伝えるもの。中身は出していない。D-186)
+     */
     fun signOut(context: Context) {
         synchronized(conversations) {
             conversations.values.forEach { q -> q.forEach { it.photoJob?.cancel() } }
