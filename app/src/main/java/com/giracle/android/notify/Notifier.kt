@@ -366,6 +366,14 @@ object Notifier {
         }
     }
 
+    private const val SESSION_TAG = "giracle-session"
+
+    /** 背面にいる間にログインが切れた (D-190)。誰のログインかは出さない */
+    fun postSessionEnded(context: Context) =
+        postError(context, "ログインが切れました", SESSION_TAG, "新着は届きません。アプリを開いて入り直してください")
+
+    fun cancelSessionEnded(context: Context) = NotificationManagerCompat.from(context).cancel(SESSION_TAG, 0)
+
     /** 通知のボタンでの操作が失敗したことを、元の通知を置き換えて知らせる (タップでアプリを開く) */
     fun postError(context: Context, message: String, tag: String?, detail: String = "アプリを開いてもう一度試してください") {
         if (!canPost(context)) return

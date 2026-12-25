@@ -461,8 +461,8 @@ class ChatStore(
         if (shouldConnect()) ws.start()
     }
 
-    /** WS エラー時、トークンが本当に無効か確かめる */
-    private suspend fun checkSession() {
+    /** WS エラー時と、使っている途中の問い合わせが 401 のとき (D-190)、トークンが本当に無効か確かめる */
+    internal suspend fun checkSession() {
         try {
             api.verifyToken()
         } catch (e: ApiException) {
