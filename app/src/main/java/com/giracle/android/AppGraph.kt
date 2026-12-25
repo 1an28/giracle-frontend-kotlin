@@ -79,6 +79,7 @@ class AppGraph(context: Context) {
     fun setForeground(fg: Boolean) {
         inForeground = fg
         if (!fg) openedFrom = null
+        else unchecked401?.let { t -> unchecked401 = null; scope.launch { onUnauthorized(t) } }
         store.appInForeground = fg
     }
 
@@ -215,12 +216,27 @@ class AppGraph(context: Context) {
             // 書いている間に次が来たら、書き終えてから最新の 1 つだけを書く (StateFlow は途中の値を飛ばす)
             snapshotToSave.collect { if (it != null) writeSnapshot() }
         }
+        // 1 つずつ処理する (同時に何件断られても、確かめは重ならない)
+        scope.launch { prefs.unauthorized.collect { onUnauthorized(it) } }
         scope.launch {
             // 「セッション切れ」通知を監視 (ストアが作り直されたら付け替える)
             _store.collectLatest { s -> s.sessionExpired.collect { if (it) endSession(s, s.sessionEndBody) } }
         }
     }
 
+
+    /** 背面にいる間に 401 で断られたトークン。前面に戻ったら確かめる */
+    @Volatile private var unchecked401: String? = null
+
+    /**
+     * 使っている途中の問い合わせが 401 で断られた (D-190)。ログインを 1 度確かめ、無効なら [endSession] に進む。
+     * 背面では確かめない: ログインを終わらせるとプッシュ通知の登録も解くので、期限が切れた後もまだ届いている通知が、黙って止まってしまう
+     */
+    private suspend fun onUnauthorized(token: String) {
+        val s = store
+        if (_phase.value !is AppPhase.SignedIn || token != prefs.token || s.sessionExpired.value) return
+        if (inForeground) s.checkSession() else unchecked401 = token
+    }
 
     private fun readSnapshot(userId: String): com.giracle.android.data.Snapshot? = runCatching {
         val text = snapshotFile.readText() ?: return null
@@ -461,6 +477,8 @@ class AppGraph(context: Context) {
                     openChannelId = opened?.first, openMessageId = opened?.second,
                 ),
             )
+            // 常時接続のまま背面で切れた。新着が届かなくなるので、黙って止めずに知らせる (D-190)
+            if (!inForeground) com.giracle.android.notify.Notifier.postSessionEnded(appContext)
         }
     }
 
@@ -492,6 +510,7 @@ class AppGraph(context: Context) {
             if (!same) discardWritten()
             openAfterSignIn = if (same) k?.openChannelId?.let { it to k.openMessageId } else null
             prefs.startSession(userId, restore = same)
+            com.giracle.android.notify.Notifier.cancelSessionEnded(appContext)
             if (k != null) android.util.Log.i("GiracleSession", "kept: ${if (same) "restored" else "discarded"}")
             // 呼び出し元 (ログイン画面) が取り消されても、トークンだけ保存されてログイン画面のまま、にならないよう、続けてここで行う
             _phase.value = AppPhase.SignedIn(userId, ready = false)
@@ -544,6 +563,8 @@ class AppGraph(context: Context) {
             outbox.detachUploads()
             scope.launch { outbox.saveNow() }
         }
+        // 「新着をリアルタイムで受け取っています」の常駐通知も下ろす。入り直したら Root がまた始める
+        com.giracle.android.notify.ConnectionService.sync(appContext, false)
         com.giracle.android.ui.ChannelShortcuts.clear(appContext)
         com.giracle.android.notify.Notifier.signOut(appContext)
         snapshotToSave.value = null

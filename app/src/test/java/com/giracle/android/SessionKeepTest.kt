@@ -1,5 +1,6 @@
 package com.giracle.android
 
+import android.app.NotificationManager
 import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
@@ -23,6 +24,12 @@ import com.giracle.android.notify.NotificationActionReceiver
 import com.giracle.android.ui.Root
 import com.giracle.android.ui.channel.Drafts
 import com.giracle.android.ui.common.TestTags
+import com.giracle.android.data.net.ApiException
+import com.giracle.android.data.net.WsClient
+import com.giracle.android.data.net.fetchString
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -41,12 +48,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** ログインの期限が切れても、書きかけのものを失わない (D-186)。偽のサーバーで、アプリ全体を動かす */
 @RunWith(RobolectricTestRunner::class)
@@ -63,12 +72,18 @@ class SessionKeepTest {
         @Volatile var ended = false
         @Volatile var httpBody = "Invalid token"
         @Volatile var wsReason = "token is expired"
+        /** 送信が届いたときに期限が切れる */
+        @Volatile var endOnSend = false
+        /** 届いた送信 (応答の前) */
+        val sending = AtomicInteger()
         /** 次の 1 回を回数制限で断り、トークンを消す */
         @Volatile var limitNext = false
         @Volatile var loginAs = "u1"
         @Volatile var loginFails = false
         /** 開けるまで、送信への応答を止める */
         @Volatile var sendGate: CountDownLatch? = null
+        /** ログインの確かめ (`verify-token`) を受けた数 */
+        val verified = AtomicInteger()
         val sent = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         val url get() = server.url("/").toString()
@@ -98,13 +113,17 @@ class SessionKeepTest {
                 return MockResponse.Builder().code(429).body("Too Many Requests").build()
             }
             if (p == "/api/message/send") {
+                if (endOnSend) ended = true
                 val refused = ended
+                sending.incrementAndGet()
                 sendGate?.await(20, TimeUnit.SECONDS)
                 if (refused) return no(httpBody)
                 sent += request.body!!.utf8()
                 return ok(msg)
             }
+            if (p == "/api/user/verify-token") verified.incrementAndGet()
             if (ended) return no(httpBody)
+            if (p == "/api/role-needed") return no("Role level not enough")
             return when (p) {
                 "/api/user/info/u1", "/api/user/info/u9" -> ok("""{"id":"${p.takeLast(2)}","name":"me-${p.takeLast(2)}","ChannelJoin":[{"userId":"u1","channelId":"c0"}]}""")
                 "/api/message/get-new" -> ok("{}")
@@ -392,10 +411,11 @@ class SessionKeepTest {
         waitUi("入力欄") { exists(TestTags.COMPOSER_INPUT) }
         rule.runOnIdle { Drafts.replyOf(app, "c0").set(target) }
         val gate = CountDownLatch(1)
-        fake.sendGate = gate; fake.ended = true
+        fake.sendGate = gate; fake.endOnSend = true
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextReplacement("送った文")
         rule.onNodeWithTag(TestTags.COMPOSER_SEND).performClick()
         rule.waitForIdle()
+        waitUi("送信中") { fake.sending.get() == 1 }
         val keeps = leave()
         gate.countDown()
         if (keeps) waitUi("下書きと返信先") { Drafts.get(app, "c0") == "送った文" && Drafts.replyOf(app, "c0").target?.id == "m5" }
@@ -411,6 +431,114 @@ class SessionKeepTest {
         )
         app.sendBroadcast(i)
         ShadowLooper.idleMainLooper()
+    }
+
+    private fun ready() = waitFor("読み込みと接続") {
+        (graph.phase.value as? AppPhase.SignedIn)?.ready == true && graph.ws.state.value == WsClient.State.Connected
+    }
+
+    /** アプリを開いたまま期限が切れた (D-190)。つながっている WebSocket は切れず、送ると断られる */
+    @Test fun sendingWithExpiredSessionShowsLoginAndKeepsTheText() {
+        rule.setContent { Root(graph, open) }
+        rule.runOnIdle { open.value = "c0" to null }
+        waitUi("入力欄") { exists(TestTags.COMPOSER_INPUT) }
+        ready(); fake.endOnSend = true
+        rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextReplacement("切れてから送った文")
+        rule.onNodeWithTag(TestTags.COMPOSER_SEND).performClick()
+        waitUi("ログイン画面") { exists(TestTags.LOGIN_PASSWORD) }
+        waitUi("下書き") { Drafts.get(app, "c0") == "切れてから送った文" }
+        assertTrue(graph.prefs.kept!!.expired)
+        rule.onNodeWithTag(TestTags.LOGIN_PASSWORD).performTextInput("pass")
+        rule.onNodeWithTag(TestTags.LOGIN_SUBMIT).performClick()
+        waitUi("戻った文") { exists(TestTags.COMPOSER_INPUT) && textOf(TestTags.COMPOSER_INPUT) == "切れてから送った文" }
+    }
+
+    /** 打っている途中 (端末への保存を待つ 500ms の間) に、裏の問い合わせが先に断られた */
+    @Test fun textBeingTypedSurvivesARefusalInTheBackground() {
+        rule.setContent { Root(graph, open) }
+        rule.runOnIdle { open.value = "c0" to null }
+        waitUi("入力欄") { exists(TestTags.COMPOSER_INPUT) }
+        ready()
+        val saved = { app.getSharedPreferences("drafts", Context.MODE_PRIVATE).getString("c0", null) }
+        rule.mainClock.autoAdvance = false // 保存の待ちを進めない
+        rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput("打っている途中")
+        rule.mainClock.advanceTimeBy(100)
+        assertNull(saved())
+        fake.ended = true
+        runBlocking { runCatching { graph.api.message("m5") } }
+        waitFor("ログインの終わり") { graph.phase.value == AppPhase.SignedOut }
+        assertEquals("打っている途中", saved()) // 画面が移る前に、端末にも書いてある
+        rule.mainClock.autoAdvance = true
+        waitUi("ログイン画面") { exists(TestTags.LOGIN_PASSWORD) }
+        rule.onNodeWithTag(TestTags.LOGIN_PASSWORD).performTextInput("pass")
+        rule.onNodeWithTag(TestTags.LOGIN_SUBMIT).performClick()
+        waitUi("戻った文") { exists(TestTags.COMPOSER_INPUT) && textOf(TestTags.COMPOSER_INPUT) == "打っている途中" }
+    }
+
+    @Test fun manyRefusalsAtOnceAreCheckedOnce() {
+        ready(); fake.ended = true
+        runBlocking { coroutineScope { repeat(12) { launch(Dispatchers.IO) { runCatching { graph.api.message("m5") } } } } }
+        waitFor("ログイン画面") { graph.phase.value == AppPhase.SignedOut }
+        Thread.sleep(200)
+        assertEquals(1, fake.verified.get())
+    }
+
+    /** 役割が足りないなどの 401 では出さない */
+    @Test fun refusalWithValidSessionStaysSignedIn() {
+        ready(); write()
+        val e = runCatching { runBlocking { graph.http.fetchString(okhttp3.Request.Builder().url(fake.url + "api/role-needed").build()) } }.exceptionOrNull()
+        assertEquals(401, (e as ApiException).code)
+        waitFor("確かめ") { fake.verified.get() > 0 }
+        Thread.sleep(300)
+        assertTrue(graph.phase.value is AppPhase.SignedIn)
+        assertEquals("下書き", Drafts.get(app, "c0"))
+    }
+
+    private fun sessionNotice() = shadowOf(app.getSystemService(NotificationManager::class.java))
+        .activeNotifications.firstOrNull { it.tag == "giracle-session" }?.notification?.extras?.getString("android.title")
+    private fun allowNotifications() = shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+
+    /** 背面では終わらせない (プッシュの登録が解けて、届いていた通知が止まるため)。前面に戻ったら確かめる */
+    @Test fun refusalInBackgroundWaitsForForeground() {
+        allowNotifications(); ready(); graph.setForeground(false); fake.ended = true
+        runBlocking { runCatching { graph.api.message("m5") } }
+        Thread.sleep(500)
+        assertEquals(0, fake.verified.get())
+        assertTrue(graph.phase.value is AppPhase.SignedIn)
+        graph.setForeground(true)
+        waitFor("ログイン画面") { graph.phase.value == AppPhase.SignedOut }
+        assertNull(sessionNotice()) // 画面で分かるので、通知は出さない
+    }
+
+    /** 背面で切れたとき、前の人の会話の通知と写真 (D-189) は消し、切れた知らせは残す。入り直したら、その知らせも消す */
+    @Test fun endingInBackgroundClearsConversationsButTellsIt() {
+        allowNotifications(); ready(); graph.setForeground(false)
+        val nm = app.getSystemService(NotificationManager::class.java)
+        fun tags() = nm.activeNotifications.mapNotNull { it.tag }.toSet()
+        fun photos() = java.io.File(app.cacheDir, "notice").walk().filter { it.isFile }.count()
+        runBlocking {
+            com.giracle.android.notify.Notifier.post(app, com.giracle.android.data.InAppNotice("bob", "秘密", "c0", "n0", sender = "bob", channelName = "ch"))
+        }
+        com.giracle.android.notify.NoticePhotos.write(app, "c0", "n0", byteArrayOf(1))
+        assertEquals(setOf("ch:c0"), tags())
+        assertEquals(1, photos())
+        end()
+        waitFor("知らせ") { "giracle-session" in tags() }
+        assertEquals(setOf("giracle-session"), tags())
+        assertEquals(0, photos())
+        login()
+        assertEquals(emptySet<String>(), tags())
+    }
+
+    /** 常時接続で背面にいる間に、つなぎ直して期限切れと分かった。新着が止まることを知らせる */
+    @Test fun alwaysConnectedTellsWhenItStops() {
+        allowNotifications(); ready(); graph.setForeground(false)
+        end()
+        waitFor("知らせ") { sessionNotice() == "ログインが切れました" }
+        val stopped = generateSequence { shadowOf(app).nextStoppedService }.mapNotNull { it.component?.shortClassName }.toList()
+        assertTrue(stopped.toString(), stopped.any { "ConnectionService" in it })
+        login()
+        assertNull(sessionNotice())
     }
 
     @Test fun replyFromNotificationIsKeptWhenExpired() {
