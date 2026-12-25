@@ -3,6 +3,7 @@ package com.giracle.android.notify
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.RemoteInput
 import com.giracle.android.AppGraph
@@ -39,18 +40,20 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val reply = replyText(intent)
         val graph = (context.applicationContext as GiracleApp).graph
         val pending = goAsync()
+        // 全部の処理で 1 つの締め切り
+        val deadline = SystemClock.elapsedRealtime() + limitMs
         graph.scope.launch {
             try {
                 val store = graph.store
                 if (intent.action == ACTION_REPLY && !reply.isNullOrEmpty()) {
                     // 返信した会話の通知は残す (#38)。この後に既読時刻が進んでも、既読による消去 (#49) の対象にしない
                     Notifier.keepAfterReply(channelId)
-                    if (!reply(context, graph, channelId, reply, messageId, tag)) return@launch
-                    if (messageId != null) withTimeoutOrNull(READ_AFTER_REPLY_MS) { runCatching { markRead(graph, store, channelId, messageId) } }
+                    if (!reply(context, graph, channelId, reply, messageId, tag, deadline)) return@launch
+                    if (messageId != null) withTimeoutOrNull(left(deadline)) { runCatching { markRead(graph, store, channelId, messageId) } }
                 } else if (messageId != null) {
                     // 回線の失敗は投げて、下で知らせる。サーバーに断られたもの (もっと先まで読んでいるなど) は、既読として扱う
                     try {
-                        withTimeoutOrNull(limitMs) { markRead(graph, store, channelId, messageId); true } ?: throw IOException("timeout")
+                        withTimeoutOrNull(left(deadline)) { markRead(graph, store, channelId, messageId); true } ?: throw IOException("timeout")
                     } catch (e: ApiException) {
                         Log.w(TAG, "mark read refused", e)
                     }
@@ -70,10 +73,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     /**
      * 返信を送る (D-202)。送る前に送信待ちの箱へ書き、送れたら消す (送る途中でプロセスが止まっても、文を失わない)。
-     * 回線の失敗なら少し待ってやり直し、[limitMs] までに送れなければ、箱に残して知らせる ([OutboxJob] か次の接続で送る)。
+     * 回線の失敗なら少し待ってやり直し、[deadline] までに送れなければ、箱に残して知らせる ([OutboxJob] か次の接続で送る)。
      * @return 送れたら true。false なら、もう知らせてある
      */
-    private suspend fun reply(context: Context, graph: AppGraph, channelId: String, text: String, messageId: String?, tag: String?): Boolean {
+    private suspend fun reply(context: Context, graph: AppGraph, channelId: String, text: String, messageId: String?, tag: String?, deadline: Long): Boolean {
         // 返信した時点のユーザー (送信の失敗の後だと、ログアウトで消えていることがある、#74)
         val user = graph.store.me.value?.id ?: graph.prefs.userId ?: graph.prefs.kept?.userId ?: throw ApiException(401, "")
         val outbox = graph.outbox
@@ -81,11 +84,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val item = outbox.add(channelId, body, emptyList(), messageId, userId = user)
         // 時間切れでも送るのは止めない (止めると、届いたか分からなくなる)。後から送れたら、知らせは消える
         val sending = graph.scope.async { sendReply(graph, item) }
-        val state = withTimeoutOrNull(limitMs) { sending.await() } ?: ReplyState.Waiting
+        val state = withTimeoutOrNull(left(deadline)) { sending.await() } ?: ReplyState.Waiting
         when (state) {
             ReplyState.Sent -> return true
-            ReplyState.Waiting -> Notifier.postWaiting(context, channelId, tag, "返信を送信待ちにしました", "つながったら自動で送ります。送れたら、この知らせは消えます") { outbox.items.value }
-            ReplyState.LoginEnded -> Notifier.postWaiting(context, channelId, tag, "返信はまだ送れていません", "ログインが切れています。書いた文は残してあるので、アプリを開いて入り直してください") { outbox.items.value }
+            ReplyState.Waiting -> Notifier.postWaiting(context, item.localId, tag, "返信を送信待ちにしました", "つながったら自動で送ります。送れたら、この知らせは消えます") { outbox.items.value }
+            ReplyState.LoginEnded -> Notifier.postWaiting(context, item.localId, tag, "返信はまだ送れていません", "ログインが切れています。書いた文は残してあるので、アプリを開いて入り直してください") { outbox.items.value }
             ReplyState.Rejected -> Notifier.postError(context, "返信を送れませんでした", tag, Notifier.REJECTED_DETAIL)
             ReplyState.Dropped -> Notifier.postError(context, "返信を送れませんでした", tag)
         }
@@ -156,9 +159,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
         private const val TAG = "GiracleNotifAction"
         /** Android は名前を引けなかった結果を 2 秒覚えるので、それより長くあける (D-200) */
         internal var retryWaitsMs = listOf(2_200L, 2_200L)
-        /** 通知のボタンの処理は、10 秒を超えると OS に止められうる。文字の変換を待つ 2 秒と合わせて収める */
-        internal var limitMs = 7_000L
-        private const val READ_AFTER_REPLY_MS = 2_000L
+        /** 押してから全部の処理を終えるまで。10 秒を超えると OS に止められうる */
+        internal var limitMs = 8_000L
+        private fun left(deadline: Long) = deadline - SystemClock.elapsedRealtime()
         const val ACTION_REPLY = "com.giracle.android.action.REPLY"
         const val ACTION_MARK_READ = "com.giracle.android.action.MARK_READ"
         const val ACTION_DISMISSED = "com.giracle.android.action.DISMISSED"

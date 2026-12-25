@@ -47,14 +47,17 @@ class OutboxJob : JobService() {
         /** 動いている間に予約し直す・取り消すと、OS が止めてしまう */
         @Volatile private var running = false
 
-        fun schedule(context: Context) {
+        /** [keepExisting] なら、もう頼んであるものをそのままにする (起動の直後。これから始まる仕事を頼み直すと、OS が止めてしまう) */
+        fun schedule(context: Context, keepExisting: Boolean) {
             if (running) return
+            val scheduler = context.getSystemService(JobScheduler::class.java)
+            if (keepExisting && scheduler.getPendingJob(ID) != null) return
             val job = JobInfo.Builder(ID, ComponentName(context, OutboxJob::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setMinimumLatency(DELAY_MS)
                 .setBackoffCriteria(JobInfo.DEFAULT_INITIAL_BACKOFF_MILLIS, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
                 .build()
-            runCatching { context.getSystemService(JobScheduler::class.java).schedule(job) }.onFailure { Log.w(TAG, "schedule failed", it) }
+            runCatching { scheduler.schedule(job) }.onFailure { Log.w(TAG, "schedule failed", it) }
         }
 
         fun cancel(context: Context) {

@@ -12,6 +12,7 @@ import com.giracle.android.data.Outbox
 import com.giracle.android.notify.NotificationActionReceiver
 import com.giracle.android.notify.Notifier
 import com.giracle.android.notify.OutboxJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -46,6 +47,8 @@ class ReplyWakeTest {
     private val server = MockWebServer()
     /** 通知は同じ発言を 2 度出さないので、テストごとに変える */
     private val target = "m-${System.nanoTime()}"
+    /** 返信の文も変える (前のテストの処理が、後から同じ会話に足すことがある) */
+    private val text = "返事 $target"
     private val requests = CopyOnWriteArrayList<String>()
     /** サーバーに届いた発言 */
     private val sent = CopyOnWriteArrayList<String>()
@@ -55,13 +58,14 @@ class ReplyWakeTest {
     /** 受け取ったが、応答を渡さない */
     @Volatile private var loseAnswer = false
     @Volatile private var gate: CountDownLatch? = null
+    @Volatile private var readGate: CountDownLatch? = null
     private val waits = NotificationActionReceiver.retryWaitsMs
     private val limit = NotificationActionReceiver.limitMs
 
     private fun json(data: String) = MockResponse.Builder().addHeader("Content-Type", "application/json").body("""{"message":"ok","data":$data}""").build()
     private fun cut() = MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
-    private fun msg(id: String, user: String, text: String, reply: String?) =
-        """{"id":"$id","channelId":"c0","userId":"$user","content":"$text","createdAt":"${java.time.Instant.now()}","replyingMessageId":${reply?.let { "\"$it\"" }}}"""
+    private fun msg(id: String, user: String, body: String, reply: String?) =
+        """{"id":"$id","channelId":"c0","userId":"$user","content":"$body","createdAt":"${java.time.Instant.now()}","replyingMessageId":${reply?.let { "\"$it\"" }}}"""
 
     @Before fun setUp() {
         server.dispatcher = object : mockwebserver3.Dispatcher() {
@@ -75,10 +79,10 @@ class ReplyWakeTest {
                         if (refuse != 0) return MockResponse.Builder().code(refuse).body("no").build()
                         sent += request.body!!.utf8()
                         if (loseAnswer) { dropFirst = 3; return cut() } // 直後の確かめもできない
-                        json(msg("s${sent.size}", "u1", "返事", target))
+                        json(msg("s${sent.size}", "u1", text, target))
                     }
-                    "get-history" in p -> json("""{"history":[${sent.indices.joinToString { msg("s${it + 1}", "u1", "返事", target) }}],"atTop":true,"atEnd":true}""")
-                    p == "/message/$target" -> json(msg(target, "u2", "発言", null))
+                    "get-history" in p -> json("""{"history":[${sent.indices.joinToString { msg("s${it + 1}", "u1", text, target) }}],"atTop":true,"atEnd":true}""")
+                    p == "/message/$target" -> { readGate?.await(20, TimeUnit.SECONDS); json(msg(target, "u2", "発言", null)) }
                     else -> json("[]")
                 }
             }
@@ -104,10 +108,10 @@ class ReplyWakeTest {
     }
 
     @After fun tearDown() {
-        gate?.countDown()
+        gate?.countDown(); readGate?.countDown()
         NotificationActionReceiver.retryWaitsMs = waits
         NotificationActionReceiver.limitMs = limit
-        graph.outbox.clear(); jobs.cancelAll(); nm.cancelAll()
+        graph.outbox.clear(); jobs.cancelAll(); Notifier.cancelChannel(app, "c0"); nm.cancelAll()
         server.close()
     }
 
@@ -124,18 +128,18 @@ class ReplyWakeTest {
     private fun job(): JobInfo? = jobs.allPendingJobs.firstOrNull { it.id == OutboxJob.ID }
     private fun waitingInFile() = Outbox(File(app.filesDir, "outbox.json")).items.value.map { it.text }
 
-    private fun press(action: String, text: String? = null) {
+    private fun press(action: String, typed: String? = null) {
         val i = Intent(app, NotificationActionReceiver::class.java).setAction(action)
             .putExtra(NotificationActionReceiver.EXTRA_CHANNEL, "c0").putExtra(NotificationActionReceiver.EXTRA_MESSAGE, target)
             .putExtra(NotificationActionReceiver.EXTRA_TAG, "ch:c0")
-        if (text != null) RemoteInput.addResultsToIntent(
+        if (typed != null) RemoteInput.addResultsToIntent(
             arrayOf(RemoteInput.Builder(NotificationActionReceiver.KEY_REPLY).build()), i,
-            Bundle().apply { putCharSequence(NotificationActionReceiver.KEY_REPLY, text) },
+            Bundle().apply { putCharSequence(NotificationActionReceiver.KEY_REPLY, typed) },
         )
         app.sendBroadcast(i)
         ShadowLooper.idleMainLooper()
     }
-    private fun reply() = press(NotificationActionReceiver.ACTION_REPLY, "返事")
+    private fun reply() = press(NotificationActionReceiver.ACTION_REPLY, text)
 
     /** OS がつながったと見て起こしたとき */
     private fun runJob(): Boolean {
@@ -180,7 +184,7 @@ class ReplyWakeTest {
         gate = CountDownLatch(1)
         reply()
         await("送信の途中") { "/message/send" in requests }
-        assertEquals(listOf("返事"), waitingInFile())
+        assertEquals(listOf(text), waitingInFile())
         assertNotNull(job())
     }
 
@@ -225,6 +229,60 @@ class ReplyWakeTest {
         dropFirst = 0; refuse = 404
         assertEquals(false, runJob())
         await("断られた知らせ") { title() == "返信を送れませんでした" }
+    }
+
+    /** 同じ会話に、入力欄からの断られた発言やアップロード中の発言があっても、返信だけを見る。送れたのに「送れませんでした」と出さない */
+    @Test fun otherWaitingItemsDoNotMatter() {
+        runBlocking {
+            graph.outbox.add(com.giracle.android.data.OutboxItem("old", "c0", "前の発言", createdAt = 1, error = "断られた", userId = "u1"))
+            graph.outbox.add(com.giracle.android.data.OutboxItem("up", "c0", "添付", createdAt = 2, userId = "u1", uploading = 1))
+        }
+        dropFirst = Int.MAX_VALUE
+        reply()
+        await("知らせ") { title() == "返信を送信待ちにしました" }
+        dropFirst = 0
+        runJob()
+        await("知らせが消える") { shown() == null }
+        assertEquals(listOf("old", "up"), graph.outbox.items.value.map { it.localId })
+    }
+
+    /** 続けて返信した 2 つとも送信待ち。知らせは 1 つで、両方送れるまで残る */
+    @Test fun twoRepliesShareOneNotice() {
+        dropFirst = Int.MAX_VALUE
+        reply()
+        await("知らせ") { title() == "返信を送信待ちにしました" }
+        reply()
+        await("2 件") { graph.outbox.items.value.size == 2 && shown()?.extras?.getStringArray("giracle.waiting")?.size == 2 }
+        runBlocking { graph.outbox.remove(graph.outbox.items.value[1].localId) }
+        ShadowLooper.idleMainLooper(); Thread.sleep(200)
+        assertEquals("返信を送信待ちにしました", title())
+        runBlocking { graph.outbox.remove(graph.outbox.items.value[0].localId) }
+        await("知らせが消える") { shown() == null }
+    }
+
+    /** 起こされたプロセスが、これから始まる仕事を頼み直して止めない。頼んでいなければ頼む */
+    @Test fun startingProcessKeepsTheJob() {
+        runBlocking { graph.outbox.add("c0", text, emptyList(), target, "u1") }
+        await("予約") { job() != null }
+        val before = JobInfo.Builder(OutboxJob.ID, android.content.ComponentName(app, OutboxJob::class.java)).setMinimumLatency(77_000).build()
+        jobs.schedule(before)
+        val started = AppGraph(app)
+        Thread.sleep(500)
+        assertEquals(77_000, job()!!.minLatencyMillis)
+        jobs.cancelAll()
+        val again = AppGraph(app)
+        await("頼み直す") { job() != null }
+        started.scope.cancel(); again.scope.cancel()
+    }
+
+    /** 返信の後の既読が長引いても、全体の締め切りで終える */
+    @Test fun oneDeadlineForEverything() {
+        NotificationActionReceiver.limitMs = 800
+        readGate = CountDownLatch(1)
+        val t0 = System.currentTimeMillis()
+        reply()
+        await("自分の発言") { shown()?.let { androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }?.messages?.any { it.text.toString() == text } == true }
+        assertTrue("${System.currentTimeMillis() - t0}ms", System.currentTimeMillis() - t0 < 1_800)
     }
 
     /** 送れたときに、同じ会話の新しい通知を消さない */

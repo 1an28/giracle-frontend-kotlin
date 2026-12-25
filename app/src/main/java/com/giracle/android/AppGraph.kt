@@ -224,12 +224,14 @@ class AppGraph(context: Context) {
         scope.launch {
             // 送信待ちがある間は、つながったら OS に起こしてもらう。返信の知らせも、箱の中身に合わせる (D-202)
             var waiting = emptySet<String>()
+            var first = true
             outbox.items.collect { items ->
                 val now = items.filter { it.error == null && it.uploading == 0 }.mapTo(HashSet()) { it.localId }
-                if (_phase.value is AppPhase.SignedIn && (now - waiting).isNotEmpty()) com.giracle.android.notify.OutboxJob.schedule(appContext)
+                if (_phase.value is AppPhase.SignedIn && (now - waiting).isNotEmpty()) com.giracle.android.notify.OutboxJob.schedule(appContext, keepExisting = first)
                 else if (now.isEmpty() && waiting.isNotEmpty()) com.giracle.android.notify.OutboxJob.cancel(appContext)
                 if (now != waiting) com.giracle.android.notify.Notifier.updateWaiting(appContext, items)
                 waiting = now
+                first = false
             }
         }
         scope.launch(Dispatchers.IO) {
