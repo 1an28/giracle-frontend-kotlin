@@ -46,13 +46,16 @@ import java.util.concurrent.TimeUnit
 class ChatStorePendingSendTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val server = MockWebServer()
-    private val sendRequested = CountDownLatch(1)
-    private val sendRelease = CountDownLatch(1)
+    @Volatile private var sendRequested = CountDownLatch(1)
+    @Volatile private var sendRelease = CountDownLatch(1)
     @Volatile private var sendCode = 200
     @Volatile private var historyRequested = CountDownLatch(1)
     @Volatile private var historyRelease: CountDownLatch? = null
     /** 取り直しの結果の先頭 (新しい側) に足すもの。サーバーが送ったものを保存済みのときに使う */
     @Volatile private var historyHead: List<Message> = emptyList()
+
+    /** 途中 (最新まで届かない所) を返す */
+    @Volatile private var middle = false
 
     @After fun tearDown() {
         sendRelease.countDown()
@@ -79,6 +82,7 @@ class ChatStorePendingSendTest {
                     path.contains("channel/get-history") -> {
                         historyRequested.countDown()
                         historyRelease?.await(30, TimeUnit.SECONDS)
+                        if (middle) return ok("""{"history":[${json(msg("0", "2026-11-14T00:00:00.000Z"))}],"atTop":true,"atEnd":false}""")
                         val list = historyHead + listOf(msg("2", t2), msg("1", t1))
                         ok("""{"history":[${list.joinToString(",") { json(it) }}],"atTop":true,"atEnd":true}""")
                     }
@@ -93,6 +97,11 @@ class ChatStorePendingSendTest {
             }
         }
         server.start()
+        return again()
+    }
+
+    /** 同じサーバーにつなぐ、新しいストア */
+    private fun again(): ChatStore {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val prefs = Prefs(ctx, "test-pending-send")
         val ep = Endpoint.parse(server.url("/").toString())!!
@@ -221,6 +230,58 @@ class ChatStorePendingSendTest {
         historyHead = listOf(msg("old", "2026-11-14T00:00:03.000Z", user = "me", content = "ok"))
         val s = opened()
         val local = s.addPending("ch", "ok", null)
+        s.jumpToLatest("ch")
+        assertEquals(listOf(local, "old", "2", "1"), ids(s))
+    }
+
+    /** 送信の応答を待つ間に離れた所へ差し替わっても、最新へ戻れば送信中のものが見え、応答で 1 つになる (D-196) */
+    @Test fun pendingComesBackAtLatestAfterReadingElsewhere() = runBlocking {
+        var first = true
+        for (back in listOf<suspend (ChatStore) -> Unit>({ it.jumpToLatest("ch") }, { it.loadNewer("ch") }, { it.jumpToMessage("ch", "2") })) {
+            val s = if (first) opened() else again().also { it.openChannel("ch") }; first = false
+            val local = s.addPending("ch", "こんにちは", null)
+            val send = scope.async { s.send("ch", "こんにちは", emptyList(), null, local) }
+            check(sendRequested.await(10, TimeUnit.SECONDS))
+            middle = true
+            s.jumpToMessage("ch", "0")
+            assertEquals(listOf("0"), ids(s))
+            middle = false
+            back(s)
+            assertEquals(local, ids(s).first())
+            assertEquals(1, s.history("ch").value.messages.count { it.pending })
+            sendRelease.countDown()
+            send.await()
+            assertEquals("r1", ids(s).first())
+            assertFalse(s.history("ch").value.messages.any { it.pending })
+            sendRequested = CountDownLatch(1); sendRelease = CountDownLatch(1)
+        }
+    }
+
+    /** 戻ったときに本物がもう届いていたら二重に出さない。失敗して一覧に無ければ、仮のものを残さない */
+    @Test fun finishedPendingDoesNotComeBack() = runBlocking {
+        val s = opened()
+        val local = s.addPending("ch", "こんにちは", null)
+        val send = scope.async { runCatching { s.send("ch", "こんにちは", emptyList(), null, local) } }
+        check(sendRequested.await(10, TimeUnit.SECONDS))
+        middle = true; s.jumpToMessage("ch", "0"); middle = false
+        // サーバーは保存済みで、応答だけが遅れている
+        historyHead = listOf(real)
+        s.jumpToLatest("ch")
+        assertEquals(listOf("r1", "2", "1"), ids(s))
+        assertEquals("r1", s.resolveSent(local!!))
+        historyHead = emptyList(); sendCode = 400
+        middle = true; s.jumpToMessage("ch", "0"); middle = false
+        sendRelease.countDown(); send.await()
+        s.jumpToLatest("ch")
+        assertEquals(listOf("2", "1"), ids(s))
+    }
+
+    /** 昔の同じ本文を、送ったものの本物と取り違えない */
+    @Test fun oldSameTextDoesNotHideReturningPending() = runBlocking {
+        historyHead = listOf(msg("old", "2026-11-14T00:00:03.000Z", user = "me", content = "こんにちは"))
+        val s = opened()
+        val local = s.addPending("ch", "こんにちは", null)
+        middle = true; s.jumpToMessage("ch", "0"); middle = false
         s.jumpToLatest("ch")
         assertEquals(listOf(local, "old", "2", "1"), ids(s))
     }
