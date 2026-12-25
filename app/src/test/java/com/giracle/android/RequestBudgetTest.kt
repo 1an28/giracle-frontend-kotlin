@@ -67,11 +67,29 @@ class RequestBudgetTest {
     @Test fun imagesLeaveRoomForOthers() {
         val b = budget()
         val images = generateSequence { b.tryEnter("A", Kind.Image) }.toList()
-        assertEquals(16, images.size)
-        assertEquals(2, generateSequence { b.tryEnter("A", Kind.Read) }.count())
+        assertEquals(15, images.size)
+        assertNull("名前も、画像と合わせて 15 まで (D-209)", b.tryEnter("A", Kind.Name))
+        assertEquals(3, generateSequence { b.tryEnter("A", Kind.Read) }.count())
         assertNotNull(b.tryEnter("A", Kind.Write))
         images[0].onSend(); images[0].close()
         assertNotNull(b.tryEnter("A", Kind.Read))
+        val budget = budget()
+        assertEquals(15, generateSequence { budget.tryEnter("A", Kind.Name) }.count())
+        assertEquals("名前が並んでいても、チャンネルを開く 3 件 (履歴 2・ピン留め 1) は出せる", 3, generateSequence { budget.tryEnter("A", Kind.Read) }.count())
+    }
+
+    /** 名前が何十件も並んで待っていても、履歴は別の列なので、空けてある分をすぐ使える (D-209) */
+    @Test fun waitingNamesDoNotBlockHistory() {
+        val b = budget()
+        assertEquals(15, generateSequence { b.tryEnter("A", Kind.Name) }.count())
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val names = List(30) { Thread { b.enter("A", Kind.Name) { !stop.get() } }.apply { start() } }
+        try {
+            val end = System.currentTimeMillis() + 10_000
+            while (names.any { it.state != Thread.State.TIMED_WAITING }) { check(System.currentTimeMillis() < end); Thread.sleep(5) }
+            repeat(3) { assertNotNull(b.tryEnter("A", Kind.Read)) }
+            assertEquals("名前は並んだまま", 18, b.size)
+        } finally { stop.set(true); names.forEach { it.join(5_000) } }
     }
 
     /** 控えから出たもの・通信に出る前に失敗したものは数えない。OkHttp の中での送り直しは数える */
