@@ -156,7 +156,9 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
 
     suspend fun signOut() = callUnit("POST", "user/sign-out")
     suspend fun verifyToken(): SignInResult = call("GET", "user/verify-token")
-    suspend fun userInfo(userId: String): User = call("GET", "user/info/$userId")
+    /** [bulk] は、発言した人の名前などをまとめて取るとき。履歴・一覧の分をふさがない (D-209) */
+    suspend fun userInfo(userId: String, bulk: Boolean = false): User =
+        call("GET", "user/info/$userId", kind = if (bulk) RequestBudget.Kind.Name else null)
     suspend fun onlineUsers(): List<String> = call("GET", "user/get-online")
     suspend fun userList(length: Int = 30, cursorUserId: String? = null, username: String? = null, joinedChannel: String? = null): List<User> =
         call("GET", "user/list", query = mapOf("length" to length, "cursorUserId" to cursorUserId, "username" to username, "joinedChannel" to joinedChannel))

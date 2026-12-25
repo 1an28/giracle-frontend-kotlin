@@ -67,11 +67,15 @@ class RequestBudgetTest {
     @Test fun imagesLeaveRoomForOthers() {
         val b = budget()
         val images = generateSequence { b.tryEnter("A", Kind.Image) }.toList()
-        assertEquals(16, images.size)
-        assertEquals(2, generateSequence { b.tryEnter("A", Kind.Read) }.count())
+        assertEquals(15, images.size)
+        assertNull("名前も、画像と合わせて 15 まで (D-209)", b.tryEnter("A", Kind.Name))
+        assertEquals(3, generateSequence { b.tryEnter("A", Kind.Read) }.count())
         assertNotNull(b.tryEnter("A", Kind.Write))
         images[0].onSend(); images[0].close()
         assertNotNull(b.tryEnter("A", Kind.Read))
+        val budget = budget()
+        assertEquals(15, generateSequence { budget.tryEnter("A", Kind.Name) }.count())
+        assertEquals("名前が並んでいても、チャンネルを開く 3 件 (履歴 2・ピン留め 1) は出せる", 3, generateSequence { budget.tryEnter("A", Kind.Read) }.count())
     }
 
     /** 控えから出たもの・通信に出る前に失敗したものは数えない。OkHttp の中での送り直しは数える */

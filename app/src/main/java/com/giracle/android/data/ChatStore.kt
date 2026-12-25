@@ -656,7 +656,7 @@ class ChatStore(
         if (userId == "SYSTEM" || users.value.containsKey(userId) || userRequests.containsKey(userId)) return
         userRequests[userId] = scope.launch {
             try {
-                putUser(api.userInfo(userId))
+                putUser(api.userInfo(userId, bulk = true))
             } catch (e: Exception) {
                 // 存在しないユーザー: 名前不明として置いておき、再要求を防ぐ
                 if (e is ApiException) putUser(User(id = userId, name = null, isDeleted = true))
