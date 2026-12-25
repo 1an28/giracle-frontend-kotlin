@@ -85,7 +85,7 @@ class RateLimitTest {
     }
 
     @Test fun imagesStopBeforeTheLimitAndOthersStillPass() = runBlocking {
-        manyIcons(180)
+        val icons = manyIcons(180)
         waitFor("画像の上限") { authorized.get() == 140 }
         Thread.sleep(500)
         assertEquals(140, authorized.get())
@@ -94,8 +94,9 @@ class RateLimitTest {
             assertEquals(200, http.code("/history"))
             assertEquals(200, http.code("/send", post = true))
         }
-        // 控えにある画像も、待たずに出る
-        withTimeout(3_000) { assertEquals(200, images.code("/icon/0")) }
+        // 控えにある画像も、待たずに出る (どれが先に取れたかは決まっていないので、取れたものから選ぶ)
+        val got = icons.indexOfFirst { it.isCompleted }
+        withTimeout(3_000) { assertEquals(200, images.code("/icon/$got")) }
         assertEquals(142, authorized.get())
         assertEquals(0, anonymous.get())
     }
