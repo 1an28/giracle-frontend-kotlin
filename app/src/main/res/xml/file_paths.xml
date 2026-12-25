@@ -4,4 +4,6 @@
     <cache-path name="shared" path="shared/" />
     <!-- 添付をほかのアプリで開くとき (D-181。OpenFiles) -->
     <cache-path name="opened" path="opened/" />
+    <!-- 通知に出す写真 (D-189。NoticePhotos) -->
+    <cache-path name="notice" path="notice/" />
 </paths>

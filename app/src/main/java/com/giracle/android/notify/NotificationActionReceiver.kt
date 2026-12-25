@@ -24,7 +24,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val channelId = intent.getStringExtra(EXTRA_CHANNEL) ?: return
         if (intent.action == ACTION_DISMISSED) {
-            Notifier.forgetChannel(channelId)
+            Notifier.forgetChannel(context, channelId)
             return
         }
         val messageId = intent.getStringExtra(EXTRA_MESSAGE)

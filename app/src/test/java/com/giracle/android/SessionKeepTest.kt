@@ -426,6 +426,28 @@ class SessionKeepTest {
         assertTrue(fake.sent.all { "\"m5\"" in it })
     }
 
+    /** 書きかけは残しても、会話の通知と写真 (D-189) は残さない。返信が残っている知らせは消さない (中身は出していない) */
+    @Test fun notificationsGoEvenWhenKeeping() {
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val nm = app.getSystemService(android.app.NotificationManager::class.java)
+        fun tags() = nm.activeNotifications.map { it.tag }.toSet()
+        fun photos() = java.io.File(app.cacheDir, "notice").walk().filter { it.isFile }.count()
+        fun post(ch: String) = runBlocking {
+            com.giracle.android.notify.Notifier.post(app, com.giracle.android.data.InAppNotice("bob", "秘密", ch, "n-$ch", sender = "bob", channelName = "ch"))
+        }
+        write()
+        post("c0"); post("c1")
+        com.giracle.android.notify.NoticePhotos.write(app, "c0", "n-c0", byteArrayOf(1))
+        com.giracle.android.notify.Notifier.postError(app, "返信はまだ送れていません", "ch:c1")
+        assertEquals(setOf("ch:c0", "ch:c1"), tags())
+        assertEquals(1, photos())
+        end()
+        assertWritten()
+        assertEquals(setOf("ch:c1"), tags())
+        assertEquals(0, photos())
+        nm.cancelAll()
+    }
+
     @Test fun replyFromNotificationIsNotKeptWhenRevoked() {
         graph.ws.stop(); fake.ended = true; fake.wsReason = "token not valid"
         replyFromNotification("通知から")
