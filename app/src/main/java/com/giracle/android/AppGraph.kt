@@ -49,7 +49,10 @@ class AppGraph(context: Context) {
             kotlinx.coroutines.CoroutineExceptionHandler { _, e -> android.util.Log.e(UNCAUGHT_TAG, "uncaught in app scope", e) },
     )
 
-    val http: OkHttpClient = buildOkHttp(prefs, File(appContext.cacheDir, "http"))
+    private val requestBudget = com.giracle.android.data.net.RequestBudget(prefs.requestMemory)
+    val http: OkHttpClient = buildOkHttp(prefs, File(appContext.cacheDir, "http"), requestBudget)
+    /** 画像用。回数制限の手前で待たせても、ほかの問い合わせを止めない (D-194) */
+    val imageHttp: OkHttpClient = com.giracle.android.data.net.imageHttp(http)
 
     @Volatile var endpoint: Endpoint = Endpoint.parse(prefs.serverUrl ?: DEFAULT_SERVER, prefs.directBackend)
         ?: Endpoint.parse(DEFAULT_SERVER)!!
@@ -84,7 +87,7 @@ class AppGraph(context: Context) {
     }
 
     /** 他の人がアイコンを変えたら表示を替える (#148、D-082) */
-    val avatars = com.giracle.android.data.AvatarFreshness(http, scope, object : com.giracle.android.data.AvatarFreshness.IconCache {
+    val avatars = com.giracle.android.data.AvatarFreshness(imageHttp, scope, object : com.giracle.android.data.AvatarFreshness.IconCache {
         private val loader get() = coil3.SingletonImageLoader.get(appContext)
         override fun diskBytes(url: String): ByteArray? {
             val disk = loader.diskCache ?: return null
@@ -235,7 +238,10 @@ class AppGraph(context: Context) {
     private suspend fun onUnauthorized(token: String) {
         val s = store
         if (_phase.value !is AppPhase.SignedIn || token != prefs.token || s.sessionExpired.value) return
-        if (inForeground) s.checkSession() else unchecked401 = token
+        if (!inForeground) unchecked401 = token
+        // 回数制限で消されたと分かっているので、確かめない (聞くほど、未ログインの回数に数えられる。D-194)
+        else if (prefs.isDead(token)) { s.sessionEndBody = ""; s.sessionExpired.value = true }
+        else s.checkSession()
     }
 
     private fun readSnapshot(userId: String): com.giracle.android.data.Snapshot? = runCatching {
@@ -473,7 +479,7 @@ class AppGraph(context: Context) {
                 if (end == SessionEnd.Revoked || uid == null) null
                 else com.giracle.android.data.KeptSession(
                     serverUrl = prefs.serverUrl.orEmpty(), direct = prefs.directBackend, userId = uid,
-                    username = from.me.value?.name, at = System.currentTimeMillis(), expired = end == SessionEnd.Expired,
+                    username = from.me.value?.name, at = System.currentTimeMillis(), expired = end == SessionEnd.Expired, limited = prefs.rateLimited,
                     openChannelId = opened?.first, openMessageId = opened?.second,
                 ),
             )

@@ -34,7 +34,7 @@ enum class SessionEnd {
             val answer = CompletableDeferred<SessionEnd>()
             val left = AtomicInteger(endpoint.wsUrls.size)
             val sockets = endpoint.wsUrls.map { url ->
-                val req = Request.Builder().url(url).header("Origin", endpoint.originHeader).build()
+                val req = Request.Builder().url(url).header("Origin", endpoint.originHeader).tag(SessionProbe::class.java, SessionProbe).build()
                 client.newWebSocket(req, object : WebSocketListener() {
                     private fun over() { if (left.decrementAndGet() == 0) answer.complete(Unknown) }
                     override fun onMessage(webSocket: WebSocket, text: String) {

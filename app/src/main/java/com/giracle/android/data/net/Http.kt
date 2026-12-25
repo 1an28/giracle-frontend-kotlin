@@ -4,12 +4,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okhttp3.CacheControl
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
@@ -40,20 +43,105 @@ interface TokenStore {
 
     /** このトークンを付けた問い合わせが 401 で断られた。ログインが無効とは限らない (役割が足りないときもサーバーは 401 を返す。D-190) */
     fun onUnauthorized(token: String) {}
+
+    /** 回数制限で消されたと分かっているトークンか。もう送っても無駄なので、送らない (D-194) */
+    fun isDead(token: String?): Boolean = false
 }
 
-/** すべてのリクエストに Cookie を付ける。トークンは [TokenReceiver] が受け取る */
-class TokenInterceptor(private val store: TokenStore) : Interceptor {
+/** ログインが無効になった理由を聞く問い合わせの印。止めている間も通す ([TokenInterceptor]) */
+object SessionProbe
+
+/**
+ * すべてのリクエストに Cookie を付ける。トークンは [TokenReceiver] が受け取る。
+ *
+ * 回数制限 (D-194) のため、[budget] の枠を取ってから送る。また、トークンが無効になった後は、同じトークンで送り続けない。
+ * サーバーは無効なトークンの問い合わせを「未ログイン」として回線 (IP) ごとに数え、60 秒で 25 回を超えると断り、35 回を超えると
+ * その回線を登録して、ログインもできなくする。そこで、通信せずに、サーバーと同じ 401 をアプリの中で返す
+ */
+class TokenInterceptor(private val store: TokenStore, private val budget: RequestBudget) : Interceptor {
+    /** 401 `Invalid token` で断られたトークン。確かめ (`verify-token`) が済むまで、ほかを送らない */
+    @Volatile private var suspended: String? = null
+    private var suspendedAt = 0L
+
     override fun intercept(chain: Interceptor.Chain): Response {
-        val token = store.token
-        val req = if (token != null && chain.request().header("Cookie") == null) {
-            chain.request().newBuilder().header("Cookie", "token=$token").build()
-        } else chain.request()
-        val res = chain.proceed(req)
+        val original = chain.request()
+        val path = original.url.encodedPath
+        val verify = path.endsWith("/user/verify-token")
+        val ws = original.header("Upgrade") != null
+        val kind = original.tag(RequestBudget.Kind::class.java)
+            ?: if (original.method == "GET" && !verify) RequestBudget.Kind.Read else RequestBudget.Kind.Write
+        while (true) {
+            val token = store.token
+            // ログインしていないときの画像は、断られて未ログインの回数に数えられるだけなので送らない
+            if (token == null && kind.low) return refused(original)
+            if (token != null && store.isDead(token)) return refused(original).also { store.onUnauthorized(token) }
+            if (token != null && !verify && original.tag(SessionProbe::class.java) == null && isSuspended(token)) return refused(original)
+            val entry = budget.tryEnter(token, kind, force = ws || verify || path.endsWith("/user/sign-in")) ?: run {
+                // 控えにあるものは、待たずに出せる
+                if (kind.low && !original.cacheControl.noCache) {
+                    val cached = chain.proceed(original.newBuilder().cacheControl(CacheControl.Builder().onlyIfCached().build()).build())
+                    if (cached.code != 504) return cached
+                    cached.close()
+                }
+                budget.enter(token, kind) { !chain.call().isCanceled() && store.token == token && !store.isDead(token) && !(token != null && suspended == token) }
+            }
+            if (entry == null) {
+                if (chain.call().isCanceled()) throw IOException("Canceled")
+                continue // 待つ間に、ログインが替わった・無効になった
+            }
+            return send(chain, original, token, entry, verify, ws)
+        }
+    }
+
+    private fun send(chain: Interceptor.Chain, original: Request, token: String?, entry: RequestBudget.Entry, verify: Boolean, ws: Boolean): Response {
+        val req = original.newBuilder().tag(RequestBudget.Entry::class.java, entry)
+            .apply { if (token != null && original.header("Cookie") == null) header("Cookie", "token=$token") }.build()
+        if (ws) entry.onSend() // WebSocket の接続は [SendCounter] を通らない
+        val res = try {
+            chain.proceed(req)
+        } catch (e: Throwable) {
+            if (verify) suspended = null
+            throw e
+        } finally { entry.close() }
+        if (token == null) return res
         // 中継 (Cloudflare など) の 429 ではトークンは消えないので、サーバーの文かどうかも見る
-        if (res.code == 429 && token != null && "Too Many Requests" == runCatching { res.peekBody(64).string().trim('"') }.getOrNull()) store.onRateLimited(token)
-        if (res.code == 401 && token != null) store.onUnauthorized(token)
+        if (res.code == 429 && res.says("Too Many Requests")) {
+            if (store.token == token && !store.isDead(token)) budget.onLimited()
+            store.onRateLimited(token)
+        }
+        if (res.code == 401) {
+            // 役割が足りないときなども 401 なので、文を見る
+            if (res.says("Invalid token")) suspend(token)
+            store.onUnauthorized(token)
+        } else if (verify) suspended = null
         return res
+    }
+
+    private fun suspend(token: String): Unit = synchronized(this) { suspendedAt = System.nanoTime(); suspended = token }
+
+    /** 確かめが来ないまま (背面にいるなど) 時間がたったら、1 件だけ通して、まだ無効かを見る */
+    private fun isSuspended(token: String): Boolean {
+        if (suspended != token) return false
+        synchronized(this) {
+            if (System.nanoTime() - suspendedAt < SUSPEND_NS) return true
+            suspendedAt = System.nanoTime()
+            return false
+        }
+    }
+
+    private fun Response.says(text: String) = text == runCatching { peekBody(64).string().trim('"') }.getOrNull()
+
+    private fun refused(req: Request): Response = Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(401).message("Unauthorized")
+        .body("Invalid token".toResponseBody()).build()
+
+    private companion object { const val SUSPEND_NS = 60_000_000_000L }
+}
+
+/** 実際に通信へ出した回数を数える (控えから出たものは数えず、OkHttp の中での送り直しは数える。D-194) */
+private object SendCounter : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        chain.request().tag(RequestBudget.Entry::class.java)?.onSend()
+        return chain.proceed(chain.request())
     }
 }
 
@@ -81,14 +169,15 @@ class TokenReceiver(private val store: TokenStore) : Interceptor {
  */
 const val MAX_REQUESTS_PER_HOST = 16
 
-fun buildOkHttp(store: TokenStore, cacheDir: java.io.File?): OkHttpClient =
+fun buildOkHttp(store: TokenStore, cacheDir: java.io.File?, budget: RequestBudget = RequestBudget()): OkHttpClient =
     OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         // WebSocket の死活監視は OkHttp の ping に任せる (サーバーの ping シグナルとは別)
         .pingInterval(25, TimeUnit.SECONDS)
-        .addInterceptor(TokenInterceptor(store))
+        .addInterceptor(TokenInterceptor(store, budget))
+        .addNetworkInterceptor(SendCounter)
         .addNetworkInterceptor(TokenReceiver(store))
         .eventListenerFactory(NetTrace.factory)
         .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = MAX_REQUESTS_PER_HOST })

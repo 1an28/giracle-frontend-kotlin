@@ -105,7 +105,11 @@ fun LoginScreen() {
         Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Giracle", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
             if (kept != null) Text(
-                (if (kept.expired) "ログインの期限が切れました。" else "ログインが切れました。") +
+                when {
+                    kept.expired -> "ログインの期限が切れました。"
+                    kept.limited -> "短い間の通信が多すぎたため、サーバーがログインを切りました。"
+                    else -> "ログインが切れました。"
+                } +
                     "同じユーザーで入り直すと、書きかけのものは戻ります (別のユーザーで入ると消えます)",
                 Modifier.testTag(TestTags.LOGIN_KEPT_NOTICE),
             )
@@ -154,7 +158,7 @@ fun LoginScreen() {
                                     if (tab == 0) graph.signIn(username.trim(), password)
                                     else graph.signUp(username.trim(), password, invite.trim().takeIf { needInvite })
                                 } catch (e: Exception) {
-                                    error = e.userMessage()
+                                    error = if (e is com.giracle.android.data.net.ApiException && e.code == 429) LIMITED_MESSAGE else e.userMessage()
                                 } finally { busy = false }
                             }
                         },
@@ -168,3 +172,7 @@ fun LoginScreen() {
         }
     }
 }
+
+/** 一時的なものか、回線が登録されて解除が要るものかは、サーバーの返事では見分けられない (D-194) */
+private const val LIMITED_MESSAGE = "この回線からの通信が多すぎるとして、サーバーに断られました。1 分ほど待って、もう一度試してください。" +
+    "それでも続くときは、サーバーの管理者に、この回線 (IP アドレス) の制限を解いてもらう必要があるかもしれません"
