@@ -139,6 +139,8 @@ class SessionKeepTest {
         graph.ws.stop()
         Thread.sleep(100)
         fakes.forEach { runCatching { it.server.close() } }
+        // 画像の読み込み役は JVM に 1 つで、このテストのアプリ (偽のサーバーのログイン) を握ったままなので、次のテストに残さない
+        @OptIn(coil3.annotation.DelicateCoilApi::class) coil3.SingletonImageLoader.reset()
     }
 
     private fun login(g: AppGraph = graph) = runBlocking { g.signIn("me", "pass") }
