@@ -442,7 +442,7 @@ class SessionKeepTest {
         rule.setContent { Root(graph, open) }
         rule.runOnIdle { open.value = "c0" to null }
         waitUi("入力欄") { exists(TestTags.COMPOSER_INPUT) }
-        ready(); fake.ended = true
+        ready(); fake.endOnSend = true
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextReplacement("切れてから送った文")
         rule.onNodeWithTag(TestTags.COMPOSER_SEND).performClick()
         waitUi("ログイン画面") { exists(TestTags.LOGIN_PASSWORD) }
