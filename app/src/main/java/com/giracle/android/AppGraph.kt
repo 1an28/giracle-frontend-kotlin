@@ -11,6 +11,7 @@ import com.giracle.android.data.net.SessionEnd
 import com.giracle.android.data.net.WsClient
 import com.giracle.android.data.net.buildOkHttp
 import com.giracle.android.data.net.readable
+import com.giracle.android.data.net.serverText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -290,7 +291,13 @@ class AppGraph(context: Context) {
     }
 
     suspend fun signUp(username: String, password: String, invite: String?) {
-        api.signUp(username, password, invite)
+        try {
+            api.signUp(username, password, invite)
+        } catch (e: ApiException) {
+            // 前の試みで登録だけ済み、応答が失われていることがある (#329、D-193)。同じ名前とパスワードで入れれば、自分のもの
+            if (serverText(e.body) != "User already exists") throw e
+            try { return signIn(username, password) } catch (_: ApiException) { throw e }
+        }
         signIn(username, password)
     }
 
