@@ -128,6 +128,8 @@ class Prefs(context: Context, name: String = "giracle", private val cipher: Toke
             synchronized(tokenLock) { setTokenLocked(v) }
         }
 
+    override fun renew(sent: String?, new: String?): Unit = synchronized(tokenLock) { if (loadToken() == sent) setTokenLocked(new) }
+
     /**
      * 今のトークンが、通信の回数制限でサーバーに消された (D-186)。この後の 401 は、ほかの端末からの削除と同じ返事になるので、
      * ここで覚えて見分ける。アプリを閉じている間をまたいでも分かるよう、端末に残す。別のトークンになったら忘れる

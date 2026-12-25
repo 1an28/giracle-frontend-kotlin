@@ -35,6 +35,9 @@ class ApiException(val code: Int, val body: String) : IOException("HTTP $code: $
 interface TokenStore {
     var token: String?
 
+    /** 今のトークンが [sent] のままなら [new] に替える。その間にログアウトした・入り直したときは替えない (D-195) */
+    fun renew(sent: String?, new: String?) { if (token == sent) token = new }
+
     /** 通信の回数制限で断られた。サーバーはそのトークンを消すので、次からは 401 になる (D-186) */
     fun onRateLimited(token: String) {}
 
@@ -42,7 +45,7 @@ interface TokenStore {
     fun onUnauthorized(token: String) {}
 }
 
-/** すべてのリクエストに Cookie を付け、Set-Cookie で更新されたトークンを保存する */
+/** すべてのリクエストに Cookie を付ける。Set-Cookie は [TokenRenewer] が受け取る */
 class TokenInterceptor(private val store: TokenStore) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val token = store.token
@@ -53,15 +56,28 @@ class TokenInterceptor(private val store: TokenStore) : Interceptor {
         // 中継 (Cloudflare など) の 429 ではトークンは消えないので、サーバーの文かどうかも見る
         if (res.code == 429 && token != null && "Too Many Requests" == runCatching { res.peekBody(64).string().trim('"') }.getOrNull()) store.onRateLimited(token)
         if (res.code == 401 && token != null) store.onUnauthorized(token)
+        return res
+    }
+}
+
+/**
+ * サーバーから届いた Set-Cookie でトークンを新しくし、応答からは取り除く (D-195)。
+ * サーバーは、長く使い回せる応答 (アイコン・添付) にも Set-Cookie を付ける。HTTP の控えに残すと、入り直した後に控えから出た応答で
+ * 前のトークン (別の人のこともある) に戻ってしまうので、控えより通信側 (addNetworkInterceptor) で受け取り、控えには残さない
+ */
+class TokenRenewer(private val store: TokenStore) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val sent = chain.request().header("Cookie")?.removePrefix("token=")
+        val res = chain.proceed(chain.request())
         for (h in res.headers("Set-Cookie")) {
             if (!h.startsWith("token=")) continue
             val value = h.substringAfter("token=").substringBefore(';')
             // 期限切れ (削除) 指定なら消す
             val expired = h.contains("Max-Age=0", ignoreCase = true) ||
                 h.contains("Expires=Thu, 01 Jan 1970", ignoreCase = true)
-            store.token = if (value.isEmpty() || expired) null else value
+            store.renew(sent, if (value.isEmpty() || expired) null else value)
         }
-        return res
+        return res.newBuilder().removeHeader("Set-Cookie").build()
     }
 }
 
@@ -80,6 +96,7 @@ fun buildOkHttp(store: TokenStore, cacheDir: java.io.File?): OkHttpClient =
         // WebSocket の死活監視は OkHttp の ping に任せる (サーバーの ping シグナルとは別)
         .pingInterval(25, TimeUnit.SECONDS)
         .addInterceptor(TokenInterceptor(store))
+        .addNetworkInterceptor(TokenRenewer(store))
         .eventListenerFactory(NetTrace.factory)
         .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = MAX_REQUESTS_PER_HOST })
         .apply { if (cacheDir != null) cache(okhttp3.Cache(cacheDir, 64L * 1024 * 1024)) }
