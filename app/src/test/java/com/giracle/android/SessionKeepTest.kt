@@ -453,6 +453,28 @@ class SessionKeepTest {
         waitUi("戻った文") { exists(TestTags.COMPOSER_INPUT) && textOf(TestTags.COMPOSER_INPUT) == "切れてから送った文" }
     }
 
+    /** 打っている途中 (端末への保存を待つ 500ms の間) に、裏の問い合わせが先に断られた */
+    @Test fun textBeingTypedSurvivesARefusalInTheBackground() {
+        rule.setContent { Root(graph, open) }
+        rule.runOnIdle { open.value = "c0" to null }
+        waitUi("入力欄") { exists(TestTags.COMPOSER_INPUT) }
+        ready()
+        val saved = { app.getSharedPreferences("drafts", Context.MODE_PRIVATE).getString("c0", null) }
+        rule.mainClock.autoAdvance = false // 保存の待ちを進めない
+        rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput("打っている途中")
+        rule.mainClock.advanceTimeBy(100)
+        assertNull(saved())
+        fake.ended = true
+        runBlocking { runCatching { graph.api.message("m5") } }
+        waitFor("ログインの終わり") { graph.phase.value == AppPhase.SignedOut }
+        assertEquals("打っている途中", saved()) // 画面が移る前に、端末にも書いてある
+        rule.mainClock.autoAdvance = true
+        waitUi("ログイン画面") { exists(TestTags.LOGIN_PASSWORD) }
+        rule.onNodeWithTag(TestTags.LOGIN_PASSWORD).performTextInput("pass")
+        rule.onNodeWithTag(TestTags.LOGIN_SUBMIT).performClick()
+        waitUi("戻った文") { exists(TestTags.COMPOSER_INPUT) && textOf(TestTags.COMPOSER_INPUT) == "打っている途中" }
+    }
+
     @Test fun manyRefusalsAtOnceAreCheckedOnce() {
         ready(); fake.ended = true
         runBlocking { coroutineScope { repeat(12) { launch(Dispatchers.IO) { runCatching { graph.api.message("m5") } } } } }
