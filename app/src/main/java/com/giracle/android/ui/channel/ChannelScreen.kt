@@ -64,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -353,6 +354,31 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         } finally {
             readArmed = true
         }
+    }
+
+    // ---- つなぎ直しで取り直しても、読んでいた所に留まる (D-196) ----
+    val currentJumpTo by rememberUpdatedState(jumpTo)
+    DisposableEffect(channelId) {
+        val stop = store.observePlace(channelId) {
+            val pending = currentJumpTo != null && currentJumpTo != jumped
+            when {
+                // 位置を合わせる前 (前回の内容で動かした後は別) と、指定の所へ跳ぶ前は、読んでいる所がまだ無い
+                pending || (!readArmed && movedInCache != true) -> null
+                listState.isAtBottom && history.atEnd -> null
+                else -> listState.layoutInfo.readingSpan(history)
+            }
+        }
+        onDispose { stop() }
+    }
+    val lastShown = remember(channelId) { ShownHistory(history) }
+    SideEffect {
+        val old = lastShown.history
+        lastShown.history = history
+        if (history.keptPlaceAt == 0 || history.keptPlaceAt == old.keptPlaceAt) return@SideEffect
+        // 並べ直す前に行き先を決めるので、別の所がひとこま見えることは無い
+        listState.layoutInfo.samePlaceIn(old, history)?.let { (index, offset) -> listState.requestScrollToItem(index, offset) }
+        // 最新の近くを読んでいても、「最新へ追う」動きで崩さない
+        alignedAtNewest = history.messages.firstOrNull()?.id
     }
 
     // ---- 未読の始まりへ戻る (docs/UI_PRINCIPLES.md の C-5、D-049・D-150) ----

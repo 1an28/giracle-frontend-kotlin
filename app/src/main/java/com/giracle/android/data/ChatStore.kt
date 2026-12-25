@@ -58,7 +58,12 @@ data class HistoryState(
     val version: Int = 0,
     /** 端末に保存していた前回の内容 (表示はするが、開いたらサーバーから取り直す) */
     val fromCache: Boolean = false,
+    /** 読んでいる所の前後で取り直した世代 ([version])。画面は、これが変わったら読んでいた行に合わせ直す (D-196)。取り直していなければ 0 */
+    val keptPlaceAt: Int = 0,
 )
+
+/** 画面に見えている範囲の時刻 (D-196)。[newest] は一番下、[oldest] は一番上、[middle] はその間の発言 */
+class ReadingSpan(val newest: String, val middle: String, val oldest: String)
 
 /** ピン留めの変化 ([ChatStore.pinEvents]) */
 data class PinEvent(val channelId: String, val messageId: String, val pinned: Boolean)
@@ -493,6 +498,7 @@ class ChatStore(
         // 以前は捨てており、つなぎ直した後に開くと、中央の回転アイコンで取り直しを待たされた。
         // 最新側に揃っていない (古い側を読んでいた) 履歴は、続きを読む位置が分からなくなるので捨てる。
         // 開いているチャンネルは、取り直すまで今の表示を残す (fromCache にすると openChannel が取り直す)。
+        // 離れた所を読んでいれば、読んでいる所の前後を取り直して、画面をそこに留める (D-196)。
         // 取り直しに失敗しても、表示はそのまま残り、次に開いたときに取り直す。
         // 以前は表示を空にしてから取り直しており、失敗すると例外が購読の外まで抜けてアプリが落ちていた
         val current = currentChannelId
@@ -679,6 +685,61 @@ class ChatStore(
     // ------------------------------------------------------------------
 
     /**
+     * 開いている画面が、今どこを読んでいるかを答える (D-196)。最新を見ている・まだ位置を合わせていないときは null。
+     * 取り直しは画面の外 (つなぎ直し) から始まり、待つ間にも動かせるので、値ではなく、その時々に聞く
+     */
+    private class PlaceReader(val channelId: String, val read: () -> ReadingSpan?)
+    @Volatile private var placeReader: PlaceReader? = null
+
+    /** 画面が読んでいる所を答え始める。返り値を呼ぶとやめる */
+    fun observePlace(channelId: String, read: () -> ReadingSpan?): () -> Unit {
+        val r = PlaceReader(channelId, read)
+        placeReader = r
+        return { if (placeReader === r) placeReader = null }
+    }
+
+    private fun placeIn(channelId: String): ReadingSpan? = placeReader?.takeIf { it.channelId == channelId }?.read?.invoke()
+
+    /** [span] の見えている範囲が、取った一覧にすべて入っているか。消された発言でも分かるよう、時刻で比べる */
+    private fun HistoryState.covers(span: ReadingSpan): Boolean {
+        val top = messages.lastOrNull() ?: return true
+        return (atTop || !isAfter(top.createdAt, span.oldest)) && (atEnd || !isAfter(span.newest, messages.first().createdAt))
+    }
+
+    /**
+     * 前回の内容を出しているチャンネルを取り直す (D-196)。離れた所を読んでいれば、既読の時刻ではなく、読んでいる所の前後を取る。
+     * 待つ間に別の所へ動いていたら、そこを取り直す (動かし続けていても終わるよう、回数を限る)
+     */
+    private suspend fun fetchForReader(channelId: String, version: () -> Int): HistoryState {
+        var tries = 0
+        while (true) {
+            val from = placeIn(channelId)
+            val state = fetchAround(channelId, from?.middle ?: readTimes.value[channelId]?.takeIf { it.isNotEmpty() }, version())
+            val now = placeIn(channelId)
+            val fits = if (now == null) from == null || state.atEnd else state.covers(now)
+            if (fits || ++tries >= MAX_PLACE_TRIES) return if (now == null) state else state.copy(keptPlaceAt = state.version)
+        }
+    }
+
+    /**
+     * 最新側まで取らなかったとき、チャンネルの最後の発言だけを確かめる (D-196)。
+     * 離れている間に届いた新着を「最新へ」のボタンとホームの行に出すため。失敗しても、読むことは続けられる
+     */
+    private suspend fun refreshLast(channelId: String, before: Message?) {
+        val top = try {
+            api.history(channelId, fetchLength = 1, direction = "older").history.firstOrNull() ?: return
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "refreshLast failed", e)
+            return
+        }
+        // 待つ間に届いた新着で進んでいたら戻さない。進んでいなければ、消されて古くなった場合も置き換える ([syncLast] と同じ)
+        last(channelId).update { cur -> if (top.id in deletedIds || (cur != null && cur !== before && isAfter(cur.createdAt, top.createdAt))) cur else top }
+        ensureMentioned(top)
+    }
+
+    /**
      * チャンネルを開く。未読み込みなら既読位置の周りを取得する。
      * 既読位置より古い側と新しい側を並べて取る (1 往復、D-096)。
      */
@@ -687,6 +748,8 @@ class ChatStore(
         readTimesBefore.update { it + (channelId to (readTimes.value[channelId] ?: "")) }
         val flow = hist(channelId)
         if (flow.value.loaded && !flow.value.fromCache) return
+        // 続きを読む操作を待たせないよう、履歴の鍵を離してから確かめる
+        var checkLast: (suspend () -> Unit)? = null
         lock(channelId).withLock {
             if (flow.value.loaded && !flow.value.fromCache) return
             beginFetch(channelId)
@@ -698,15 +761,17 @@ class ChatStore(
             if (cached) _refreshing.update { it + channelId }
             try {
                 val readTime = readTimes.value[channelId]?.takeIf { it.isNotEmpty() }
-                val state = fetchAround(channelId, readTime, flow.value.version + 1)
+                val state = if (cached) fetchForReader(channelId) { flow.value.version + 1 } else fetchAround(channelId, readTime, flow.value.version + 1)
                 applyFetched(channelId, flow, state, before)
-                Log.i(SYNC_TAG, "openChannel: fetch end ms=${android.os.SystemClock.uptimeMillis() - t0} requests=${if (readTime == null) 1 else 2} parallel=true")
+                Log.i(SYNC_TAG, "openChannel: fetch end ms=${android.os.SystemClock.uptimeMillis() - t0} requests=${if (readTime == null) 1 else 2} parallel=true keptPlace=${state.keptPlaceAt != 0}")
+                if (state.keptPlaceAt != 0 && !state.atEnd) checkLast = { refreshLast(channelId, before) }
                 flow.value.messages.asSequence().map { it.userId }.distinct().forEach(::ensureUser)
             } finally {
                 arrivedWhileFetching.remove(channelId)
                 if (cached) _refreshing.update { it - channelId }
             }
         }
+        checkLast?.invoke()
     }
 
     /**
@@ -1519,6 +1584,8 @@ class ChatStore(
         private const val MAX_IN_MEMORY = 600
         private const val KEEP_AFTER_TRIM = 450
         private const val KEEP_WHEN_LEFT = 60
+        /** 読んでいる所の前後を取る回数の上限 (待つ間に動かされたとき。D-196) */
+        private const val MAX_PLACE_TRIES = 4
         private val MENTION = Regex("@<([a-zA-Z0-9-]+)>")
         private val CHANNEL = Regex("#<([a-zA-Z0-9-]+)>")
 
