@@ -1,5 +1,6 @@
 package com.giracle.android.data
 
+import com.giracle.android.data.net.RequestBudget
 import com.giracle.android.data.net.await
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +75,8 @@ class AvatarFreshness(
 
     private suspend fun refresh(url: String) {
         // OkHttp の HTTP キャッシュにも 1 日分 (immutable) 残るので、必ずサーバーに確かめる
-        val req = Request.Builder().url(url).cacheControl(CacheControl.FORCE_NETWORK).build()
+        val req = Request.Builder().url(url).cacheControl(CacheControl.FORCE_NETWORK)
+            .tag(RequestBudget.Kind::class.java, RequestBudget.Kind.Check).build()
         val fresh = runCatching {
             http.newCall(req).await().use { res ->
                 // バナーを置いていない人は 404。「画像が無い」と分かったので、期限まで確かめ直さない

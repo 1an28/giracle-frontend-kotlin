@@ -84,6 +84,7 @@ class SessionKeepTest {
         @Volatile var sendGate: CountDownLatch? = null
         /** ログインの確かめ (`verify-token`) を受けた数 */
         val verified = AtomicInteger()
+        private val logins = AtomicInteger()
         val sent = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         val url get() = server.url("/").toString()
@@ -96,7 +97,7 @@ class SessionKeepTest {
             if (p == "/api/user/sign-in") {
                 if (loginFails) return no("Auth info is incorrect")
                 ended = false
-                return ok("""{"userId":"$loginAs"}""").newBuilder().addHeader("Set-Cookie", "token=t-$loginAs; Path=/").build()
+                return ok("""{"userId":"$loginAs"}""").newBuilder().addHeader("Set-Cookie", "token=t-$loginAs-${logins.incrementAndGet()}; Path=/").build()
             }
             if (p == "/api/server/config") return ok("""{"name":"test"}""")
             if (p == "/ws") return MockResponse.Builder().code(404).build()
@@ -326,6 +327,17 @@ class SessionKeepTest {
         assertFalse(graph.prefs.rateLimited)
         end(wsReason = "token not valid") // 次のログインには持ち越さない
         assertNothingLeft()
+    }
+
+    /** 回数制限で消されたら、サーバーに聞かずに (聞くほど回線ごとの回数に数えられる) ログイン画面へ移り、理由を出す (D-194) */
+    @Test fun rateLimitedGoesToLoginWithoutAsking() {
+        ready()
+        val before = fake.verified.get()
+        fake.limitNext = true
+        runBlocking { runCatching { graph.api.message("m5") } }
+        waitFor("ログイン画面") { graph.phase.value == AppPhase.SignedOut }
+        assertEquals(before, fake.verified.get())
+        assertEquals(true, graph.prefs.kept?.limited)
     }
 
     @Test fun replyFromNotificationIsKeptWhenRateLimited() {
