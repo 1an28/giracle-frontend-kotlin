@@ -395,6 +395,7 @@ class ChatStore(
         )
         tasks.awaitAll()
         }
+        refreshUsers()
         Log.i(SYNC_TAG, "initialLoad: end t=${android.os.SystemClock.uptimeMillis()}")
         startWs()
     }
@@ -490,6 +491,7 @@ class ChatStore(
         try {
             // 最中に届いた知らせは、結果を当ててから当てる (結果で上書きされて消えないように。D-127)
             holdingFrames { initialLoadNoWs(uid) }
+            refreshUsers()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -602,7 +604,8 @@ class ChatStore(
         val fileIds = hs.values.flatMap { l -> l.flatMap { m -> m.files.map { it.id } } }.toSet()
         return Snapshot(
             userId = u.id, me = u, server = serverConfig.value, channels = channels.value,
-            users = users.value.values.filter { it.id in needUsers },
+            // 名前の無い人 (いなかった人) は保存しない。次の起動で確かめ直す (D-198)
+            users = users.value.values.filter { it.id in needUsers && it.name != null },
             roles = roles.value.values.toList(), customEmoji = customEmoji.value,
             readTimes = readTimes.value, hasNew = hasNew.value, inbox = inbox.value.take(50),
             histories = hs, imageSizes = imageSizes.value.filterKeys { it in fileIds },
@@ -618,7 +621,10 @@ class ChatStore(
         me.value = s.me
         serverConfig.value = s.server
         channels.value = s.channels
-        users.value = s.users.associateBy { it.id }
+        // 前の版は、サーバーの一時的な失敗でも「不明なユーザー」として保存していた。戻さずに取り直す (D-198)
+        val (known, unknown) = s.users.partition { it.name != null }
+        users.value = known.associateBy { it.id }
+        missingUsers += unknown.map { it.id }
         roles.value = s.roles.associateBy { it.id }
         customEmoji.value = s.customEmoji
         readTimes.value = s.readTimes
@@ -642,6 +648,7 @@ class ChatStore(
         ws.stop()
         // 次にログインした人の既読として送らないように (D-197)
         readJob.cancel()
+        userJob.cancel()
         synchronized(this) {
             wsJob?.cancel()
             wsJob = null
@@ -655,18 +662,108 @@ class ChatStore(
 
     fun putUser(u: User) = users.update { it + (u.id to u) }
 
-    /** 未取得ならバックグラウンドで取りに行く。同じ ID の同時要求は 1 回にまとめる */
+    /**
+     * 未取得ならバックグラウンドで取りに行く。同じ ID の同時要求は 1 回にまとめる。
+     * 「いない人」とするのはサーバーがそう答えたときだけ。ほかの失敗 (回線・5xx・429・401) は覚えておき、まとめて取り直す ([refreshUsers]、D-198)
+     */
     fun ensureUser(userId: String) {
         if (userId == "SYSTEM" || users.value.containsKey(userId) || userRequests.containsKey(userId)) return
+        if (userId in missingUsers) { retryMissingUsers(); return }
         userRequests[userId] = scope.launch {
             try {
-                putUser(api.userInfo(userId))
+                fetchUser(userId)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                // 存在しないユーザー: 名前不明として置いておき、再要求を防ぐ
-                if (e is ApiException) putUser(User(id = userId, name = null, isDeleted = true))
+                missingUsers += userId
+                retryMissingUsers()
             } finally {
                 userRequests.remove(userId)
             }
+        }
+    }
+
+    /** 1 人分を取る。サーバーが「いない」と答えたら、名前の無い人として置く (また聞かないため)。ほかの失敗は投げる */
+    private suspend fun fetchUser(userId: String) {
+        try {
+            putUser(api.userInfo(userId))
+        } catch (e: ApiException) {
+            // 中継の 404 と見分けるため、本文も見る
+            if (e.code != 404 || "User not found" !in e.body) throw e
+            putUser(User(id = userId, name = null, isDeleted = true))
+        }
+    }
+
+    /** 名前などが古いかもしれない人 (端末から戻した人・つなぎ直す前に取った人)。[syncUsers] で新しくしたら外す (D-198) */
+    private val staleUsers: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** 取れなかった人。取れるまで表には入れない (D-198) */
+    private val missingUsers: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val userJob = SupervisorJob(scope.coroutineContext[Job])
+    private var userSync: Job? = null
+    @Volatile private var lastUserSync: Long? = null
+    /** 人の情報を取り直す間隔。テストで縮めるために書き換えられる */
+    internal var userSyncTimes = UserSyncTimes()
+
+    /** [minInterval] は取り直しどうしの間 (電波が不安定でつなぎ直しを繰り返しても問い合わせを増やさない)、[retries] は失敗したときの待ち、[page] は [FAST_USER_PAGES] より後のページの間 */
+    internal class UserSyncTimes(val minInterval: Long = 60_000, val retries: List<Long> = listOf(5_000, 30_000, 120_000), val page: Long = 10_000)
+
+    /** 切れていた間に変わったかもしれない人の情報を、裏でまとめて取り直す (起動・つなぎ直しの読み込みの後に呼ぶ。D-198) */
+    private fun refreshUsers() {
+        staleUsers += users.value.values.filter { !it.isDeleted && it.id != me.value?.id }.map { it.id }
+        val wait = lastUserSync?.let { it + userSyncTimes.minInterval - android.os.SystemClock.elapsedRealtime() } ?: 0
+        startUserSync(listOf(wait.coerceAtLeast(0)) + userSyncTimes.retries, restart = true)
+    }
+
+    private fun retryMissingUsers() = startUserSync(userSyncTimes.retries, restart = false)
+
+    @Synchronized
+    private fun startUserSync(waits: List<Long>, restart: Boolean) {
+        if (!restart && userSync?.isActive == true) return
+        userSync?.cancel()
+        userSync = scope.launch(userJob) {
+            for (wait in waits) {
+                delay(wait)
+                try {
+                    syncUsers()
+                    if (missingUsers.isEmpty()) return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "syncUsers", e)
+                    // ログインが無効・回数制限。続けて聞いても通らない
+                    if (e is ApiException && (e.isUnauthorized || e.code == 429)) return@launch
+                }
+            }
+        }
+    }
+
+    /**
+     * [staleUsers] と [missingUsers] を、`user/list` (1 回 50 人、登録順) で取り直す。全員そろったら途中でやめる。
+     * 1 人ずつ聞かないのは、回数制限 (60 秒 200 回) を超えるとサーバーがログインを消すため
+     */
+    private suspend fun syncUsers() {
+        var cursor: String? = null
+        var page = 0
+        while (staleUsers.isNotEmpty() || missingUsers.isNotEmpty()) {
+            if (page++ >= FAST_USER_PAGES) delay(userSyncTimes.page)
+            val before = users.value
+            val got = api.userList(length = USER_PAGE, cursorUserId = cursor)
+            users.update { cur ->
+                // 聞いている間に知らせなどで変わった人は、そちらのほうが新しい。変わっていなければ書き換えない (画面を組み直さない)
+                val changed = got.filter { cur[it.id] === before[it.id] && cur[it.id] != it }
+                if (changed.isEmpty()) cur else cur + changed.associateBy { it.id }
+            }
+            got.forEach { staleUsers -= it.id; missingUsers -= it.id }
+            if (got.size < USER_PAGE) break
+            cursor = got.last().id
+        }
+        // 残りは、離れている間に削除された人 (一覧に出ない)。名前は今のまま残す
+        staleUsers.clear()
+        lastUserSync = android.os.SystemClock.elapsedRealtime()
+        // 名前を知らない人だけは、1 人ずつ聞く
+        for (id in missingUsers.toList()) {
+            if (id !in users.value) fetchUser(id)
+            missingUsers -= id
         }
     }
 
@@ -1645,6 +1742,10 @@ class ChatStore(
         private const val MAX_IN_MEMORY = 600
         private const val KEEP_AFTER_TRIM = 450
         private const val KEEP_WHEN_LEFT = 60
+        /** `user/list` の 1 回の人数 (サーバーの上限) */
+        private const val USER_PAGE = 50
+        /** 続けて取る `user/list` の回数。これより後は間をあける (人数の多いサーバーで、回数制限に近づけない) */
+        private const val FAST_USER_PAGES = 4
         private val MENTION = Regex("@<([a-zA-Z0-9-]+)>")
         private val CHANNEL = Regex("#<([a-zA-Z0-9-]+)>")
 
