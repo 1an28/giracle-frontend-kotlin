@@ -2,6 +2,7 @@ package com.giracle.android
 
 import com.giracle.android.data.net.RequestBudget
 import com.giracle.android.data.net.TokenStore
+import com.giracle.android.data.net.URGENT_IMAGE_HEADER
 import com.giracle.android.data.net.await
 import com.giracle.android.data.net.buildOkHttp
 import com.giracle.android.data.net.imageHttp
@@ -52,9 +53,11 @@ class RateLimitTest {
     @Volatile private var valid = true
     private val authorized = AtomicInteger()
     private val anonymous = AtomicInteger()
+    private val urgentHeaderSeen = AtomicInteger()
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.headers[URGENT_IMAGE_HEADER] != null) urgentHeaderSeen.incrementAndGet()
                 val slow = MockResponse.Builder().headersDelay(20, TimeUnit.MILLISECONDS)
                 if (!valid || request.headers["Cookie"] != "token=A") {
                     val n = anonymous.incrementAndGet()
@@ -95,6 +98,23 @@ class RateLimitTest {
         withTimeout(3_000) { assertEquals(200, images.code("/icon/0")) }
         assertEquals(142, authorized.get())
         assertEquals(0, anonymous.get())
+    }
+
+    /** 履歴などの読み込みが、同時に送れる数より多く待っていても、送信はすぐ通る。利用者が待っている画像は、一覧の画像より先に通る */
+    @Test fun sendingPassesWhileManyReadsWait() = runBlocking {
+        manyIcons(140).awaitAll()
+        val waitingIcon = manyIcons(1, "late")
+        withTimeout(3_000) {
+            val r = Request.Builder().url(server.url("/opened")).header(URGENT_IMAGE_HEADER, "1").build()
+            assertEquals(200, images.newCall(r).await().use { it.code })
+        }
+        val reads = List(100) { scope.async { runCatching { http.code("/history/$it") } } }
+        waitFor("読み込みの上限") { authorized.get() == 180 }
+        Thread.sleep(300)
+        withTimeout(3_000) { repeat(5) { assertEquals(200, http.code("/send", post = true)) } }
+        assertEquals(185, authorized.get())
+        assertTrue(waitingIcon.none { it.isCompleted } && reads.count { it.isCompleted } == 39)
+        assertTrue(urgentHeaderSeen.get() == 0)
     }
 
     /** 画面から外れて取り消された画像は、待っていても送らない */

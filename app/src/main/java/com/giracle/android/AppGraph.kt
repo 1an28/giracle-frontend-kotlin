@@ -501,11 +501,14 @@ class AppGraph(context: Context) {
      * 通知からの返信が、ログインが切れていて ([e] が 401・回数制限の 429) 断られたのなら、文を送信待ちに残してよいか。
      * ログインの終わりとしては扱わない (次にアプリを開いたときに分かる)
      */
-    suspend fun keepsReplyAfter(e: Exception): Boolean = when {
-        e !is ApiException -> false
-        _phase.value == AppPhase.SignedOut -> prefs.kept != null
-        e.code == 429 -> prefs.rateLimited
-        else -> e.isUnauthorized && askSessionEnd(e.body) != SessionEnd.Revoked
+    suspend fun keepsReplyAfter(e: Exception): Boolean {
+        if (e !is ApiException) return false
+        // ログインを終わらせる処理の途中を見ない (印が消えた後で画面の状態が替わる前に読むと、文を捨ててしまう)
+        synchronized(endLock) {
+            if (_phase.value == AppPhase.SignedOut) return prefs.kept != null
+            if (prefs.rateLimited && (e.code == 429 || e.isUnauthorized)) return true
+        }
+        return e.isUnauthorized && askSessionEnd(e.body) != SessionEnd.Revoked
     }
 
     /** ログインできた [userId] が、残したものの持ち主なら引き継ぎ、違えば捨ててから、画面をログイン済みにする (D-186) */

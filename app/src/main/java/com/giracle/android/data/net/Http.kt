@@ -83,7 +83,7 @@ class TokenInterceptor(private val store: TokenStore, private val budget: Reques
             if (stopped()) return refused(original)
             val entry = budget.tryEnter(token, kind, force = ws || verify || original.isSignIn) ?: run {
                 // 控えにあるものは、待たずに出せる
-                if (kind.low && !original.cacheControl.noCache) {
+                if (original.method == "GET" && !original.cacheControl.noCache) {
                     val cached = chain.proceed(original.newBuilder().cacheControl(CacheControl.Builder().onlyIfCached().build()).build())
                     if (cached.code != 504) return cached
                     cached.close()
@@ -169,7 +169,7 @@ class TokenReceiver(private val store: TokenStore) : Interceptor {
 }
 
 /**
- * 1 つのサーバーへ同時に送る数の上限 (OkHttp の既定は 5)。起動時は読み込み (10 件) とアイコンなどが一度に出るので、
+ * 1 つのサーバーへ同時に送る数の上限 (OkHttp の既定は 5)。[RequestBudget] が抑える (送信などは含めない)。起動時は読み込み (10 件) とアイコンなどが一度に出るので、
  * 既定のままだと、開いているチャンネルの取り直しがその後ろに並び、往復 2 秒の回線では 5 秒待たされていた (D-094、e2e の slowLoad)。
  * 起動時に一度に出る数 (15 件ほど) が並ばずに出せる数にする
  */
@@ -186,7 +186,7 @@ fun buildOkHttp(store: TokenStore, cacheDir: java.io.File?, budget: RequestBudge
         .addNetworkInterceptor(SendCounter)
         .addNetworkInterceptor(TokenReceiver(store))
         .eventListenerFactory(NetTrace.factory)
-        .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = MAX_REQUESTS_PER_HOST })
+        .dispatcher(wideDispatcher())
         .apply { if (cacheDir != null) cache(okhttp3.Cache(cacheDir, 64L * 1024 * 1024)) }
         .build()
 

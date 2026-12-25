@@ -52,6 +52,8 @@ class RequestBudget(private val memory: Memory? = null, private val now: () -> L
 
     private val lock = Object()
     private val entries = ArrayList<Entry>()
+    /** 待っているもの。同じ急ぎ方の中では、来た順に通す */
+    private val waiting = Kind.entries.associateWith { ArrayDeque<Any>() }
     private var token: String? = null
     private var loaded = false
     /** サーバーに断られて分かった、既定より低い上限 */
@@ -64,6 +66,10 @@ class RequestBudget(private val memory: Memory? = null, private val now: () -> L
 
     /** 数える枠を 1 つ取る。上限の手前か、同時に送る数がいっぱいなら null。[force] なら必ず取る */
     fun tryEnter(token: String?, kind: Kind, force: Boolean = false): Entry? = synchronized(lock) {
+        if (!force && waiting.getValue(kind).isNotEmpty()) null else take(token, kind, force)
+    }
+
+    private fun take(token: String?, kind: Kind, force: Boolean = false): Entry? {
         load()
         // 数えるのはログインごと。入り直したら 0 から。起き直した直後は、前と同じログインとみなす
         if (token != this.token) {
@@ -79,18 +85,25 @@ class RequestBudget(private val memory: Memory? = null, private val now: () -> L
                 if (flying.size >= MAX_REQUESTS_PER_HOST || kind.low && flying.count { it.kind.low } >= MAX_IMAGE_REQUESTS) return null
             }
         }
-        Entry(token, kind).also { entries += it }
+        return Entry(token, kind).also { entries += it }
     }
 
     /** 空くまで待って枠を取る。待つ間に [stillWanted] が false になったら null */
     fun enter(token: String?, kind: Kind, stillWanted: () -> Boolean): Entry? {
-        while (stillWanted()) {
-            synchronized(lock) {
-                tryEnter(token, kind)?.let { return it }
-                try { lock.wait(POLL_MS) } catch (e: InterruptedException) { throw IOException("interrupted", e) }
+        val queue = waiting.getValue(kind)
+        val me = Any()
+        synchronized(lock) { queue.addLast(me) }
+        try {
+            while (stillWanted()) {
+                synchronized(lock) {
+                    if (queue.first() === me) take(token, kind)?.let { return it }
+                    try { lock.wait(POLL_MS) } catch (e: InterruptedException) { throw IOException("interrupted", e) }
+                }
             }
+            return null
+        } finally {
+            synchronized(lock) { queue.remove(me); lock.notifyAll() }
         }
-        return null
     }
 
     /** 上限の手前のはずなのに断られた。このサーバーの上限は既定より低いとみて、次のログインから控えめにする */
@@ -153,15 +166,26 @@ class RequestBudget(private val memory: Memory? = null, private val now: () -> L
 }
 
 /**
+ * 同時に通信する数は [RequestBudget] が抑えるので、OkHttp の列は広く取る。狭いと、待っているものが列をふさぎ、
+ * 待たなくてよいもの (送信・控えにある画像) まで後ろに並ぶ (D-194)
+ */
+internal fun wideDispatcher() = okhttp3.Dispatcher().apply { maxRequests = 256; maxRequestsPerHost = 256 }
+
+/** 画像の読み込み (Coil) に付けると、一覧の画像より先に通す印。利用者が待っている 1 枚 (通知の写真・大きく開いた写真) に使う。通信には出さない */
+const val URGENT_IMAGE_HEADER = "X-Giracle-Urgent"
+val urgentImageHeaders: coil3.network.NetworkHeaders = coil3.network.NetworkHeaders.Builder().set(URGENT_IMAGE_HEADER, "1").build()
+
+/**
  * 画像用のクライアント。接続・控え・Cookie は [http] と同じで、待ち列だけを分ける。
  * 画像は回数制限の手前で待たせるので、列が同じだと、送信などが後ろに並んでしまう (D-194)
  */
 fun imageHttp(http: OkHttpClient): OkHttpClient = http.newBuilder()
-    // 同時に通信する数は RequestBudget が抑える。待つものが列をふさいで、控えにある画像まで待たせないよう、列は広く取る
-    .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = maxRequests })
+    .dispatcher(wideDispatcher())
     .apply {
         interceptors().add(0) { chain ->
             val r = chain.request()
-            chain.proceed(if (r.tag(RequestBudget.Kind::class.java) != null) r else r.newBuilder().tag(RequestBudget.Kind::class.java, RequestBudget.Kind.Image).build())
+            val kind = r.tag(RequestBudget.Kind::class.java)
+                ?: if (r.header(URGENT_IMAGE_HEADER) != null) RequestBudget.Kind.Read else RequestBudget.Kind.Image
+            chain.proceed(r.newBuilder().removeHeader(URGENT_IMAGE_HEADER).tag(RequestBudget.Kind::class.java, kind).build())
         }
     }.build()
