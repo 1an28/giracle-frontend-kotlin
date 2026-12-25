@@ -37,6 +37,7 @@ import com.giracle.android.ui.browser.ChannelBrowserScreen
 import com.giracle.android.ui.channel.ChannelSettingsScreen
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
+import com.giracle.android.ui.login.LoginScreen
 import com.giracle.android.ui.manage.ManageServerScreen
 import com.giracle.android.ui.settings.SettingsScreen
 import kotlinx.coroutines.CoroutineScope
@@ -117,6 +118,7 @@ class FormKeepTest {
                     path.contains("user/info/") -> ok("""{"id":"u1","name":"me","ChannelJoin":[{"channelId":"ch"}],"RoleLink":[{"roleId":"HOST"}]}""")
                     path.endsWith("server/storage-usage") -> ok("0")
                     path.contains("bot") && request.method == "GET" -> ok("""[{"id":"b1","remoteUserId":"bu","remoteUserName":"ぼっと","tokenCode":"$TOKEN"}]""")
+                    path.endsWith("server/config") -> ok("""{"name":"元の名前","RegisterAvailable":true}""")
                     request.method == "GET" -> ok("[]")
                     else -> ok("{}")
                 }
@@ -406,6 +408,100 @@ class FormKeepTest {
         assertTrue(enabled("変更"))
     }
 
+    // ---------- 長さの上限 (D-192) ----------
+
+    /** 上限を超えたら押せず、何文字まで減らせばよいかが出る。数え方はサーバーと同じ UTF-16 で、前後の空白は除いて送るので数えない */
+    private fun checkLimit(field: String, button: String, max: Int) {
+        val emoji = "\uD83D\uDE00".repeat(max / 2)
+        type(field, emoji + "a")
+        await("「$button」が押せなくなる") { !enabled(button) }
+        assertTrue(findField(field)!!.has("$max 文字までです (今は ${max + 1} 文字)"))
+        type(field, " $emoji ")
+        await("「$button」が押せる") { enabled(button) }
+        assertFalse(findField(field)!!.has("$max 文字までです (今は ${max + 2} 文字)"))
+    }
+
+    @Test fun namesStopAtServerLimit() {
+        show { SettingsScreen() }
+        checkLimit("名前", "プロフィールを保存", 64)
+        type(INTRO, "x".repeat(129))
+        await("保存が押せなくなる") { !enabled("プロフィールを保存") }
+    }
+
+    @Test fun channelNamesStopAtServerLimit() {
+        show { ChannelSettingsScreen("ch") }
+        checkLimit("名前", "名前と説明を保存", 64)
+    }
+
+    @Test fun newChannelNameStopsAtServerLimit() {
+        show { ChannelBrowserScreen() }
+        openCreateChannel()
+        checkLimit("名前", "作成", 64)
+    }
+
+    @Test fun newRoleNameStopsAtServerLimit() {
+        show { ManageServerScreen() }
+        click("ロール")
+        checkLimit("新しいロール名", "作成", 64)
+    }
+
+    @Test fun newBotNameStopsAtServerLimit() {
+        show { SettingsScreen() }
+        openCreateBot()
+        checkLimit("名前 (32 文字まで)", "作成", 32)
+    }
+
+    /** サーバーは、編集では 1 文字の名前を断る。前は、変えたつもりの名前が黙って捨てられていた */
+    @Test fun botRenameNeedsTwoCharacters() {
+        show { SettingsScreen() }
+        openEditBot()
+        type(BOT_NAME, "a")
+        await("保存が押せなくなる") { !enabled("保存") }
+        type(BOT_NAME, "ab")
+        click("保存")
+        await("届く") { requests.any { it.contains("\"name\":\"ab\"") } }
+    }
+
+    /** 上限があるのは登録のときだけ。前から長い名前の人も、ログインはできる */
+    @Test fun signUpNameStopsAtServerLimitButSignInDoesNot() {
+        show { LoginScreen() }
+        type("ユーザー名", "x".repeat(65))
+        type("パスワード (4 文字以上)", "pass1234")
+        await("ログインが押せる") { nodes().count { it.has("ログイン") && SemanticsActions.OnClick in it.config } == 2 && enabled("ログイン") }
+        click("新規登録")
+        await("登録が押せなくなる") { findButton("登録してログイン") != null && !enabled("登録してログイン") }
+        type("ユーザー名", "x".repeat(64))
+        await("登録が押せる") { enabled("登録してログイン") }
+    }
+
+    @Test fun inviteUsesAreSentAsServerExpects() {
+        show { ManageServerScreen() }
+        click("招待")
+        type("招待コード", "code1")
+        click("作成")
+        await("無制限は -1 で送る") { requests.any { it.contains("\"inviteCode\":\"code1\",\"maxUsage\":-1") } }
+        type("招待コード", "code2")
+        for (bad in listOf("0", "10000", "99999999999")) {
+            type(USES, bad)
+            await("$bad では押せない") { !enabled("作成") }
+        }
+        type(USES, "9999")
+        click("作成")
+        await("届く") { requests.any { it.contains("\"inviteCode\":\"code2\",\"maxUsage\":9999") } }
+    }
+
+    @Test fun botFilterStopsAtServerLimit() {
+        show { ManageServerScreen() }
+        click("Bot")
+        val field = "Bot 名で絞り込み"
+        type(field, "x".repeat(100))
+        await("届く") { received("bot/all") == 2 }
+        type(field, "x".repeat(101))
+        settle()
+        assertTrue(findField(field)!!.has("100 文字までです (今は 101 文字)"))
+        assertEquals("超えた語では聞かない", 2, received("bot/all"))
+    }
+
     private fun openCreateChannel() {
         click("チャンネルを作成")
         type("名前", "新しい")
@@ -435,6 +531,8 @@ class FormKeepTest {
         const val TOKEN = "bot-token-value"
         const val INTRO = "自己紹介 (128 文字まで)"
         const val BOT_INTRO = "紹介文 (空なら変更しない)"
+        const val BOT_NAME = "名前 (2 文字以上。変更すると再承認が必要)"
+        const val USES = "最大使用回数 (空なら無制限)"
         const val MAX_LENGTH = "メッセージ最大文字数"
     }
 }
