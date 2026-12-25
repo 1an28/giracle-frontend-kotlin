@@ -98,9 +98,10 @@ class LiveServerTest {
 
         // 履歴を開き、B の送信を A が WS で受け取る
         a.store.openChannel(ch)
-        b.store.send(ch, "こんにちは @<$aId> https://example.com", emptyList(), null)
+        // つながらない宛先にする (実在するページだと、サーバー側の都合でまれに落ちる)
+        b.store.send(ch, "こんにちは @<$aId> https://example.invalid/a", emptyList(), null)
         val got = eventually { a.store.history(ch).value.messages.firstOrNull { it.userId == bId && !it.isSystemMessage } }
-        assertEquals("こんにちは @<$aId> https://example.com", got.content)
+        assertEquals("こんにちは @<$aId> https://example.invalid/a", got.content)
         // メンションが A の通知に入る
         eventually { a.store.inbox.value.firstOrNull { it.message.id == got.id } }
 
