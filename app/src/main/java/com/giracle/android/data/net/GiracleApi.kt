@@ -107,7 +107,8 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
 
     suspend fun changeServerBanner(file: UploadFile) { multipart("POST", "server/change-banner", emptyMap(), "banner", file) }
     suspend fun invites(): List<Invite> = call("GET", "server/get-invite")
-    suspend fun createInvite(code: String, maxUsage: Int?) =
+    /** [maxUsage] は 1 以上か、無制限の -1 */
+    suspend fun createInvite(code: String, maxUsage: Int) =
         callUnit("PUT", "server/create-invite", obj("inviteCode" to code, "maxUsage" to maxUsage))
 
     suspend fun deleteInvite(id: Int) = callUnit("DELETE", "server/delete-invite", obj("inviteId" to id))

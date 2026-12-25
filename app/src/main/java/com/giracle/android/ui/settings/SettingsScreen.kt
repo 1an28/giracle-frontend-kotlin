@@ -28,6 +28,8 @@ import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.foundation.text.input.TextFieldState
+import com.giracle.android.ui.common.LimitedTextField
+import com.giracle.android.ui.common.Limits
 import com.giracle.android.ui.common.PasswordField
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Switch
@@ -174,9 +176,9 @@ private fun ColumnScope.ProfileTab() {
         OutlinedButton(onClick = { pickIcon.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("アイコンを変更") }
         OutlinedButton(onClick = { pickBanner.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("バナーを変更") }
     }
-    OutlinedTextField(name, { name = it }, label = { Text("名前") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    OutlinedTextField(intro, { if (it.length <= 128) intro = it }, label = { Text("自己紹介 (128 文字まで)") }, modifier = Modifier.fillMaxWidth())
-    Button(onClick = { act { graph.api.profileUpdate(name.trim(), intro) } }, enabled = name.isNotBlank()) { Text("プロフィールを保存") }
+    LimitedTextField(name, { name = it }, Limits.NAME, Modifier.fillMaxWidth(), sent = name.trim(), label = "名前")
+    LimitedTextField(intro, { intro = it }, Limits.INTRO, Modifier.fillMaxWidth(), label = "自己紹介 (128 文字まで)", singleLine = false)
+    Button(onClick = { act { graph.api.profileUpdate(name.trim(), intro) } }, enabled = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME) && Limits.fits(intro, Limits.INTRO)) { Text("プロフィールを保存") }
     HorizontalDivider()
     OutlinedButton(onClick = { pw = true }) { Text("パスワードを変更") }
     if (pw) {
@@ -331,8 +333,8 @@ private fun ColumnScope.SessionTab() {
         AlertDialog(
             onDismissRequest = { renaming = null },
             title = { Text("セッション名") },
-            text = { OutlinedTextField(name, { name = it }, singleLine = true) },
-            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { renaming = null; scope.launch { runCatching { graph.api.changeSessionName(s.id, name.trim()) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("保存") } },
+            text = { LimitedTextField(name, { name = it }, Limits.NAME, sent = name.trim()) },
+            confirmButton = { TextButton(enabled = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME), onClick = { renaming = null; scope.launch { runCatching { graph.api.changeSessionName(s.id, name.trim()) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("保存") } },
             dismissButton = { TextButton(onClick = { renaming = null }) { Text("キャンセル") } },
         )
     }
@@ -382,26 +384,31 @@ private fun ColumnScope.BotTab() {
         var name by rememberSaveable { mutableStateOf("") }
         var intro by rememberSaveable { mutableStateOf("") }
         FormDialog(
-            title = "Bot を作成", confirmLabel = "作成", canSubmit = name.isNotBlank(), scope = scope,
+            title = "Bot を作成", confirmLabel = "作成", scope = scope,
+            canSubmit = name.isNotBlank() && Limits.fits(name.trim(), Limits.BOT_NAME) && Limits.fits(intro, Limits.INTRO),
             submit = { graph.api.createBot(name.trim(), intro) }, onDone = { reload++ }, onDismiss = { creating = false },
         ) {
-            OutlinedTextField(name, { if (it.length <= 32) name = it }, label = { Text("名前 (32 文字まで)") }, singleLine = true)
-            OutlinedTextField(intro, { if (it.length <= 128) intro = it }, label = { Text("紹介文") })
+            LimitedTextField(name, { name = it }, Limits.BOT_NAME, sent = name.trim(), label = "名前 (32 文字まで)")
+            LimitedTextField(intro, { intro = it }, Limits.INTRO, label = "紹介文", singleLine = false)
         }
     }
     editing?.let { (botId, botName) ->
         var name by rememberSaveable { mutableStateOf(botName ?: "") }
         var intro by rememberSaveable { mutableStateOf("") }
+        /** 変える名前。空か、今と同じなら変えない */
+        val newName = name.trim().takeIf { it.isNotEmpty() && it != botName }
         val pickIcon = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) act { graph.api.changeBotIcon(botId, ctx.uploadFileFrom(uri)) }
         }
         FormDialog(
-            title = "Bot を編集", confirmLabel = "保存", canSubmit = true, scope = scope,
-            submit = { graph.api.updateBot(botId, name.trim().takeIf { it.length >= 2 && it != botName }, intro.ifBlank { null }) },
+            title = "Bot を編集", confirmLabel = "保存", scope = scope,
+            // 編集では、サーバーは 1 文字の名前を受け付けない (作るときは受け付ける)
+            canSubmit = (newName == null || newName.length >= 2 && Limits.fits(newName, Limits.BOT_NAME)) && Limits.fits(intro, Limits.INTRO),
+            submit = { graph.api.updateBot(botId, newName, intro.ifBlank { null }) },
             onDone = { reload++ }, onDismiss = { editing = null },
         ) {
-            OutlinedTextField(name, { if (it.length <= 32) name = it }, label = { Text("名前 (変更すると再承認が必要)") }, singleLine = true)
-            OutlinedTextField(intro, { if (it.length <= 128) intro = it }, label = { Text("紹介文 (空なら変更しない)") })
+            LimitedTextField(name, { name = it }, Limits.BOT_NAME, sent = name.trim(), label = "名前 (2 文字以上。変更すると再承認が必要)")
+            LimitedTextField(intro, { intro = it }, Limits.INTRO, label = "紹介文 (空なら変更しない)", singleLine = false)
             OutlinedButton(onClick = { pickIcon.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("アイコンを変更") }
         }
     }
