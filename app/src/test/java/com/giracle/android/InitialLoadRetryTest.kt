@@ -15,7 +15,6 @@ import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -93,7 +92,7 @@ class InitialLoadRetryTest {
         val graph = startGraph(delays = listOf(300L, 300L))
         graph.signIn("me", "pw")
         assertTrue("1 件の接続の失敗で、読み込みが失敗する", graph.failed())
-        assertNotNull((graph.phase.value as AppPhase.SignedIn).error)
+        assertEquals("通信が途中で切れました", (graph.phase.value as AppPhase.SignedIn).error)
         assertEquals("まだ WebSocket は開かない", 0, wsOpened())
         // 自動のやり直しの間、「つないでいます…」に切り替えない (前回の内容・失敗の表示をちらつかせない)
         val loadingSeen = CopyOnWriteArrayList<Boolean>()
