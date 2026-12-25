@@ -32,6 +32,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import com.giracle.android.ui.common.LimitedTextField
+import com.giracle.android.ui.common.Limits
 import com.giracle.android.ui.common.TestTags
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -131,7 +133,8 @@ fun LoginScreen() {
                 if (tab == 1 && !canRegister) {
                     Text("このサーバーは新規登録を受け付けていません", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    OutlinedTextField(username, { username = it }, label = { Text("ユーザー名") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag(TestTags.LOGIN_USERNAME))
+                    // 上限があるのは登録のときだけ
+                    LimitedTextField(username, { username = it }, if (tab == 1) Limits.NAME else Int.MAX_VALUE, Modifier.fillMaxWidth().testTag(TestTags.LOGIN_USERNAME), sent = username.trim(), label = "ユーザー名")
                     PasswordField(passwordState, "パスワード (4 文字以上)", Modifier.fillMaxWidth().testTag(TestTags.LOGIN_PASSWORD))
                     val needInvite = tab == 1 && s.registerInviteOnly && !s.isFirstUser
                     if (needInvite) OutlinedTextField(invite, { invite = it }, label = { Text("招待コード") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -148,7 +151,7 @@ fun LoginScreen() {
                                 } finally { busy = false }
                             }
                         },
-                        enabled = !busy && username.isNotBlank() && password.length >= 4,
+                        enabled = !busy && username.isNotBlank() && password.length >= 4 && (tab == 0 || Limits.fits(username.trim(), Limits.NAME)),
                         modifier = Modifier.fillMaxWidth().testTag(TestTags.LOGIN_SUBMIT),
                     ) { Text(if (tab == 0) "ログイン" else "登録してログイン") }
                 }

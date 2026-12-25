@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -16,7 +17,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +45,35 @@ fun rememberEditedText(base: String): MutableState<String> {
             override fun component2(): (String) -> Unit = { value = it }
         }
     }
+}
+
+/** サーバーが受け付ける長さの上限 (backend の `Consts.ts` と各 `*.module.ts`)。超えると、理由の無い 500 で断られる (D-192) */
+object Limits {
+    /** ユーザー・チャンネル・ロール・セッションの名前 */
+    const val NAME = 64
+    const val BOT_NAME = 32
+    /** 自己紹介と、Bot の紹介文 */
+    const val INTRO = 128
+    const val INVITE_USES = 9999
+
+    /** サーバーと同じく UTF-16 の長さで数える (絵文字は 1 つで 2 文字以上になる) */
+    fun fits(sent: String, max: Int) = sent.length <= max
+}
+
+/**
+ * 長さに上限のある入力欄 (D-192)。超えた分も打て・貼れて、何文字まで減らせばよいかを欄の下に出す。押せなくするのは呼び出し側。
+ * [sent] はサーバーに送る形 (前後の空白を除くなら、除いたもの)
+ */
+@Composable
+fun LimitedTextField(
+    value: String, onValueChange: (String) -> Unit, max: Int, modifier: Modifier = Modifier,
+    sent: String = value, label: String? = null, singleLine: Boolean = true, enabled: Boolean = true,
+) {
+    val problem = if (Limits.fits(sent, max)) null else "$max 文字までです (今は ${sent.length} 文字)"
+    OutlinedTextField(
+        value, onValueChange, modifier.semantics { problem?.let { error(it) } }, enabled = enabled, singleLine = singleLine,
+        label = label?.let { { Text(it) } }, isError = problem != null, supportingText = problem?.let { { Text(it) } },
+    )
 }
 
 /**

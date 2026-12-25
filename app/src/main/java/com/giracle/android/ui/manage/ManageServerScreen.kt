@@ -59,6 +59,8 @@ import com.giracle.android.data.model.Invite
 import com.giracle.android.data.model.RequestLog
 import com.giracle.android.data.model.RequestLogCount
 import com.giracle.android.data.model.Role
+import com.giracle.android.ui.common.LimitedTextField
+import com.giracle.android.ui.common.Limits
 import com.giracle.android.ui.common.Avatar
 import com.giracle.android.ui.common.Badge
 import com.giracle.android.ui.common.ConfirmDialog
@@ -248,10 +250,15 @@ private fun ColumnScope.InviteTab() {
     var deleting by remember { mutableStateOf<Invite?>(null) }
     LaunchedEffect(reload) { invites.clear(); invites.addAll(runCatching { graph.api.invites() }.getOrDefault(emptyList())) }
     OutlinedTextField(code, { code = it }, label = { Text("招待コード") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    OutlinedTextField(max, { max = it.filter(Char::isDigit) }, label = { Text("最大使用回数 (空なら無制限)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+    // 無制限は -1 で送る (送らないと、サーバーは 5 回にする)。0 回のコードは使えない
+    val uses = if (max.isEmpty()) -1 else max.toIntOrNull()?.takeIf { it in 1..Limits.INVITE_USES }
+    OutlinedTextField(
+        max, { max = it.filter(Char::isDigit) }, label = { Text("最大使用回数 (空なら無制限)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        isError = uses == null, supportingText = if (uses == null) ({ Text("1〜${Limits.INVITE_USES} 回にしてください") }) else null,
+    )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { code = java.util.UUID.randomUUID().toString().take(8) }) { Text("ランダム生成") }
-        Button(enabled = code.isNotBlank(), onClick = { act { graph.api.createInvite(code.trim(), max.toIntOrNull()); code = ""; max = "" } }) { Text("作成") }
+        Button(enabled = code.isNotBlank() && uses != null, onClick = { val n = uses!!; act { graph.api.createInvite(code.trim(), n); code = ""; max = "" } }) { Text("作成") }
     }
     HorizontalDivider()
     invites.forEach { inv ->
@@ -259,7 +266,7 @@ private fun ColumnScope.InviteTab() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(inv.inviteCode, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                Text("使用 ${inv.usedCount} / ${if (inv.maxUsage == 0) "∞" else inv.maxUsage} ・ 作成 ${creator?.displayName ?: ""}", style = MaterialTheme.typography.labelSmall)
+                Text("使用 ${inv.usedCount} / ${if (inv.maxUsage == -1) "∞" else inv.maxUsage} ・ 作成 ${creator?.displayName ?: ""}", style = MaterialTheme.typography.labelSmall)
             }
             TextButton(onClick = { deleting = inv }) { Text("削除", color = MaterialTheme.colorScheme.error) }
         }
@@ -285,8 +292,8 @@ private fun ColumnScope.RoleTab() {
     var editing by remember { mutableStateOf<Role?>(null) }
     var deleting by remember { mutableStateOf<Role?>(null) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(newName, { newName = it }, label = { Text("新しいロール名") }, singleLine = true, modifier = Modifier.weight(1f))
-        Button(enabled = newName.isNotBlank(), onClick = { act { graph.api.createRole(newName.trim()); newName = "" } }) { Text("作成") }
+        LimitedTextField(newName, { newName = it }, Limits.NAME, Modifier.weight(1f), sent = newName.trim(), label = "新しいロール名")
+        Button(enabled = newName.isNotBlank() && Limits.fits(newName.trim(), Limits.NAME), onClick = { act { graph.api.createRole(newName.trim()); newName = "" } }) { Text("作成") }
     }
     roles.values.sortedBy { it.createdAt }.forEach { r ->
         Row(Modifier.fillMaxWidth().clickable(enabled = r.id !in setOf("HOST", "MEMBER", "BOT")) { editing = r }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -299,11 +306,11 @@ private fun ColumnScope.RoleTab() {
     editing?.let { r ->
         var e by remember(r.id) { mutableStateOf(r) }
         FormDialog(
-            title = "ロールを編集", confirmLabel = "保存", canSubmit = e.name.length >= 2, scope = scope,
+            title = "ロールを編集", confirmLabel = "保存", canSubmit = e.name.length >= 2 && Limits.fits(e.name, Limits.NAME), scope = scope,
             submit = { graph.api.updateRole(e) }, onDone = { ctx.toast("更新しました") }, onDismiss = { editing = null },
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedTextField(e.name, { e = e.copy(name = it) }, label = { Text("名前 (2 文字以上)") }, singleLine = true)
+                LimitedTextField(e.name, { e = e.copy(name = it) }, Limits.NAME, label = "名前 (2 文字以上)")
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(e.color, { e = e.copy(color = it) }, label = { Text("色 (#rrggbb)") }, singleLine = true, modifier = Modifier.weight(1f))
                     Box(Modifier.size(28.dp).clip(CircleShape).background(parseColor(e.color) ?: MaterialTheme.colorScheme.outline))

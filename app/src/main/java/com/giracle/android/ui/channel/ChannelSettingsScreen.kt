@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.data.model.User
 import com.giracle.android.ui.LocalNavigator
+import com.giracle.android.ui.common.LimitedTextField
+import com.giracle.android.ui.common.Limits
 import com.giracle.android.ui.common.ConfirmDialog
 import com.giracle.android.ui.common.LEAVE_CHANNEL_NOTE
 import com.giracle.android.ui.common.LocalGraph
@@ -93,9 +95,9 @@ fun ChannelSettingsScreen(channelId: String) {
                     var desc by rememberEditedText(c.description)
                     var viewable by remember(c.id, c.viewableRole) { mutableStateOf(c.viewableRole.map { it.roleId }.toSet()) }
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedTextField(name, { name = it }, label = { Text("名前") }, enabled = canManage, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        LimitedTextField(name, { name = it }, Limits.NAME, Modifier.fillMaxWidth(), sent = name.trim(), label = "名前", enabled = canManage)
                         OutlinedTextField(desc, { desc = it }, label = { Text("説明") }, enabled = canManage, modifier = Modifier.fillMaxWidth())
-                        if (canManage) Button(onClick = { act { graph.api.updateChannel(channelId, name = name.trim(), description = desc) } }, enabled = name.isNotBlank()) { Text("名前と説明を保存") }
+                        if (canManage) Button(onClick = { act { graph.api.updateChannel(channelId, name = name.trim(), description = desc) } }, enabled = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME)) { Text("名前と説明を保存") }
                         SwitchRow("通知をミュート", channelId in muted) { on -> scope.launch { runCatching { store.setMuted(channelId, on) }.onFailure { ctx.toast(it.userMessage()) } } }
                         if (canManage) {
                             SwitchRow("アーカイブ (書き込み停止)", c.isArchived) { on -> act { graph.api.updateChannel(channelId, isArchived = on) } }

@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.data.model.Channel
 import com.giracle.android.ui.LocalNavigator
+import com.giracle.android.ui.common.LimitedTextField
+import com.giracle.android.ui.common.Limits
 import com.giracle.android.ui.common.AppIcons
 import com.giracle.android.ui.common.Badge
 import com.giracle.android.ui.common.ConfirmDialog
@@ -106,7 +108,7 @@ fun ChannelBrowserScreen() {
         var name by rememberSaveable { mutableStateOf("") }
         var desc by rememberSaveable { mutableStateOf("") }
         FormDialog(
-            title = "チャンネルを作成", confirmLabel = "作成", canSubmit = name.isNotBlank(), scope = scope,
+            title = "チャンネルを作成", confirmLabel = "作成", canSubmit = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME), scope = scope,
             submit = { graph.api.createChannel(name.trim(), desc) },
             // 作れた後の失敗では、ダイアログに戻さない (押し直すと 2 つできるため)
             onDone = { r ->
@@ -118,7 +120,7 @@ fun ChannelBrowserScreen() {
             },
             onDismiss = { creating = false },
         ) {
-            OutlinedTextField(name, { name = it }, label = { Text("名前") }, singleLine = true)
+            LimitedTextField(name, { name = it }, Limits.NAME, sent = name.trim(), label = "名前")
             OutlinedTextField(desc, { desc = it }, label = { Text("説明") })
         }
     }
