@@ -340,12 +340,11 @@ class ChatStore(
         flow.update { old ->
             val fetched = state.copy(messages = state.messages.withoutDeleted())
             val pend = if (fetched.atEnd) old.messages.filter { it.pending } else emptyList()
-            if (pend.isEmpty()) fetched else {
-                val oldIds = old.messages.mapTo(HashSet()) { it.id }
-                val left = withoutConfirmed(pend, fetched.messages.filter { it.id !in oldIds })
-                if (left.isEmpty()) fetched else fetched.copy(messages = left + fetched.messages)
-            }
+            val oldIds = if (pend.isEmpty()) emptySet() else old.messages.mapTo(HashSet()) { it.id }
+            val left = withoutConfirmed(pend, fetched.messages.filter { it.id !in oldIds })
+            withInFlight(channelId, pend, if (left.isEmpty()) fetched else fetched.copy(messages = left + fetched.messages))
         }
+        dropFinished(channelId, flow)
         if (state.atEnd) {
             flow.update { s ->
                 // 控えは更新の中で読む (間に削除の知らせが来たら、やり直しで最新の控えを読む)
@@ -865,11 +864,15 @@ class ChatStore(
                 mergeSizes(older.imageDimensions); mergeSizes(newer.imageDimensions)
                 notePinSupport(older.history + newer.history)
                 flow.update { cur ->
-                    HistoryState(
-                        messages = mergeNewer(older.history, newer.history).withoutDeleted(),
-                        atTop = older.atTop, atEnd = newer.atEnd, loaded = true, version = cur.version + 1,
+                    withInFlight(
+                        channelId, emptyList(),
+                        HistoryState(
+                            messages = mergeNewer(older.history, newer.history).withoutDeleted(),
+                            atTop = older.atTop, atEnd = newer.atEnd, loaded = true, version = cur.version + 1,
+                        ),
                     )
                 }
+                dropFinished(channelId, flow)
                 syncLast(channelId, before)
                 flow.value.messages.forEach { ensureUser(it.userId) }
                 flow.value.messages.any { it.id == messageId }
@@ -930,9 +933,13 @@ class ChatStore(
                 notePinSupport(r.history)
                 flow.update { cur ->
                     val merged = mergeNewer(cur.messages, r.history.withoutDeleted())
-                    if (merged.size > MAX_IN_MEMORY) cur.copy(messages = merged.take(KEEP_AFTER_TRIM), atEnd = r.atEnd, atTop = false, loadingNewer = false, version = cur.version + 1)
-                    else cur.copy(messages = merged, atEnd = r.atEnd, loadingNewer = false, version = cur.version + 1)
+                    withInFlight(
+                        channelId, cur.messages.filter { it.pending },
+                        if (merged.size > MAX_IN_MEMORY) cur.copy(messages = merged.take(KEEP_AFTER_TRIM), atEnd = r.atEnd, atTop = false, loadingNewer = false, version = cur.version + 1)
+                        else cur.copy(messages = merged, atEnd = r.atEnd, loadingNewer = false, version = cur.version + 1),
+                    )
                 }
+                dropFinished(channelId, flow)
                 syncLast(channelId, before)
                 r.history.forEach { ensureUser(it.userId) }
             } catch (e: Exception) {
@@ -1115,8 +1122,11 @@ class ChatStore(
         var added = false
         flow.update { s ->
             added = s.loaded && s.atEnd && !s.fromCache
+            // 一覧に出すより先に控える (出してから控えると、間の差し替えで失う)
+            if (added) inFlight[local.id] = InFlight(local, s.messages.firstOrNull { !it.pending }?.createdAt)
             if (added) s.copy(messages = listOf(local) + s.messages, version = s.version + 1) else s
         }
+        if (!added) inFlight.remove(local.id)
         return if (added) local.id else null
     }
 
@@ -1184,6 +1194,7 @@ class ChatStore(
     fun resolveSent(id: String): String = confirmedIds[id] ?: id
 
     private fun removePending(channelId: String, localId: String) {
+        inFlight.remove(localId)
         histories[channelId]?.update { s ->
             if (s.messages.none { it.id == localId }) s
             else s.copy(messages = s.messages.filterNot { it.id == localId }, version = s.version + 1)
@@ -1192,6 +1203,7 @@ class ChatStore(
 
     /** 送信の応答で届いた本物を一覧に入れる。仮のもの [localId] が残っていれば置き換える */
     private fun confirmSent(m: Message, localId: String?) {
+        if (localId != null) inFlight.remove(localId)
         arrivedWhileFetching[m.channelId]?.add(m)
         noteLatest(m)
         val flow = histories[m.channelId] ?: return
@@ -1520,6 +1532,42 @@ class ChatStore(
     /** 仮のもの [pending] と、届いた本物 [real] が同じ送信か (本文と返信先で見る。S-8 が無いため) */
     private fun sameSend(pending: Message, real: Message) =
         pending.channelId == real.channelId && pending.content == real.content && pending.replyingMessageId == real.replyingMessageId
+
+    /** 応答を待っている仮のもの [message] と、出したときの最新の発言の時刻 [after] (サーバーの時計) */
+    private class InFlight(val message: Message, val after: String?)
+    /**
+     * 応答を待っている仮のもの (D-071)。仮のものは最新側まで揃った一覧にだけ出すので、離れた所の前後に差し替える (D-196・跳ぶ) と一覧から外れる。
+     * 応答は最長 30 秒来ないことがあり、その間に最新へ戻っても出ないと、消えたように見える。最新側に戻ったときに、ここから出し直す
+     */
+    private val inFlight = ConcurrentHashMap<String, InFlight>()
+
+    /**
+     * 最新側まで揃った一覧 [s] に、外れていた仮のもの ([inFlight]) を出し直す。[had] は、差し替える前の一覧にあって、もう突き合わせたもの。
+     * 本物がもう入っていれば出さない。昔の同じ本文と取り違えないよう、出したときの最新より後で、まだ誰の本物でもないものとだけ突き合わせる
+     */
+    private fun withInFlight(channelId: String, had: List<Message>, s: HistoryState): HistoryState {
+        if (!s.atEnd || inFlight.isEmpty()) return s
+        val lost = inFlight.values.filter { f -> f.message.channelId == channelId && !confirmedIds.containsKey(f.message.id) && had.none { it.id == f.message.id } }
+            .sortedBy { it.message.createdAt }
+        if (lost.isEmpty()) return s
+        val myId = me.value?.id
+        val left = lost.filter { f ->
+            val real = s.messages.lastOrNull { r ->
+                !r.pending && r.userId == myId && sameSend(f.message, r) && (f.after == null || isAfter(r.createdAt, f.after)) && !confirmedIds.containsValue(r.id)
+            }
+            if (real != null) confirmedIds[f.message.id] = real.id
+            real == null
+        }
+        if (left.isEmpty()) return s
+        // 新しい順。前からあった仮のものとも、送った順に並べる
+        val (pend, rest) = s.messages.partition { it.pending }
+        return s.copy(messages = (pend + left.map { it.message }).sortedByDescending { it.createdAt } + rest)
+    }
+
+    /** 出し直す間に応答が来て終わった仮のものを外す (応答の処理は、一覧に無かったので何もしていない) */
+    private fun dropFinished(channelId: String, flow: MutableStateFlow<HistoryState>) {
+        flow.value.messages.filter { it.pending && !inFlight.containsKey(it.id) }.forEach { removePending(channelId, it.id) }
+    }
 
     /** [pend] (仮のもの) から、[confirmed] の本物と同じ送信のものを、本物 1 件につき古い方から 1 件ずつ外す */
     private fun withoutConfirmed(pend: List<Message>, confirmed: List<Message>): List<Message> {
