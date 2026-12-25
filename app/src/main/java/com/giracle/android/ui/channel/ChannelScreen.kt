@@ -177,7 +177,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     }
     var error by remember { mutableStateOf<String?>(null) }
     var highlight by remember { mutableStateOf<String?>(null) }
-    var replyTo by remember { mutableStateOf<Message?>(null) }
+    val reply = remember(channelId) { Drafts.replyOf(ctx, channelId) }
     // 編集の途中は、画面より長く生きる所に置く (離れて戻っても続きから。D-153)
     val edits = remember(channelId) { Drafts.editsOf(ctx, channelId) }
     // 返信・編集を選んだら増やす。Composer が入力欄にフォーカスを移してキーボードを出す (D-119)
@@ -648,7 +648,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                 // 閉じるときは、下端の基準のまま縮むので、押した所と下のメッセージが動かない
                 if (open) listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset + grow)
             },
-            onSwipeReply = if (joined) { m -> replyTo = m; edits.pause(); inputFocusSignal++ } else null,
+            onSwipeReply = if (joined) { m -> reply.set(m); edits.pause(); inputFocusSignal++ } else null,
             onPickReaction = { m -> pickerFor = m },
         )
     }
@@ -767,7 +767,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             }
             if (joined) {
                 Box(Modifier.navigationBarsPadding()) {
-                    Composer(channelId, replyTo, { replyTo = null }, inputFocusSignal, onSent, onRestoreReply = { replyTo = it })
+                    Composer(channelId, inputFocusSignal, onSent)
                 }
             } else if (channel != null) {
                 Surface(tonalElevation = 2.dp) {
@@ -799,7 +799,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                     Box(Modifier.size(44.dp).testTag(TestTags.MESSAGE_ACTIONS_EMOJI_PICKER).clickable { pickerFor = m; actionsFor = null }, contentAlignment = Alignment.Center) { Icon(AppIcons.Mood, "絵文字を選ぶ") }
                 }
                 HorizontalDivider()
-                if (joined) Action(AppIcons.Reply, "返信", tag = TestTags.MESSAGE_ACTIONS_REPLY) { replyTo = m; edits.pause(); actionsFor = null; inputFocusSignal++ }
+                if (joined) Action(AppIcons.Reply, "返信", tag = TestTags.MESSAGE_ACTIONS_REPLY) { reply.set(m); edits.pause(); actionsFor = null; inputFocusSignal++ }
                 Action(AppIcons.Link, "リンクをコピー") {
                     scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("link", "&<${m.channelId}:${m.id}>"))) }
                     ctx.toast("リンクをコピーしました"); actionsFor = null
@@ -832,7 +832,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                     shareFiles(m.files); actionsFor = null
                 }
                 // 編集は入力欄で行うので、入力欄が無い (参加していない) チャンネルでは出さない。出すと選んでも何も起きず、編集の状態だけが残っていた
-                if (joined && m.userId == me?.id) Action(Icons.Default.Edit, "編集") { edits.start(m); replyTo = null; actionsFor = null; inputFocusSignal++ }
+                if (joined && m.userId == me?.id) Action(Icons.Default.Edit, "編集") { edits.start(m); actionsFor = null; inputFocusSignal++ }
                 if (m.userId == me?.id || store.can("manageUser")) Action(Icons.Default.Delete, "削除", danger = true) { confirmDelete = m; actionsFor = null }
             }
         }
