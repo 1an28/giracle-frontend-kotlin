@@ -49,7 +49,7 @@ private fun ApiException.readable(): String {
 private const val MAX_SHOWN = 200
 
 /** 応答の本文から、サーバーの文を取り出す。`{"message":"…"}` の形と、文だけの形がある */
-private fun serverText(body: String): String {
+internal fun serverText(body: String): String {
     val t = body.trim()
     if (!t.startsWith("{") && !t.startsWith("\"")) return t
     val text = when (val json = runCatching { AppJson.parseToJsonElement(t) }.getOrNull()) {
@@ -123,6 +123,6 @@ private val KNOWN = mapOf(
     "Emoji code cannot contain spaces" to "絵文字の名前に空白は使えません",
     "Emoji code cannot contain full-width characters" to "絵文字の名前に全角文字は使えません",
     "Not Found :(" to "サーバーにこの機能がありません。URL が違うか、サーバーが古い可能性があります",
-    // 入力の形が合わないとき (長すぎる名前など) も、サーバーの中の失敗も、この文と 500 で返る
-    "somethin went wrong :(" to "サーバーが処理できませんでした (500)。入力が長すぎるか、サーバー側の問題です",
+    // 入力の形が合わないとき (長すぎる名前など) も、同じ名前のチャンネル・招待コードがあるときも、サーバーの中の失敗も、この文と 500 で返る
+    "somethin went wrong :(" to "サーバーが処理できませんでした (500)。入力が長すぎる、同じ名前が既にある、サーバー側の問題のどれかです",
 )
