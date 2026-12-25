@@ -12,7 +12,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,7 +64,7 @@ class OutboxTest {
         val ob = newOutbox("ob3.json")
         val item = ob.add("c", "1", emptyList(), null, userId = null)
         assertEquals(0, ob.flush(FakeSender(fail = ApiException(404, "Channel not found"))))
-        assertNotNull(ob.items.value.single().error)
+        assertEquals("チャンネルが見つかりません。削除されたか、見る権限がありません", ob.items.value.single().error)
         // 自動の送り直しでは送らない
         val ok = FakeSender()
         assertEquals(0, ob.flush(ok))
