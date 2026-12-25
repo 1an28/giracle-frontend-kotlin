@@ -405,6 +405,10 @@ for v in $A11Y_VARIANTS; do
   echo "--- 問題 (種類 確認 結果の番号 要素。画面をまたいで同じものは 1 つにまとめ、出た回数を前に付ける)"
   grep -oE "E2E-RESULT a11y_issue variant=$v .*" "$OUT/logcat.txt" | sed -E 's/.*a11y_issue variant=[^ ]+ screen=[^ ]+ //; s/ bounds=[^ ]+//' | sort | uniq -c | sort -rn | head -n 200
   echo "::endgroup::"
+  skipped=$(grep -c "E2E-RESULT a11y_skip variant=$v " "$OUT/logcat.txt" || true)
+  if [ "$skipped" -gt 0 ]; then
+    echo "::warning::アクセシビリティの確認 ($v) で、開けずに数えられなかった画面が $skipped 個ある (D-208): $(grep -oE "E2E-RESULT a11y_skip variant=$v .*" "$OUT/logcat.txt" | grep -oE 'screen=[^ ]+' | cut -d= -f2 | tr '\n' ' ')"
+  fi
   if ! grep -q "E2E-RESULT a11y_test=done variant=$v " "$OUT/logcat.txt"; then
     echo "::warning::アクセシビリティの確認 (accessibilityScan、D-143、$v) が最後まで動いていない。instrument-a11y-$v.txt の終わり:"
     tail -n 30 "$OUT/instrument-a11y-$v.txt"
