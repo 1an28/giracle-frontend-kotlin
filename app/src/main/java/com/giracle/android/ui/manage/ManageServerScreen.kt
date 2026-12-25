@@ -374,8 +374,8 @@ private fun ColumnScope.BotApprovalTab() {
     var reload by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     val act = rememberAct { reload++ }
-    LaunchedEffect(reload, query) { bots.clear(); bots.addAll(runCatching { graph.api.allBots(query) }.getOrDefault(emptyList())) }
-    OutlinedTextField(query, { query = it }, label = { Text("Bot 名で絞り込み") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    LaunchedEffect(reload, query) { if (!Limits.fits(query, Limits.BOT_QUERY)) return@LaunchedEffect; bots.clear(); bots.addAll(runCatching { graph.api.allBots(query) }.getOrDefault(emptyList())) }
+    LimitedTextField(query, { query = it }, Limits.BOT_QUERY, Modifier.fillMaxWidth(), label = "Bot 名で絞り込み")
     if (bots.isEmpty()) Text("Bot はありません", color = MaterialTheme.colorScheme.onSurfaceVariant)
     bots.forEach { b ->
         val creator = rememberUser(b.createdBy)

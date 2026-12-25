@@ -490,6 +490,18 @@ class FormKeepTest {
         await("届く") { requests.any { it.contains("\"inviteCode\":\"code2\",\"maxUsage\":9999") } }
     }
 
+    @Test fun botFilterStopsAtServerLimit() {
+        show { ManageServerScreen() }
+        click("Bot")
+        val field = "Bot 名で絞り込み"
+        type(field, "x".repeat(100))
+        await("届く") { received("bot/all") == 2 }
+        type(field, "x".repeat(101))
+        settle()
+        assertTrue(findField(field)!!.has("100 文字までです (今は 101 文字)"))
+        assertEquals("超えた語では聞かない", 2, received("bot/all"))
+    }
+
     private fun openCreateChannel() {
         click("チャンネルを作成")
         type("名前", "新しい")

@@ -54,6 +54,8 @@ object Limits {
     const val BOT_NAME = 32
     /** 自己紹介と、Bot の紹介文 */
     const val INTRO = 128
+    /** Bot の一覧の絞り込みの語 */
+    const val BOT_QUERY = 100
     const val INVITE_USES = 9999
 
     /** サーバーと同じく UTF-16 の長さで数える (絵文字は 1 つで 2 文字以上になる) */
