@@ -161,10 +161,11 @@ object Drafts {
 
     fun set(channelId: String, text: String) { mem[channelId] = text }
 
-    /** メモリの内容を端末に書く */
+    /** メモリの内容を端末に書く。返信先も一緒に書く (片方だけ新しくなると、次に打った文に前の返信先が付く。D-187) */
     fun persist(ctx: android.content.Context, channelId: String) {
         val t = mem[channelId] ?: return
         prefs(ctx).edit().apply { if (t.isBlank()) remove(channelId) else putString(channelId, t) }.apply()
+        replyOf(ctx, channelId).persist()
     }
 
     /**
@@ -177,7 +178,10 @@ object Drafts {
      * 送信を始めた。入力欄を空にしたのに合わせて、送る本文を下書きから外す。
      * 送信中に打った文は、この後の [set] で入る。
      */
-    fun startSend(channelId: String) { mem[channelId] = "" }
+    fun startSend(channelId: String) {
+        mem[channelId] = ""
+        synchronized(replies) { replies[channelId] }?.startSend()
+    }
 
     /**
      * 送れた (または送信待ちに入れた)。送った本文は下書きに戻さず、送信中に打った文だけを残す (#79)。
@@ -185,7 +189,7 @@ object Drafts {
      */
     fun finishSend(ctx: android.content.Context, channelId: String) {
         val t = mem[channelId]
-        if (t.isNullOrBlank()) remove(ctx, channelId) else persist(ctx, channelId)
+        if (t.isNullOrBlank()) { remove(ctx, channelId); replyOf(ctx, channelId).persist() } else persist(ctx, channelId)
     }
 
     /** 送れなかった本文を、見えている入力欄に戻すための知らせ */
@@ -216,16 +220,30 @@ object Drafts {
     @androidx.annotation.VisibleForTesting
     internal fun forgetEditsInMemory() = synchronized(edits) { edits.clear() }
 
+    private val replies = HashMap<String, ReplyDraft>()
+    /** [channelId] の下書きの返信先 (D-187)。ログアウト ([clear]) で捨てる */
+    fun replyOf(ctx: android.content.Context, channelId: String): ReplyDraft =
+        synchronized(replies) { replies.getOrPut(channelId) { ReplyDraft(ctx.applicationContext, channelId) } }
+
+    internal fun isCurrent(channelId: String, r: ReplyDraft): Boolean = synchronized(replies) { replies[channelId] === r }
+
+    /** 本文と返信先をメモリから外す ([forgetEditsInMemory] と同じ) */
+    @androidx.annotation.VisibleForTesting
+    internal fun forgetDraftsInMemory() { mem.clear(); synchronized(replies) { replies.clear() } }
+
     /**
      * 送れなかった (電波以外の失敗)。送った本文を下書きの前に戻し、送信中に打った文は後ろに残す。
      * 入力欄 (画面) ではなく下書きの記録に戻すので、送信中に編集に入っていても (#97)、
      * チャンネルを開き直して入力欄が作り直されていても (#89)、戻す先を間違えない。
-     * 添付も入力欄ではなく [attachmentsOf] に戻すので、送信中にチャンネルを離れたままでも、戻ったときに出る (D-129、D-130)
+     * 添付も入力欄ではなく [attachmentsOf] に戻すので、送信中にチャンネルを離れたままでも、戻ったときに出る (D-129、D-130)。
+     * 返信先 [reply] も戻す。送信中に別の返信先を選んでいたら、そちらを残す (D-187)
      */
-    fun failSend(ctx: android.content.Context, channelId: String, text: String, attachments: List<Attachment>) {
+    fun failSend(ctx: android.content.Context, channelId: String, text: String, attachments: List<Attachment>, reply: Message? = null) {
         set(channelId, joinRestored(text, get(ctx, channelId)))
         persist(ctx, channelId)
         if (attachments.isNotEmpty()) attachmentsOf(channelId).addAll(0, attachments) // 本文と同じく前に戻す。先にアップロードしたものなので、順もこれで合う (D-174)
+        val r = replyOf(ctx, channelId)
+        if (reply != null && r.target == null) r.set(reply)
         _restored.tryEmit(Restored(channelId, text))
     }
 
@@ -244,6 +262,8 @@ object Drafts {
             attachmentLists.values.forEach { l -> l.forEach { it.job?.cancel() }; l.clear() }
             attachmentLists.clear()
         }
+        synchronized(replies) { replies.clear() }
+        ReplyDraft.prefs(ctx.applicationContext).edit().clear().apply()
         synchronized(edits) { edits.clear() }
         ChannelEdits.prefs(ctx.applicationContext).edit().clear().apply()
         prefs(ctx).edit().clear().apply()
@@ -254,8 +274,6 @@ object Drafts {
 @Composable
 fun Composer(
     channelId: String,
-    replyTo: Message?,
-    onCancelReply: () -> Unit,
     /**
      * 増えるたびに入力欄へフォーカスを移し、キーボードを出す (返信・編集を選んだとき。D-119)。
      * 最初に渡された値は「まだ頼まれていない」ものとして扱う (Composer を作り直したときに、前の頼みで開かないため)
@@ -263,8 +281,6 @@ fun Composer(
     focusSignal: Int = 0,
     /** 送れた (サーバーが受け取った) メッセージの ID を知らせる。画面がそこまで送る (#58) */
     onSent: (String) -> Unit = {},
-    /** 送信待ちから入力欄に戻した発言の返信先 (D-173) */
-    onRestoreReply: (Message) -> Unit = {},
 ) {
     val graph = LocalGraph.current
     val store = LocalStore.current
@@ -276,6 +292,9 @@ fun Composer(
     // 送信済みメッセージの編集の途中。入力欄より長く生きる所に置く (離れて戻っても続きから。D-153)
     val edits = remember(channelId) { Drafts.editsOf(ctx, channelId) }
     val editing = edits.active
+    // 返信先も入力欄より長く生きる所に置く (D-187)
+    val replyDraft = remember(channelId) { Drafts.replyOf(ctx, channelId) }
+    KeepReplyFresh(channelId, replyDraft)
     // 入力欄の状態。キーボードからの画像の挿入 (contentReceiver) を受けるため、TextFieldState を使う (D-020)
     val state = remember(channelId) { TextFieldState(edits.active?.text ?: Drafts.get(ctx, channelId)) }
     // 添付は入力欄より長く生きる所に置く (チャンネルを離れて戻っても残る。D-130)
@@ -509,17 +528,18 @@ fun Composer(
         if (uploading) {
             // 添付のアップロードが済むのを待って送る。画面より長く生きる所に渡し、入力欄は空けて次を打てるようにする (D-173)
             val waiting = attachments.toList()
+            val replyTo = replyDraft.target
             state.clearText()
             Drafts.startSend(channelId)
             attachments.clear()
             graph.waitingSends.submit(channelId, body, draft = text, waiting, replyTo)
-            onCancelReply()
             return
         }
         com.giracle.android.data.SendTrace.mark("tap")
         val trace = SendLog.next()
         com.giracle.android.data.SendTrace.profileAfterTap()
         val ids = attachments.mapNotNull { it.fileId }
+        val replyTo = replyDraft.target
         val reply = replyTo?.id
         // 送信前に入力欄を空にして、すぐ次を打てるようにする (失敗したら戻す)
         // 失敗したときに入力欄へ戻すのは、直す前の本文 (打ったままの文字。ゼロ幅空白を入力欄に持ち込まない、D-123)
@@ -528,7 +548,6 @@ fun Composer(
         state.clearText()
         Drafts.startSend(channelId)
         attachments.clear()
-        onCancelReply()
         sending = true
         // 送信はアプリの scope で行い、送った直後に画面を離れても取り消さない。
         // 以前は画面の scope で送っており、送ってすぐ「戻る」と送信が取り消され、入力欄も空にした後なので本文が消えていた
@@ -583,7 +602,7 @@ fun Composer(
                 } else {
                     // 下書きに戻す。送信中に次の文を打ち始めていたら、消さずに後ろへ残す。開いている入力欄にも出る
                     SendLog.log(trace, "to_draft")
-                    Drafts.failSend(appCtx, channelId, keep, keepAttach)
+                    Drafts.failSend(appCtx, channelId, keep, keepAttach, replyTo)
                     if (graph.store === sessionStore) appCtx.toast("送信できませんでした: ${e.userMessage()}")
                 }
             } finally { sending = false }
@@ -620,11 +639,12 @@ fun Composer(
                 }
                 HorizontalDivider()
             }
-            OutboxBar(channelId, onRestoreReply)
+            OutboxBar(channelId)
             if (editing != null) EditBanner(channelId, editing) { edits.discard(editing.messageId) }
-            replyTo?.let { r ->
+            // 編集の間は入力欄が下書きではないので、帯を隠す。編集を抜けると、下書きと一緒に戻る
+            replyDraft.target?.takeIf { editing == null }?.let { r ->
                 val u = rememberUser(r.userId)
-                Banner(AppIcons.Reply, "${u?.name ?: ""} へ返信: ${store.summaryOf(r).replace('\n', ' ')}", onCancelReply, Modifier.testTag(TestTags.COMPOSER_REPLY))
+                Banner(AppIcons.Reply, "${u?.name ?: ""} へ返信: ${store.summaryOf(r).replace('\n', ' ')}", { replyDraft.set(null) }, Modifier.testTag(TestTags.COMPOSER_REPLY))
             }
             if (attachments.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -792,9 +812,8 @@ internal class ProgressBody(private val inner: okhttp3.RequestBody, private val 
 
 /** このチャンネルの送信待ち (#30)。電波が戻ったら自動で送る。断られたものは理由を出す */
 @Composable
-private fun OutboxBar(channelId: String, onRestoreReply: (Message) -> Unit) {
+private fun OutboxBar(channelId: String) {
     val graph = LocalGraph.current
-    val latestOnRestoreReply by rememberUpdatedState(onRestoreReply)
     val all by graph.outbox.items.collectAsStateWithLifecycle()
     val me by LocalStore.current.me.collectAsStateWithLifecycle()
     // 前のアカウントで入れたものは出さない (送るときにも捨てる、#74)
@@ -825,7 +844,7 @@ private fun OutboxBar(channelId: String, onRestoreReply: (Message) -> Unit) {
                 }
                 if (item.uploading > 0 || (held != null && item.error != null)) {
                     // 本文も添付も返信先も失わずに取りやめる (D-173)
-                    TextButton(onClick = { graph.waitingSends.restore(item) { latestOnRestoreReply(it) } }) { Text("入力欄に戻す") }
+                    TextButton(onClick = { graph.waitingSends.restore(item) }) { Text("入力欄に戻す") }
                 } else if (held == null) {
                     TextButton(onClick = { graph.flushOutbox(item.localId) }) { Text("今すぐ送る") }
                     // 画面を離れても取り消しは保存し終える (アプリの scope)

@@ -153,9 +153,13 @@ class SessionKeepTest {
     private fun item(id: String, uploading: Int = 0) =
         OutboxItem(id, "c0", "待ち-$id", createdAt = System.currentTimeMillis(), error = if (uploading == 0) "断られた" else null, userId = "u1", uploading = uploading, draft = "待ち-$id")
 
-    /** 下書き・編集の途中・送信待ち・添付待ち・前回の場所を作る */
+    private val target = Message(id = "m5", channelId = "c0", userId = "u2", content = "発言 5", createdAt = "2026-12-20T00:00:00.000Z")
+    private fun replies() = app.getSharedPreferences("draft_replies", Context.MODE_PRIVATE)
+
+    /** 下書きと返信先・編集の途中・送信待ち・添付待ち・前回の場所を作る */
     private fun write() {
         Drafts.set("c0", "下書き") // まだ端末に書いていない
+        Drafts.replyOf(app, "c0").set(target)
         val e = Drafts.editsOf(app, "c0")
         e.start(Message(id = "m5", channelId = "c0", userId = "u1", content = "元", createdAt = "2026-12-20T00:00:00.000Z"))
         e.active!!.text = "直し中"; e.persist()
@@ -165,6 +169,8 @@ class SessionKeepTest {
 
     private fun assertWritten(g: AppGraph = graph) {
         assertEquals("下書き", Drafts.get(app, "c0"))
+        assertEquals("m5", Drafts.replyOf(app, "c0").target?.id)
+        assertTrue(replies().contains("c0"))
         assertEquals("直し中", Drafts.editsOf(app, "c0").active?.text)
         assertEquals(listOf("待ち-a", "待ち-b"), g.outbox.items.value.map { it.text })
         assertEquals("c0", g.prefs.lastChannelId)
@@ -175,6 +181,8 @@ class SessionKeepTest {
 
     private fun assertNothingLeft(g: AppGraph = graph) {
         assertEquals("", Drafts.get(app, "c0"))
+        assertNull(Drafts.replyOf(app, "c0").target)
+        assertTrue(replies().all.isEmpty())
         assertNull(Drafts.editsOf(app, "c0").active)
         assertEquals(emptyList<OutboxItem>(), g.outbox.items.value)
         assertNull(g.prefs.lastChannelId)
@@ -194,7 +202,7 @@ class SessionKeepTest {
     /** アプリが終わって、起動し直した代わり */
     private fun restarted(): AppGraph {
         Thread.sleep(300) // 裏の書き込み
-        Drafts.forgetEditsInMemory()
+        Drafts.forgetEditsInMemory(); Drafts.forgetDraftsInMemory()
         return AppGraph(app)
     }
 
@@ -380,6 +388,7 @@ class SessionKeepTest {
         rule.setContent { Root(graph, open) }
         rule.runOnIdle { open.value = "c0" to null }
         waitUi("入力欄") { exists(TestTags.COMPOSER_INPUT) }
+        rule.runOnIdle { Drafts.replyOf(app, "c0").set(target) }
         val gate = CountDownLatch(1)
         fake.sendGate = gate; fake.ended = true
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextReplacement("送った文")
@@ -387,7 +396,7 @@ class SessionKeepTest {
         rule.waitForIdle()
         val keeps = leave()
         gate.countDown()
-        if (keeps) waitUi("下書き") { Drafts.get(app, "c0") == "送った文" }
+        if (keeps) waitUi("下書きと返信先") { Drafts.get(app, "c0") == "送った文" && Drafts.replyOf(app, "c0").target?.id == "m5" }
         else { repeat(30) { rule.waitForIdle(); Thread.sleep(10) }; assertNothingLeft() }
     }
 

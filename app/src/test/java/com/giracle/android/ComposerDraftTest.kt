@@ -122,7 +122,7 @@ class ComposerDraftTest {
         var sentId: String? = null
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {}, onSent = { sentId = it })
+                Composer(channelId, onSent = { sentId = it })
             }
         }
         val input = rule.onNodeWithTag(TestTags.COMPOSER_INPUT)
@@ -150,7 +150,7 @@ class ComposerDraftTest {
         var sentId: String? = null
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {}, onSent = { sentId = it })
+                Composer(channelId, onSent = { sentId = it })
             }
         }
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput("一つ目")
@@ -176,7 +176,7 @@ class ComposerDraftTest {
         graph.store.serverConfig.value = com.giracle.android.data.model.ServerConfig(messageMaxLength = text.length)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {})
+                Composer(channelId)
             }
         }
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(text)
@@ -203,7 +203,7 @@ class ComposerDraftTest {
         val edits = Drafts.editsOf(ctx, channelId)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {})
+                Composer(channelId)
             }
         }
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput("下書き")
@@ -230,7 +230,7 @@ class ComposerDraftTest {
         val edits = Drafts.editsOf(ctx, channelId)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {})
+                Composer(channelId)
             }
         }
         val input = rule.onNodeWithTag(TestTags.COMPOSER_INPUT)
@@ -256,7 +256,7 @@ class ComposerDraftTest {
         sendFails = true
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {})
+                Composer(channelId)
             }
         }
         val input = rule.onNodeWithTag(TestTags.COMPOSER_INPUT)
@@ -285,7 +285,7 @@ class ComposerDraftTest {
         val edits = Drafts.editsOf(ctx, channelId)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {})
+                Composer(channelId)
             }
         }
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput("一つ目")
@@ -320,7 +320,7 @@ class ComposerDraftTest {
         var shown by mutableStateOf(channelId)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(shown, replyTo = null, onCancelReply = {})
+                Composer(shown)
             }
         }
         rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput("一つ目")
@@ -363,7 +363,7 @@ class ComposerDraftTest {
         var shown by mutableStateOf(channelId)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(shown, replyTo = null, onCancelReply = {})
+                Composer(shown)
             }
         }
         val send = rule.onNodeWithTag(TestTags.COMPOSER_SEND)
@@ -406,7 +406,7 @@ class ComposerDraftTest {
         com.giracle.android.ui.PendingShare.target = channelId
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(shown(), replyTo = null, onCancelReply = {})
+                Composer(shown())
             }
         }
     }
@@ -500,7 +500,7 @@ class ComposerDraftTest {
         var signal by mutableStateOf(3)
         rule.setContent {
             CompositionLocalProvider(LocalGraph provides graph, LocalStore provides graph.store) {
-                Composer(channelId, replyTo = null, onCancelReply = {}, focusSignal = signal)
+                Composer(channelId, focusSignal = signal)
             }
         }
         rule.waitForIdle()
