@@ -13,6 +13,7 @@ import android.util.LruCache
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
@@ -33,6 +34,9 @@ import com.giracle.android.GiracleApp
 import com.giracle.android.MainActivity
 import com.giracle.android.R
 import com.giracle.android.data.InAppNotice
+import com.giracle.android.data.NoticePhoto
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -74,6 +78,10 @@ object Notifier {
             // アカウントが変わったら、前のアカウントのアイコンを使わない
             graph.storeFlow.collect { synchronized(icons) { icons.evictAll() } }
         }
+        graph.scope.launch(Dispatchers.IO) {
+            // 端末の再起動などで、消えた知らせが来ないまま無くなった通知の写真を消す (D-189)
+            synchronized(conversations) { NoticePhotos.keepChannels(context, postedChannels(context) + conversations.keys) }
+        }
     }
 
     fun canPost(context: Context): Boolean =
@@ -87,6 +95,10 @@ object Notifier {
         var posted = false
         /** このメッセージで鳴らしたか */
         var alerted = false
+        /** 添付の写真 (D-189)。取れるまで [photoUri] は null で、文だけを出す */
+        var photo: NoticePhoto? = null
+        var photoUri: Uri? = null
+        var photoJob: Job? = null
     }
 
     /** 送信者のアイコン (丸く切り抜いたもの)。通知のたびに読み込まないよう覚えておく (#26) */
@@ -150,7 +162,8 @@ object Notifier {
         return if (forMe) last.forMe == null || now - last.forMe >= ALERT_GAP_FOR_ME_MS else now - last.any >= ALERT_GAP_MS
     }
 
-    private fun channelTag(channelId: String) = "ch:$channelId"
+    private const val TAG_PREFIX = "ch:"
+    private fun channelTag(channelId: String) = TAG_PREFIX + channelId
 
     /**
      * @param ownReply 通知から送った自分の返信 (#38)。会話に「自分」の発言として足し、音は鳴らさずに出し直す
@@ -185,12 +198,12 @@ object Notifier {
             } else {
                 // 行の時刻は受け取った時刻ではなく送信時刻にする。遅れて届いたプッシュでも、いつのメッセージか分かるように (#192、D-101)。
                 // 遅れて届いたものが前に出した行より古いこともあるので、時刻の順の位置に差し込む (同じ時刻なら後ろ)
-                line = Line(n.messageId, n.senderId, n.sender ?: n.title, n.body, sentAt(n.createdAt), forMe = n.forMe)
+                line = Line(n.messageId, n.senderId, n.sender ?: n.title, n.body, sentAt(n.createdAt), forMe = n.forMe).apply { photo = n.photo }
                 val at = q.indexOfFirst { it.time > line.time }.let { if (it < 0) q.size else it }
                 q.add(at, line)
                 lastNotices[ch] = n
             }
-            while (q.size > MAX_LINES) q.removeFirst()
+            while (q.size > MAX_LINES) q.removeFirst().photoJob?.cancel()
             q.mapNotNull { it.senderId }.distinct()
         }
         val graph = (context.applicationContext as GiracleApp).graph
@@ -215,7 +228,7 @@ object Notifier {
             val builder = channelBuilder(context, ch, latest, lines, channelName)
             if (ownReply != null) {
                 builder.setOnlyAlertOnce(true).setSilent(true)
-                if (notify(context, channelTag(ch), builder)) lines.forEach { it.posted = true }
+                if (notify(context, channelTag(ch), builder)) markPosted(context, ch, lines)
                 return
             }
             val now = SystemClock.elapsedRealtime()
@@ -223,13 +236,48 @@ object Notifier {
             // 鳴らさないときも中身は更新する。通知欄に残っていなければ、この設定でも Android が鳴らす
             builder.setOnlyAlertOnce(!alert)
             if (!notify(context, channelTag(ch), builder)) return
-            lines.forEach { it.posted = true }
+            markPosted(context, ch, lines)
+            loadPhoto(context, graph, ch, line, channelName)
             if (alert) {
                 line.alerted = true
                 lastAlerts[ch] = LastAlert(any = now, forMe = if (line.forMe) now else lastAlerts[ch]?.forMe)
             }
         }
     }
+
+    /** 通知に載せた印を付け、もう載っていない発言の写真を消す。ロックの中で呼ぶ */
+    private fun markPosted(context: Context, ch: String, lines: List<Line>) {
+        lines.forEach { it.posted = true }
+        NoticePhotos.keepOnly(context, ch, lines.filter { it.photoUri != null }.mapNotNull { it.messageId })
+    }
+
+    /**
+     * 写真を裏で取り、取れたら鳴らさずに通知を差し替える (D-189)。先に文だけで出してあるので、待っても通知は遅れない。
+     * 待つ間に通知が消えた (払った・読んだ・ログアウトした) ら、出し直さない。ロックの中で呼ぶ
+     */
+    private fun loadPhoto(context: Context, graph: AppGraph, ch: String, line: Line, channelName: String?) {
+        val photo = line.photo ?: return
+        val messageId = line.messageId ?: return
+        if (line.photoJob != null || !NoticePhotos.allowed(context, graph, photo)) return
+        line.photoJob = graph.scope.launch {
+            val bytes = NoticePhotos.load(context, graph, photo) ?: return@launch
+            synchronized(conversations) {
+                val lines = conversations[ch]?.takeIf { line in it } ?: return@launch
+                // 払った知らせ (deleteIntent) が届く前でも、通知欄に無ければ出し直さない
+                if (ch !in postedChannels(context)) return@launch
+                val latest = lastNotices[ch] ?: return@launch
+                line.photoUri = NoticePhotos.write(context, ch, messageId, bytes) ?: return@launch
+                // setSilent は使わない (上に出ている途中の知らせが、差し替えで引っ込みうるため)
+                notify(context, channelTag(ch), channelBuilder(context, ch, latest, lines, channelName).setOnlyAlertOnce(true))
+            }
+        }
+    }
+
+    /** 通知欄に会話の通知が出ているチャンネル。失敗の知らせ ([postError]) に置き換わったものは含まない */
+    private fun postedChannels(context: Context): Set<String> =
+        context.getSystemService(NotificationManager::class.java).activeNotifications
+            .filter { it.notification.category == NotificationCompat.CATEGORY_MESSAGE }
+            .mapNotNullTo(HashSet()) { n -> n.tag?.takeIf { it.startsWith(TAG_PREFIX) }?.removePrefix(TAG_PREFIX) }
 
     /** どの通知にも共通の部分。押すと [n] のメッセージを開く */
     private fun builder(context: Context, n: InAppNotice, id: Int): NotificationCompat.Builder {
@@ -260,6 +308,11 @@ object Notifier {
                 if (l.senderId != null) setKey(l.senderId)
                 l.icon?.let { setIcon(it) }
             }.build()
+            // 写真は最初の 1 枚。畳んだ通知には最後の行が出るので、本文や枚数の文は写真の後に置く (D-189)
+            l.photoUri?.let { uri ->
+                style.addMessage(NotificationCompat.MessagingStyle.Message("[画像]", l.time, person).setData(NoticePhotos.MIME, uri))
+                if (l.photo?.alone == true) return@forEach
+            }
             style.addMessage(l.text, l.time, person)
         }
         builder.setStyle(style).setContentTitle(n.title).setContentText(n.body)
@@ -340,17 +393,34 @@ object Notifier {
     }
 
     /** 通知が払って消されたとき。通知はもう無いので、覚えている会話だけ忘れる */
-    fun forgetChannel(channelId: String) {
-        synchronized(conversations) { forgetPosted(channelId) }
+    fun forgetChannel(context: Context, channelId: String) {
+        synchronized(conversations) { forgetPosted(context, channelId) }
+    }
+
+    /**
+     * ログアウトしたとき。前の人の会話と写真が次の人に見えないよう、会話の通知を消して忘れる (D-189)。
+     * 返信を送れていない知らせは残す (書きかけが残っていることを伝えるもの。中身は出していない。D-186)
+     */
+    fun signOut(context: Context) {
+        synchronized(conversations) {
+            conversations.values.forEach { q -> q.forEach { it.photoJob?.cancel() } }
+            conversations.clear()
+            lastNotices.clear()
+            lastAlerts.clear()
+            val nm = NotificationManagerCompat.from(context)
+            postedChannels(context).forEach { nm.cancel(channelTag(it), 0) }
+            NoticePhotos.keepChannels(context, emptySet())
+        }
     }
 
     /**
      * 通知に載せた発言と、鳴らした時刻を忘れる (次の 1 件は鳴る。D-161)。
      * アイコンを待っていてまだ載せていない発言は残す (忘れると、一度も出ないまま消える)。ロックの中で呼ぶ
      */
-    private fun forgetPosted(channelId: String) {
+    private fun forgetPosted(context: Context, channelId: String) {
         val q = conversations[channelId]
-        q?.removeAll { it.posted }
+        q?.removeAll { l -> l.posted.also { if (it) l.photoJob?.cancel() } }
+        NoticePhotos.keepOnly(context, channelId, emptySet())
         if (q.isNullOrEmpty()) {
             conversations.remove(channelId)
             lastNotices.remove(channelId)
@@ -361,7 +431,7 @@ object Notifier {
     /** チャンネルの通知を消す (そのチャンネルを開いたとき・通知のボタンで操作したとき) */
     fun cancelChannel(context: Context, channelId: String) {
         synchronized(conversations) {
-            forgetPosted(channelId)
+            forgetPosted(context, channelId)
             NotificationManagerCompat.from(context).cancel(channelTag(channelId), 0)
         }
     }
@@ -369,6 +439,8 @@ object Notifier {
     /** 通知のボタンでの操作が失敗したことを、元の通知を置き換えて知らせる (タップでアプリを開く) */
     fun postError(context: Context, message: String, tag: String?, detail: String = "アプリを開いてもう一度試してください") {
         if (!canPost(context)) return
+        // 待っている写真の差し替えで、この知らせを上書きしない (D-189)
+        synchronized(conversations) { conversations[tag?.removePrefix(TAG_PREFIX)]?.forEach { it.photoJob?.cancel() } }
         val pi = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val notif = NotificationCompat.Builder(context, CH_MESSAGES)
             .setSmallIcon(R.drawable.ic_stat_message)

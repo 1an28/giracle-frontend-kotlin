@@ -95,7 +95,7 @@ class PushServiceImpl : PushService() {
             val body = if (p.body.isNotBlank()) g.store.plainText(p.body) else msg?.let(g.store::summaryOf) ?: ChatStore.NO_BODY
             Notifier.post(
                 ctx,
-                InAppNotice(p.title, body, chId, p.data?.messageId, sender = sender, senderId = senderId, channelName = chName, createdAt = msg?.createdAt, forMe = p.data?.forMe ?: true),
+                InAppNotice(p.title, body, chId, p.data?.messageId, sender = sender, senderId = senderId, channelName = chName, createdAt = msg?.createdAt, forMe = p.data?.forMe ?: true, photo = msg?.let(ChatStore::photoOf)),
                 tag = p.data?.messageId ?: p.tag,
             )
         }
