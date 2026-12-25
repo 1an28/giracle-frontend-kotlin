@@ -34,9 +34,9 @@ jobs:
 
       - name: Check version
         run: |
-          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          VERSION=$(grep -oP '^versionName=\K.+' version.properties)
           if [ "v$VERSION" != "$TAG" ]; then
-            echo "::error::タグ ($TAG) と app/build.gradle.kts の versionName (v$VERSION) が一致しません"; exit 1
+            echo "::error::タグ ($TAG) と version.properties の versionName (v$VERSION) が一致しません"; exit 1
           fi
 
       # 起動を速くする Baseline Profile (#8、D-021)。main の同じコミットで記録済みなら、それを使う (記録には 5〜15 分かかるため。#31)。
