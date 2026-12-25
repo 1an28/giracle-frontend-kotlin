@@ -1100,6 +1100,33 @@ class ReleaseAppTest {
         wait(By.textContains(offline), 15_000, "送信待ちだったメッセージの表示")
         shot("outbox_sent")
         assertAlive("送信待ちを送った後")
+
+        // 4. 送信待ちのままアプリを離れ、プロセスも終わった。電波が戻ったら、アプリを開かなくても OS が起こして送る (D-202)
+        val closed = "閉じたまま送信 $suffix"
+        shell("cmd connectivity airplane-mode enable")
+        try {
+            SystemClock.sleep(3_000)
+            wait(res("composer.input"), 10_000, "入力欄 (2 回目)").apply { click(); text = closed }
+            waitSendButtonSettled("送信ボタン (2 回目)").click()
+            wait(res("composer.outbox"), 30_000, "送信待ちの表示 (2 回目)")
+            device.pressHome()
+            SystemClock.sleep(3_000)
+            shell("am kill $pkg")
+            val killed = pollUntil(10_000) { shell("pidof $pkg").isBlank() }
+            Log.i(TAG, "プロセスを終わらせた: $killed")
+            assertTrue("電波が無いのにサーバーに届いている (2 回目)", admin.recentTexts(channelId).none { it == closed })
+        } finally {
+            shell("cmd connectivity airplane-mode disable")
+        }
+        val closedAt = SystemClock.uptimeMillis()
+        val delivered = pollUntil(180_000) { admin.recentTexts(channelId).contains(closed) }
+        Log.i(TAG, "E2E-RESULT outbox_closed_app delivered=$delivered ms=${SystemClock.uptimeMillis() - closedAt}")
+        if (!delivered) {
+            Log.w(TAG, "jobs:\n" + shell("dumpsys jobscheduler $pkg").lines().take(120).joinToString("\n"))
+            fail("アプリを閉じたままだと、電波が戻っても送信待ちが送られない")
+        }
+        SystemClock.sleep(3_000)
+        assertTrue("閉じたまま送ったものが 1 件でない", admin.recentTexts(channelId).count { it == closed } == 1)
         // e2e-run.sh が、飛ばされずに最後まで動いたことをこの印で確かめる
         Log.i(TAG, "E2E-RESULT lan_test=done sdk=${android.os.Build.VERSION.SDK_INT}")
     }
