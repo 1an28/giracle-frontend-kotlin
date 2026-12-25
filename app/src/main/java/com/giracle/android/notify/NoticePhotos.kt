@@ -1,5 +1,7 @@
 package com.giracle.android.notify
 
+import coil3.network.httpHeaders
+import com.giracle.android.data.net.urgentImageHeaders
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
@@ -51,7 +53,7 @@ internal object NoticePhotos {
      * 画面と同じ画像の入れ物 (ディスク) を通すので、後でチャンネルを開いたときに取り直さない
      */
     suspend fun load(context: Context, graph: AppGraph, photo: NoticePhoto): ByteArray? = withTimeoutOrNull(TIMEOUT_MS) {
-        val req = ImageRequest.Builder(context).data(graph.api.fileUrl(photo.file.id)).size(MAX_PX)
+        val req = ImageRequest.Builder(context).data(graph.api.fileUrl(photo.file.id)).size(MAX_PX).httpHeaders(urgentImageHeaders)
             // GIF も 1 枚目だけを読む
             .decoderFactory(BitmapFactoryDecoder.Factory())
             .memoryCachePolicy(CachePolicy.DISABLED).allowHardware(false).build()

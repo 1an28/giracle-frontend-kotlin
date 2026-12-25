@@ -1,5 +1,7 @@
 package com.giracle.android.notify
 
+import coil3.network.httpHeaders
+import com.giracle.android.data.net.urgentImageHeaders
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -115,7 +117,7 @@ object Notifier {
         val key = "$userId#${graph.avatars.versionOf(url)}"
         synchronized(icons) { icons.get(key) }?.let { return it }
         val bmp = withTimeoutOrNull(ICON_TIMEOUT_MS) {
-            val req = ImageRequest.Builder(context).data(url).size(ICON_PX).allowHardware(false).build()
+            val req = ImageRequest.Builder(context).data(url).size(ICON_PX).httpHeaders(urgentImageHeaders).allowHardware(false).build()
             (SingletonImageLoader.get(context).execute(req) as? SuccessResult)?.image?.toBitmap()
         } ?: return null
         val icon = IconCompat.createWithBitmap(circle(bmp))

@@ -25,6 +25,11 @@ object NetTrace {
         if (Log.isLoggable(TAG, Log.VERBOSE)) Listener(seq.incrementAndGet(), call.request().url.encodedPath) else EventListener.NONE
     }
 
+    /** 回数制限の手前か、同時に送る数の上限で待たせた (D-194) */
+    fun held(path: String, ms: Long) {
+        if (Log.isLoggable(TAG, Log.VERBOSE)) Log.v(TAG, "net held ms=$ms path=$path")
+    }
+
     private class Listener(private val n: Int, private val path: String) : EventListener() {
         private val t0 = SystemClock.uptimeMillis()
         private var acquired = -1L
@@ -42,7 +47,7 @@ object NetTrace {
             Log.v(TAG, "net #$n start t=$t0 path=$path")
         }
 
-        // 同じサーバーへの同時の上限 (MAX_REQUESTS_PER_HOST) で並んだ間 (D-099)。並ばずに出たものには呼ばれない
+        // OkHttp の列で並んだ間 (D-099)。同時の数は RequestBudget が抑えるので、ふつうは起きない (そちらの待ちは [held])。並ばずに出たものには呼ばれない
         override fun dispatcherQueueStart(call: Call, dispatcher: okhttp3.Dispatcher) {
             queueStart = now()
         }
