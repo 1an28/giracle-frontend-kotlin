@@ -153,7 +153,7 @@ class RequestBudget(private val memory: Memory? = null, private val now: () -> L
         /** サーバーの既定 (backend の .env.sample の RATE_LIMIT_AUTHORIZED_COUNT) */
         const val DEFAULT_LIMIT = 200
         /** 画像と確かめを同時に送る数。残りは履歴・一覧のために空けておく */
-        const val MAX_IMAGE_REQUESTS = 12
+        const val MAX_IMAGE_REQUESTS = 16
         /** サーバーの区切り (60 秒) に、取り消したものが遅れて届く分のゆとりを足したもの */
         private const val WINDOW_MS = 61_000L
         private const val LATE_MS = 30_000L

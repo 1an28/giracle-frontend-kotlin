@@ -67,8 +67,8 @@ class RequestBudgetTest {
     @Test fun imagesLeaveRoomForOthers() {
         val b = budget()
         val images = generateSequence { b.tryEnter("A", Kind.Image) }.toList()
-        assertEquals(12, images.size)
-        assertEquals(4, generateSequence { b.tryEnter("A", Kind.Read) }.count())
+        assertEquals(16, images.size)
+        assertEquals(2, generateSequence { b.tryEnter("A", Kind.Read) }.count())
         assertNotNull(b.tryEnter("A", Kind.Write))
         images[0].onSend(); images[0].close()
         assertNotNull(b.tryEnter("A", Kind.Read))

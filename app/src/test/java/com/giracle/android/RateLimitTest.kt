@@ -133,7 +133,7 @@ class RateLimitTest {
         val icons = manyIcons(300)
         val lists = List(100) { scope.async { http.code("/history/$it") } }
         withTimeout(20_000) { icons.awaitAll(); lists.awaitAll() }
-        assertTrue("未ログインで ${anonymous.get()} 回", anonymous.get() <= 16)
+        assertTrue("未ログインで ${anonymous.get()} 回", anonymous.get() <= 18)
         val before = anonymous.get()
         assertEquals("通信せずに断る", 401, http.code("/history"))
         assertEquals(401, http.code("/user/verify-token"))
@@ -147,7 +147,7 @@ class RateLimitTest {
         val icons = manyIcons(100)
         withTimeout(10_000) { icons.awaitAll() }
         val before = anonymous.get()
-        assertTrue("未ログインで $before 回", before <= 16)
+        assertTrue("未ログインで $before 回", before <= 18)
         assertEquals(401, http.code("/history"))
         assertEquals(before, anonymous.get())
         // まだ有効だと分かったら、また送る
