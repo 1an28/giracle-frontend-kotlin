@@ -10,6 +10,7 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import okhttp3.Dns
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,8 +21,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * プッシュを受け取ったときの問い合わせ (#192、D-101)。遅れて届いたプッシュで、ほかの端末で既に読んだメッセージなら
@@ -127,6 +131,62 @@ class PushLookupTest {
         assertFalse(r.alreadyRead)
         assertNull(r.message)
         assertEquals("general", r.channelName)
+    }
+
+    /**
+     * 起こされた直後だけ通信を止められた (D-200)。Android と同じく、名前を引けなかった結果を 2 秒覚える ([FakeDns]) ので、
+     * それより短い間隔でやり直しても取れない
+     */
+    @Test fun retriesAfterBlockedDns() = runBlocking<Unit> {
+        serverRead = "2026-12-01T12:00:00.000Z"
+        val dns = FakeDns(blockedMs = 100)
+        val a = api(dns)
+        val first = PushLookup.resolve(a, "ch1", "m1", null, null, 3000)
+        assertTrue(first.networkFailed)
+        assertNull(first.message)
+        val more = PushLookup.retry(first, a, "ch1", "m1", null, 3000)!!
+        assertEquals("u1", more.message?.userId)
+        assertEquals("general", more.channelName)
+        assertFalse(more.alreadyRead)
+    }
+
+    /** 圏外のままなら 3 回で諦める */
+    @Test fun givesUpWhenOffline() = runBlocking<Unit> {
+        val dns = FakeDns(blockedMs = Long.MAX_VALUE)
+        val a = api(dns)
+        val waits = PushLookup.retryWaitsMs
+        PushLookup.retryWaitsMs = List(waits.size) { 50L }
+        try {
+            assertNull(PushLookup.retry(PushLookup.resolve(a, "ch1", "m1", null, null, 3000), a, "ch1", "m1", null, 3000))
+        } finally {
+            PushLookup.retryWaitsMs = waits
+        }
+        assertEquals("3 件を、初めと 3 回", 12, dns.asked.get())
+    }
+
+    /** サーバーまで届いた失敗は、聞き直さない */
+    @Test fun serverErrorIsNotRetried() {
+        messageFails = true
+        assertFalse(resolve().networkFailed)
+    }
+
+    private fun api(dns: Dns) = GiracleApi(
+        buildOkHttp(object : TokenStore { override var token: String? = null }, null).newBuilder().dns(dns).build(),
+        Endpoint.parse("http://giracle.test:${server.port}")!!,
+    )
+
+    /** 初めの [blockedMs] は引けない。引けなかった結果は 2 秒覚える (libcore の AddressCache) */
+    private class FakeDns(private val blockedMs: Long) : Dns {
+        val asked = AtomicInteger()
+        private val start = System.nanoTime()
+        private var failedUntil = 0L
+        @Synchronized override fun lookup(hostname: String): List<InetAddress> {
+            asked.incrementAndGet()
+            val now = (System.nanoTime() - start) / 1_000_000
+            if (now < failedUntil) throw UnknownHostException("cached")
+            if (now < blockedMs) { failedUntil = now + 2_000; throw UnknownHostException("blocked") }
+            return listOf(InetAddress.getLoopbackAddress())
+        }
     }
 
     @Test fun isReadCompare() {
