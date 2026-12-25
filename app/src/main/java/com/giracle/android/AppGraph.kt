@@ -11,6 +11,7 @@ import com.giracle.android.data.net.SessionEnd
 import com.giracle.android.data.net.WsClient
 import com.giracle.android.data.net.buildOkHttp
 import com.giracle.android.data.net.readable
+import com.giracle.android.data.net.serverText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,7 +51,10 @@ class AppGraph(context: Context) {
             kotlinx.coroutines.CoroutineExceptionHandler { _, e -> android.util.Log.e(UNCAUGHT_TAG, "uncaught in app scope", e) },
     )
 
-    val http: OkHttpClient = buildOkHttp(prefs, File(appContext.cacheDir, "http"))
+    private val requestBudget = com.giracle.android.data.net.RequestBudget(prefs.requestMemory)
+    val http: OkHttpClient = buildOkHttp(prefs, File(appContext.cacheDir, "http"), requestBudget)
+    /** 画像用。回数制限の手前で待たせても、ほかの問い合わせを止めない (D-194) */
+    val imageHttp: OkHttpClient = com.giracle.android.data.net.imageHttp(http)
 
     @Volatile var endpoint: Endpoint = Endpoint.parse(prefs.serverUrl ?: DEFAULT_SERVER, prefs.directBackend)
         ?: Endpoint.parse(DEFAULT_SERVER)!!
@@ -85,7 +89,7 @@ class AppGraph(context: Context) {
     }
 
     /** 他の人がアイコンを変えたら表示を替える (#148、D-082) */
-    val avatars = com.giracle.android.data.AvatarFreshness(http, scope, object : com.giracle.android.data.AvatarFreshness.IconCache {
+    val avatars = com.giracle.android.data.AvatarFreshness(imageHttp, scope, object : com.giracle.android.data.AvatarFreshness.IconCache {
         private val loader get() = coil3.SingletonImageLoader.get(appContext)
         override fun diskBytes(url: String): ByteArray? {
             val disk = loader.diskCache ?: return null
@@ -236,7 +240,10 @@ class AppGraph(context: Context) {
     private suspend fun onUnauthorized(token: String) {
         val s = store
         if (_phase.value !is AppPhase.SignedIn || token != prefs.token || s.sessionExpired.value) return
-        if (inForeground) s.checkSession() else unchecked401 = token
+        if (!inForeground) unchecked401 = token
+        // 回数制限で消されたと分かっているので、確かめない (聞くほど、未ログインの回数に数えられる。D-194)
+        else if (prefs.isDead(token)) s.expire()
+        else s.checkSession()
     }
 
     private fun readSnapshot(userId: String): com.giracle.android.data.Snapshot? = runCatching {
@@ -268,6 +275,7 @@ class AppGraph(context: Context) {
 
     fun setServer(url: String, direct: Boolean): Boolean {
         val ep = Endpoint.parse(url, direct) ?: return false
+        if (ep.origin != endpoint.origin) requestBudget.onServerChanged()
         endpoint = ep
         api.endpoint = ep
         prefs.serverUrl = url.trim()
@@ -290,7 +298,13 @@ class AppGraph(context: Context) {
     }
 
     suspend fun signUp(username: String, password: String, invite: String?) {
-        api.signUp(username, password, invite)
+        try {
+            api.signUp(username, password, invite)
+        } catch (e: ApiException) {
+            // 前の試みで登録だけ済み、応答が失われていることがある (#329、D-193)。同じ名前とパスワードで入れれば、自分のもの
+            if (serverText(e.body) != "User already exists") throw e
+            try { return signIn(username, password) } catch (_: ApiException) { throw e }
+        }
         signIn(username, password)
     }
 
@@ -474,7 +488,7 @@ class AppGraph(context: Context) {
                 if (end == SessionEnd.Revoked || uid == null) null
                 else com.giracle.android.data.KeptSession(
                     serverUrl = prefs.serverUrl.orEmpty(), direct = prefs.directBackend, userId = uid,
-                    username = from.me.value?.name, at = System.currentTimeMillis(), expired = end == SessionEnd.Expired,
+                    username = from.me.value?.name, at = System.currentTimeMillis(), expired = end == SessionEnd.Expired, limited = prefs.rateLimited,
                     openChannelId = opened?.first, openMessageId = opened?.second,
                 ),
             )
@@ -494,11 +508,14 @@ class AppGraph(context: Context) {
      * 通知からの返信が、ログインが切れていて ([e] が 401・回数制限の 429) 断られたのなら、文を送信待ちに残してよいか。
      * ログインの終わりとしては扱わない (次にアプリを開いたときに分かる)
      */
-    suspend fun keepsReplyAfter(e: Exception): Boolean = when {
-        e !is ApiException -> false
-        _phase.value == AppPhase.SignedOut -> prefs.kept != null
-        e.code == 429 -> prefs.rateLimited
-        else -> e.isUnauthorized && askSessionEnd(e.body) != SessionEnd.Revoked
+    suspend fun keepsReplyAfter(e: Exception): Boolean {
+        if (e !is ApiException) return false
+        // ログインを終わらせる処理の途中を見ない (印が消えた後で画面の状態が替わる前に読むと、文を捨ててしまう)
+        synchronized(endLock) {
+            if (_phase.value == AppPhase.SignedOut) return prefs.kept != null
+            if (prefs.rateLimited && (e.code == 429 || e.isUnauthorized)) return true
+        }
+        return e.isUnauthorized && askSessionEnd(e.body) != SessionEnd.Revoked
     }
 
     /** ログインできた [userId] が、残したものの持ち主なら引き継ぎ、違えば捨ててから、画面をログイン済みにする (D-186) */

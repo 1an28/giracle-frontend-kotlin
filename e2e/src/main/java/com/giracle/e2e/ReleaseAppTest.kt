@@ -644,7 +644,8 @@ class ReleaseAppTest {
                 if (android.graphics.Color.red(c) > 200 && android.graphics.Color.blue(c) > 200 && android.graphics.Color.green(c) < 80) hit++
             }
             share = hit.toDouble() / all
-            share > 0.005
+            // 通知が開いた形なら写真は大きく出る (約 0.11)。畳んだ形では右端に小さく出る (約 0.004)。どちらで出るかは Android が決める
+            share > 0.002
         }
         shot("notification_photo_$route")
         Log.i(TAG, "E2E-RESULT notification_photo route=$route api=${android.os.Build.VERSION.SDK_INT} shown=$ok share=%.4f wait=${SystemClock.uptimeMillis() - t0}".format(share))

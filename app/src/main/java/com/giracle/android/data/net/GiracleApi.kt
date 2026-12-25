@@ -64,6 +64,15 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
         withContext(Dispatchers.Default) { raw(method, path, body) }
     }
 
+    /**
+     * サーバーが [refusal] の文で断ったら、頼んだとおりの状態に既になっているので、できたものとして扱う (#329、D-193)。
+     * 応答だけが失われると OkHttp が同じ要求を送り直し、できているのに断られる。ほかの人や別の端末が先にしたときも同じ文で、結果は変わらない。
+     * 文から言い切れない操作 (作成など) には使わない
+     */
+    private suspend fun orAlready(refusal: String, call: suspend () -> Unit) {
+        try { call() } catch (e: ApiException) { if (serverText(e.body) != refusal) throw e }
+    }
+
     private suspend fun multipart(method: String, path: String, fields: Map<String, String>, fileField: String, file: UploadFile): String {
         val mb = MultipartBody.Builder().setType(MultipartBody.FORM).apply {
             for ((k, v) in fields) addFormDataPart(k, v)
@@ -154,8 +163,19 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
 
     suspend fun changeIcon(file: UploadFile) { multipart("POST", "user/change-icon", emptyMap(), "icon", file) }
     suspend fun changeBanner(file: UploadFile) { multipart("POST", "user/change-banner", emptyMap(), "banner", file) }
-    suspend fun changePassword(current: String, new: String) =
-        callUnit("POST", "user/change-password", obj("currentPassword" to current, "newPassword" to new))
+    /**
+     * 「現在のパスワードが違う」と断られたら、もう [new] に変わっていないかを確かめる (#329、D-193)。応答だけが失われると、変わっているのに
+     * そう断られ、利用者は前のパスワードのままだと思ってしまう。[new] から [new] へ変えられれば、今のパスワードは [new]
+     */
+    suspend fun changePassword(current: String, new: String) {
+        suspend fun change(from: String) = callUnit("POST", "user/change-password", obj("currentPassword" to from, "newPassword" to new))
+        try {
+            change(current)
+        } catch (e: ApiException) {
+            if (serverText(e.body) != "Current password is incorrect" || current == new) throw e
+            try { change(new) } catch (_: ApiException) { throw e }
+        }
+    }
 
     suspend fun profileUpdate(name: String?, selfIntroduction: String?) =
         callUnit("POST", "user/profile-update", obj("name" to name, "selfIntroduction" to selfIntroduction))
@@ -187,8 +207,12 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
 
     suspend fun channelList(): List<Channel> = call("GET", "channel/list")
     suspend fun channelInfo(channelId: String): Channel = call("GET", "channel/get-info/$channelId")
-    suspend fun joinChannel(channelId: String) = callUnit("POST", "channel/join", obj("channelId" to channelId))
-    suspend fun leaveChannel(channelId: String) = callUnit("POST", "channel/leave", obj("channelId" to channelId))
+    suspend fun joinChannel(channelId: String) =
+        orAlready("Already joined") { callUnit("POST", "channel/join", obj("channelId" to channelId)) }
+
+    suspend fun leaveChannel(channelId: String) =
+        orAlready("You are not joined this channel") { callUnit("POST", "channel/leave", obj("channelId" to channelId)) }
+
     suspend fun createChannel(name: String, description: String): ChannelIdResult =
         call("PUT", "channel/create", obj("channelName" to name, "description" to description))
 
@@ -243,21 +267,29 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
         }
     }
 
-    suspend fun edit(messageId: String, text: String) = callUnit("POST", "message/edit", obj("messageId" to messageId, "message" to text))
-    suspend fun delete(messageId: String) = callUnit("DELETE", "message/delete", obj("messageId" to messageId))
+    suspend fun edit(messageId: String, text: String) =
+        orAlready("Message is already same") { callUnit("POST", "message/edit", obj("messageId" to messageId, "message" to text)) }
+
+    suspend fun delete(messageId: String) =
+        orAlready("Message not found") { callUnit("DELETE", "message/delete", obj("messageId" to messageId)) }
+
     suspend fun react(messageId: String, channelId: String, emojiCode: String) =
-        callUnit("POST", "message/emoji-reaction", obj("messageId" to messageId, "channelId" to channelId, "emojiCode" to emojiCode))
+        orAlready("You already reacted this message") {
+            callUnit("POST", "message/emoji-reaction", obj("messageId" to messageId, "channelId" to channelId, "emojiCode" to emojiCode))
+        }
 
     suspend fun unreact(messageId: String, channelId: String, emojiCode: String) =
-        callUnit("DELETE", "message/delete-emoji-reaction", obj("messageId" to messageId, "channelId" to channelId, "emojiCode" to emojiCode))
+        orAlready("Reaction does not exist") {
+            callUnit("DELETE", "message/delete-emoji-reaction", obj("messageId" to messageId, "channelId" to channelId, "emojiCode" to emojiCode))
+        }
 
     suspend fun whoReacted(messageId: String, emojiCode: String, cursor: Int = 1): List<String> =
         call("GET", "message/who-reacted", query = mapOf("messageId" to messageId, "emojiCode" to emojiCode, "cursor" to cursor))
 
     // ---------- ピン留め (backend #183、D-091) ----------
 
-    suspend fun pin(messageId: String) = callUnit("POST", "message/pin", obj("messageId" to messageId))
-    suspend fun unpin(messageId: String) = callUnit("DELETE", "message/pin", obj("messageId" to messageId))
+    suspend fun pin(messageId: String) = orAlready("Already pinned") { callUnit("POST", "message/pin", obj("messageId" to messageId)) }
+    suspend fun unpin(messageId: String) = orAlready("Message is not pinned") { callUnit("DELETE", "message/pin", obj("messageId" to messageId)) }
 
     /**
      * チャンネルのピン留め一覧。ピン留めした順 (新しい順)。[cursorMessageId] より後 (古い側) を返す (それ自身は含まない)。

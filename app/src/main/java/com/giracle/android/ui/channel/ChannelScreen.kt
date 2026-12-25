@@ -1,5 +1,7 @@
 package com.giracle.android.ui.channel
 
+import coil3.network.httpHeaders
+import com.giracle.android.data.net.urgentImageHeaders
 import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -1069,7 +1071,7 @@ fun ImageViewer(f: FileAttached, url: String, onDismiss: () -> Unit, onSave: () 
         }
         // INEXACT: 元より大きくは読まない (小さい画像を 4096px に引き伸ばしてメモリを使わない)
         val req = remember(url, maxSide) {
-            coil3.request.ImageRequest.Builder(ctx).data(url).size(maxSide).precision(coil3.size.Precision.INEXACT)
+            coil3.request.ImageRequest.Builder(ctx).data(url).size(maxSide).precision(coil3.size.Precision.INEXACT).httpHeaders(urgentImageHeaders)
                 // 一覧の小さい画像と、キャッシュを分ける (一覧が、ここで読んだ大きい画像を使い回してメモリを握り続けないように)
                 .memoryCacheKey("$url#full").build()
         }
