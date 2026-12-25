@@ -147,7 +147,7 @@ class WaitingSends(private val graph: AppGraph) {
      * 本文・添付・返信先を入力欄に戻す (待つのをやめるときも、失敗したときも)。今の下書きは消さずに後ろへ残す。
      * アプリが終わった後は添付が無いので、本文と返信先だけを戻す
      */
-    fun restore(item: OutboxItem, onReply: (Message) -> Unit) {
+    fun restore(item: OutboxItem) {
         val sessionStore = graph.store
         graph.scope.launch(Dispatchers.Main.immediate) {
             val ctx = graph.appContext
@@ -177,7 +177,7 @@ class WaitingSends(private val graph: AppGraph) {
             val list = Drafts.attachmentsOf(taken.channelId)
             sortUploaded(list) // 待つ間に選んだ添付が、先に済んでいることがある
             h?.attachments?.filter { it.waitingNetwork }?.forEach { startUpload(graph, taken.channelId, list, it) }
-            if (reply != null) onReply(reply)
+            if (reply != null) Drafts.replyOf(ctx, taken.channelId).set(reply)
             if (replyLost) ctx.toast("返信先のメッセージが見つからないため、返信ではなくなりました")
             graph.outbox.saveNow() // 下書きに書いてから、箱のほうを消す
         }
