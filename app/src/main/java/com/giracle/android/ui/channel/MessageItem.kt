@@ -72,6 +72,7 @@ import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import com.giracle.android.data.net.WsClient
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import coil3.compose.rememberAsyncImagePainter
 import com.giracle.android.ui.common.ImageFailure
 import com.giracle.android.ui.common.ImageFailureMark
@@ -424,26 +425,20 @@ private fun ReplyPreview(replyId: String, channelId: String, cb: MessageCallback
     }
 }
 
-/** ID からメッセージを得る。履歴内にあればそれを、無ければ API (結果はプロセス内でキャッシュ) */
+/**
+ * ID からメッセージを得る。履歴内にあればそれを、無ければ API (結果はストアに控える)。後から直した・消した知らせも映す (D-205)。
+ * 消されたと分かれば null。消された知らせが無いまま履歴から外れた (別の所へ移ったなど) ときは、取り直せるまで前のものを出す
+ */
 @Composable
 fun rememberMessage(messageId: String, channelId: String): Message? {
     val store = LocalStore.current
-    val graph = LocalGraph.current
-    val local = remember(messageId) { store.history(channelId).value.messages.firstOrNull { it.id == messageId } ?: MessageCache.get(messageId) }
-    val m by produceState(local, messageId) {
-        if (value == null) {
-            value = runCatching { graph.api.message(messageId) }.getOrNull()?.also { MessageCache.put(it) }
+    val m by produceState(remember(store, messageId) { store.knownMessage(channelId, messageId) }, store, messageId, channelId) {
+        store.observeMessage(channelId, messageId).collect { found ->
+            if (found != null || store.isDeleted(messageId)) value = found
+            else launch { store.fetchQuoted(messageId) }
         }
     }
     return m
-}
-
-object MessageCache {
-    private val map = object : LinkedHashMap<String, Message>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Message>?) = size > 200
-    }
-    @Synchronized fun get(id: String) = map[id]
-    @Synchronized fun put(m: Message) { map[m.id] = m }
 }
 
 /** メッセージリンク (&<ch:msg>) の埋め込み表示 */
