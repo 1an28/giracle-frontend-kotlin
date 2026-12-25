@@ -1168,25 +1168,40 @@ class ChatStore(
         onLastDeleted(channelId, id)
     }
 
+    /**
+     * 自分のリアクションを付ける / 外す。成功したら WebSocket を待たずに手元も変える。手元が古く、サーバーでは既にそうなっていたときも、
+     * 押したとおりの見た目にするため (D-193)。知らせも届いて二度当たっても、結果は同じ
+     */
     suspend fun toggleReaction(message: Message, emojiCode: String) {
         val mine = message.reactionSummary.firstOrNull { it.emojiCode == emojiCode }?.includingYou == true
         if (mine) api.unreact(message.id, message.channelId, emojiCode)
         else api.react(message.id, message.channelId, emojiCode)
+        applyReaction(message.channelId, message.id, emojiCode, add = !mine, isMe = true)
     }
 
     /**
-     * ピン留めする / 外す。成功したら WebSocket を待たずに手元の印を変える (WebSocket で届いても同じ値になるだけ)。
-     * 既に同じ状態だった (別の人が先に操作した) ときの 400 は、望んだ状態になっているので成功として扱う
+     * ピン留めする / 外す。成功したら WebSocket を待たずに手元の印を変える (WebSocket で届いても同じ値になるだけ)
      */
     suspend fun setPinned(m: Message, pin: Boolean) {
-        try {
-            if (pin) api.pin(m.id) else api.unpin(m.id)
-        } catch (e: ApiException) {
-            val already = e.code == 400 && (if (pin) "Already pinned" else "not pinned") in e.body
-            if (!already) throw e
-        }
+        if (pin) api.pin(m.id) else api.unpin(m.id)
         applyPinned(m.channelId, m.id, pin)
     }
+
+    private fun applyReaction(channelId: String, messageId: String, emojiCode: String, add: Boolean, isMe: Boolean) =
+        updateMessage(channelId, messageId) { m ->
+            val list = m.reactionSummary.toMutableList()
+            val i = list.indexOfFirst { it.emojiCode == emojiCode }
+            // 1 人が付けられる同じリアクションは 1 つ。自分の分がもう手元に入っていれば、数えない
+            if (isMe && (i >= 0 && list[i].includingYou) == add) return@updateMessage m
+            if (add) {
+                if (i >= 0) list[i] = list[i].copy(count = list[i].count + 1, includingYou = list[i].includingYou || isMe)
+                else list += ReactionSummary(emojiCode, 1, isMe)
+            } else if (i >= 0) {
+                val c = list[i].count - 1
+                if (c <= 0) list.removeAt(i) else list[i] = list[i].copy(count = c, includingYou = list[i].includingYou && !isMe)
+            }
+            m.copy(reactionSummary = list)
+        }
 
     private fun applyPinned(channelId: String, messageId: String, pin: Boolean) {
         updateMessage(channelId, messageId) { if (it.isPinned == pin) it else it.copy(isPinned = pin) }
@@ -1298,20 +1313,7 @@ class ChatStore(
             }
             "message::AddReaction", "message::DeleteReaction" -> {
                 val r = decode(Reaction.serializer(), d) ?: return
-                val add = f.signal == "message::AddReaction"
-                val isMe = r.userId == me.value?.id
-                updateMessage(r.channelId, r.messageId) { m ->
-                    val list = m.reactionSummary.toMutableList()
-                    val i = list.indexOfFirst { it.emojiCode == r.emojiCode }
-                    if (add) {
-                        if (i >= 0) list[i] = list[i].copy(count = list[i].count + 1, includingYou = list[i].includingYou || isMe)
-                        else list += ReactionSummary(r.emojiCode, 1, isMe)
-                    } else if (i >= 0) {
-                        val c = list[i].count - 1
-                        if (c <= 0) list.removeAt(i) else list[i] = list[i].copy(count = c, includingYou = list[i].includingYou && !isMe)
-                    }
-                    m.copy(reactionSummary = list)
-                }
+                applyReaction(r.channelId, r.messageId, r.emojiCode, add = f.signal == "message::AddReaction", isMe = r.userId == me.value?.id)
             }
             "message::ReadTimeUpdated" -> {
                 val rt = decode(ReadTime.serializer(), d) ?: return
