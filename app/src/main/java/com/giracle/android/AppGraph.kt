@@ -125,7 +125,7 @@ class AppGraph(context: Context) {
     /** 電波が無くて送れなかったメッセージ (#30、D-029) */
     val outbox = com.giracle.android.data.Outbox(File(appContext.filesDir, "outbox.json"))
 
-    private val outboxSender = object : com.giracle.android.data.Outbox.Sender {
+    internal val outboxSender = object : com.giracle.android.data.Outbox.Sender {
         override suspend fun send(item: com.giracle.android.data.OutboxItem): String =
             store.send(item.channelId, item.text, item.fileIds, item.replyTo).id
         override suspend fun recent(channelId: String) = store.recentForResend(channelId)
@@ -139,6 +139,15 @@ class AppGraph(context: Context) {
         android.util.Log.i("Outbox", "flush requested: items=${outbox.items.value.size} only=${only != null}")
         scope.launch { outbox.flush(outboxSender, only) }
     }
+
+    /** 送信待ちを送り、送り終える (か失敗する) まで待つ ([com.giracle.android.notify.OutboxJob]) */
+    suspend fun flushOutboxNow() {
+        if (_phase.value is AppPhase.SignedIn) outbox.flush(outboxSender)
+    }
+
+    /** つながれば送れる送信待ちがあるか */
+    fun outboxNeedsNetwork(): Boolean =
+        _phase.value is AppPhase.SignedIn && !outbox.refusedLogin && outbox.items.value.any { it.error == null && it.uploading == 0 }
 
     /** 送信待ちの 1 件だけを送り、送り終える (か失敗する) まで待つ */
     suspend fun flushOutboxItem(localId: String) { outbox.flush(outboxSender, localId) }
@@ -214,6 +223,19 @@ class AppGraph(context: Context) {
                     flushOutbox()
                     retryLoadIfFailed()
                 }
+            }
+        }
+        scope.launch {
+            // 送信待ちがある間は、つながったら OS に起こしてもらう。返信の知らせも、箱の中身に合わせる (D-202)
+            var waiting = emptySet<String>()
+            var first = true
+            outbox.items.collect { items ->
+                val now = items.filter { it.error == null && it.uploading == 0 }.mapTo(HashSet()) { it.localId }
+                if (_phase.value is AppPhase.SignedIn && (now - waiting).isNotEmpty()) com.giracle.android.notify.OutboxJob.schedule(appContext, keepExisting = first)
+                else if (now.isEmpty() && waiting.isNotEmpty()) com.giracle.android.notify.OutboxJob.cancel(appContext)
+                if (now != waiting) com.giracle.android.notify.Notifier.updateWaiting(appContext, items)
+                waiting = now
+                first = false
             }
         }
         scope.launch(Dispatchers.IO) {

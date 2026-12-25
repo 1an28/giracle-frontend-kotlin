@@ -37,6 +37,7 @@ import com.giracle.android.MainActivity
 import com.giracle.android.R
 import com.giracle.android.data.ChatStore
 import com.giracle.android.data.InAppNotice
+import com.giracle.android.data.OutboxItem
 import com.giracle.android.data.NoticePhoto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -488,8 +489,37 @@ object Notifier {
 
     fun cancelSessionEnded(context: Context) = NotificationManagerCompat.from(context).cancel(SESSION_TAG, 0)
 
+    /** 返信 [localId] が送信待ちになったと知らせる。前の返信の知らせがまだ出ていれば、合わせて 1 つにする。送れたら [updateWaiting] が消す (D-202) */
+    fun postWaiting(context: Context, localId: String, tag: String?, message: String, detail: String, items: () -> List<OutboxItem>) {
+        val before = waitingNotices(context).firstOrNull { it.tag == tag }?.let(::waitingIds).orEmpty()
+        postError(context, message, tag, detail, waitingFor = before + localId)
+        updateWaiting(context, items()) // 出す間に送れていたら、もう知らせは来ない
+    }
+
+    private fun waitingNotices(context: Context) = context.getSystemService(NotificationManager::class.java).activeNotifications
+        .filter { it.notification.extras.containsKey(EXTRA_WAITING) }
+
+    private fun waitingIds(n: android.service.notification.StatusBarNotification): List<String> =
+        n.notification.extras.getStringArray(EXTRA_WAITING)?.toList().orEmpty()
+
+    /**
+     * [postWaiting] の知らせを、送信待ちの箱の中身 [items] に合わせる。知らせた返信が箱から無くなっていれば (送れた・取り消した) 消し、
+     * 断られていれば、そう知らせる。同じ会話の新しい通知に置き換わっていたら触らない
+     */
+    fun updateWaiting(context: Context, items: List<OutboxItem>) {
+        for (n in waitingNotices(context)) {
+            val ids = waitingIds(n)
+            val left = items.filter { it.localId in ids }
+            if (left.isEmpty()) NotificationManagerCompat.from(context).cancel(n.tag, n.id)
+            else if (left.all { it.error != null }) postError(context, "返信を送れませんでした", n.tag, REJECTED_DETAIL)
+        }
+    }
+
+    const val REJECTED_DETAIL = "書いた文は残してあります。アプリを開いて確かめてください"
+    private const val EXTRA_WAITING = "giracle.waiting"
+
     /** 通知のボタンでの操作が失敗したことを、元の通知を置き換えて知らせる (タップでアプリを開く) */
-    fun postError(context: Context, message: String, tag: String?, detail: String = "アプリを開いてもう一度試してください") {
+    fun postError(context: Context, message: String, tag: String?, detail: String = "アプリを開いてもう一度試してください", waitingFor: List<String>? = null) {
         if (!canPost(context)) return
         // 待っている写真の差し替えで、この知らせを上書きしない (D-189)
         synchronized(conversations) { conversations[tag?.removePrefix(TAG_PREFIX)]?.forEach { it.photoJob?.cancel() } }
@@ -500,6 +530,7 @@ object Notifier {
             .setContentText(detail)
             .setAutoCancel(true)
             .setContentIntent(pi)
+            .apply { if (waitingFor != null) addExtras(android.os.Bundle().apply { putStringArray(EXTRA_WAITING, waitingFor.toTypedArray()) }) }
             .build()
         try {
             NotificationManagerCompat.from(context).notify(tag ?: "giracle-error", 0, notif)

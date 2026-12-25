@@ -1161,10 +1161,15 @@ class ChatStore(
         sendReadLater(channelId, time, listOf(300L) + readRetryDelaysMs)
     }
 
-    /** [pushReadTime] と同じだが、1 回目の結果まで待つ (通知の「既読にする」。待たないと、送る前にプロセスが止まりうる) */
-    suspend fun pushReadTimeNow(channelId: String, time: String) {
+    /**
+     * [pushReadTime] と同じだが、1 回目の結果まで待つ (通知の「既読にする」。待たないと、送る前にプロセスが止まりうる)。
+     * @return 回線の失敗などで、まだ届いていなければ false
+     */
+    suspend fun pushReadTimeNow(channelId: String, time: String): Boolean {
         pendingReads[channelId] = time
-        if (sendRead(channelId, time) == ReadSend.Retry) sendReadLater(channelId, time, readRetryDelaysMs)
+        val retry = sendRead(channelId, time) == ReadSend.Retry
+        if (retry) sendReadLater(channelId, time, readRetryDelaysMs)
+        return !retry
     }
 
     /** [waits] の間をおきながら、送れるまで送る。チャンネルごとに 1 本だけで、新しい既読が来たら置き換わる */
