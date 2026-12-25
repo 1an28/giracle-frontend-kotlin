@@ -45,6 +45,7 @@ object TestTags {
     const val LOGIN_USERNAME = "login.username"
     const val LOGIN_PASSWORD = "login.password"
     const val LOGIN_SUBMIT = "login.submit"
+    const val LOGIN_KEPT_NOTICE = "login.kept_notice"
 
     // ホーム
     const val HOME_SETTINGS = "home.settings"
