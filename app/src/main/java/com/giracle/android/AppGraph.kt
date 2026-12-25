@@ -566,6 +566,7 @@ class AppGraph(context: Context) {
         // 「新着をリアルタイムで受け取っています」の常駐通知も下ろす。入り直したら Root がまた始める
         com.giracle.android.notify.ConnectionService.sync(appContext, false)
         com.giracle.android.ui.ChannelShortcuts.clear(appContext)
+        com.giracle.android.notify.Notifier.signOut(appContext)
         snapshotToSave.value = null
         snapshotFile.delete()
         scope.launch(Dispatchers.IO) {

@@ -38,7 +38,7 @@ class NotifierTest {
         // 払って消すと届く削除の知らせが付いている
         assertNotNull(shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.single().deleteIntent)
         // 払って消した後の通知には、前の発言を並べない
-        Notifier.forgetChannel("ch1")
+        Notifier.forgetChannel(app, "ch1")
         Notifier.post(app, notice("m3"))
         assertEquals(1, lines())
     }
