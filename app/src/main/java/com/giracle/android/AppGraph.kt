@@ -10,6 +10,7 @@ import com.giracle.android.data.net.GiracleApi
 import com.giracle.android.data.net.SessionEnd
 import com.giracle.android.data.net.WsClient
 import com.giracle.android.data.net.buildOkHttp
+import com.giracle.android.data.net.readable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -398,7 +399,7 @@ class AppGraph(context: Context) {
         } catch (e: ApiException) {
             currentCoroutineContext().ensureActive()
             if (e.isUnauthorized) endSession(from, e.body)
-            else _phase.value = AppPhase.SignedIn(userId, ready = false, error = e.body.ifBlank { e.message })
+            else _phase.value = AppPhase.SignedIn(userId, ready = false, error = e.readable())
             // 4xx は待っても直らないので、今までどおりきっかけを待つ。5xx (中継の 502 など) はサーバーが戻れば直る
             return e.code >= 500
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -406,11 +407,11 @@ class AppGraph(context: Context) {
         } catch (e: java.io.IOException) {
             // 回線の失敗 (つながらない・時間切れ・途中で切れた)。ApiException もこの仲間なので、上で先に受ける
             currentCoroutineContext().ensureActive()
-            _phase.value = AppPhase.SignedIn(userId, ready = false, error = e.message ?: e.toString())
+            _phase.value = AppPhase.SignedIn(userId, ready = false, error = e.readable())
             return true
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            _phase.value = AppPhase.SignedIn(userId, ready = false, error = e.message ?: e.toString())
+            _phase.value = AppPhase.SignedIn(userId, ready = false, error = e.readable())
             return false
         }
     }

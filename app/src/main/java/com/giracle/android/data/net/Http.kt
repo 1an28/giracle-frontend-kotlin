@@ -1,5 +1,6 @@
 package com.giracle.android.data.net
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -224,7 +225,11 @@ suspend fun OkHttpClient.fetchString(request: Request): String {
     return withContext(Dispatchers.IO) {
         res.use {
             val body = it.body.string()
-            if (!it.isSuccessful) throw ApiException(it.code, body)
+            if (!it.isSuccessful) {
+                // 画面には言い換えた文を出すので、元の文はここに残す (D-188)。クエリには検索の言葉が入るので書かない
+                Log.i("GiracleHttp", "HTTP ${it.code} ${request.method} ${request.url.encodedPath}: ${body.take(200)}")
+                throw ApiException(it.code, body)
+            }
             body
         }
     }
