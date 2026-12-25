@@ -42,6 +42,8 @@ class InitialLoadRetryTest {
     private val release = java.util.concurrent.CountDownLatch(1)
 
     @After fun tearDown() {
+        // 途中で落ちたときも、自動のやり直しを残さない (次のテストの loads() に数えられ、関係のないテストまで落ちる)
+        ApplicationProvider.getApplicationContext<GiracleApp>().graph.setForeground(false)
         release.countDown()
         server.close()
     }
