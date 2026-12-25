@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -81,6 +82,8 @@ data class Snapshot(
     val muted: List<String> = emptyList(),
     /** チャンネルごとの最後の発言 (ホームの行に出す。履歴を持たないチャンネルの分も残す。D-105) */
     val lastMessages: Map<String, Message> = emptyMap(),
+    /** サーバーにまだ届いていない既読 (チャンネル → 時刻)。次の起動で送る (D-197) */
+    val pendingReads: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -372,17 +375,19 @@ class ChatStore(
         startReceiving()
         holdingFrames {
         val since = readSeq.get()
+        val reads = async { flushReads() }
         val tasks = listOf(
             async { me.value = api.userInfo(userId).also { putUser(it) } },
             async { serverConfig.value = api.serverConfig() },
             async { channels.value = api.channelList() },
             async { roles.value = api.roles().associateBy { it.id } },
             async {
+                val flushed = reads.await()
                 val rt = api.readTimes().associate { it.channelId to it.readTime }
-                applyReadTimes(rt, since)
-                readTimesBefore.value = rt
+                applyReadTimes(rt, since, flushed)
+                readTimesBefore.value = rt + flushed.left.filter { (ch, t) -> isNewer(t, rt[ch]) }
             },
-            async { applyHasNew(api.hasNew(), since) },
+            async { val flushed = reads.await(); applyHasNew(api.hasNew(), since, flushed) },
             async { applyInbox(api.inbox()) },
             async { customEmoji.value = api.customEmoji() },
             async { runCatching { notificationConfig.value = api.notificationConfig() } },
@@ -565,11 +570,12 @@ class ChatStore(
 
     private suspend fun initialLoadNoWs(userId: String) = coroutineScope {
         val since = readSeq.get()
+        val reads = async { flushReads() }
         listOf(
             async { me.value = api.userInfo(userId).also { putUser(it) } },
             async { channels.value = api.channelList() },
-            async { applyReadTimes(api.readTimes().associate { it.channelId to it.readTime }, since) },
-            async { applyHasNew(api.hasNew(), since) },
+            async { val flushed = reads.await(); applyReadTimes(api.readTimes().associate { it.channelId to it.readTime }, since, flushed) },
+            async { val flushed = reads.await(); applyHasNew(api.hasNew(), since, flushed) },
             async { applyInbox(api.inbox()) },
         ).awaitAll()
     }
@@ -597,7 +603,7 @@ class ChatStore(
             roles = roles.value.values.toList(), customEmoji = customEmoji.value,
             readTimes = readTimes.value, hasNew = hasNew.value, inbox = inbox.value.take(50),
             histories = hs, imageSizes = imageSizes.value.filterKeys { it in fileIds },
-            muted = mutedChannels.value.toList(), lastMessages = lasts,
+            muted = mutedChannels.value.toList(), lastMessages = lasts, pendingReads = pendingReads.toMap(),
         )
     }
 
@@ -614,6 +620,7 @@ class ChatStore(
         customEmoji.value = s.customEmoji
         readTimes.value = s.readTimes
         readTimesBefore.value = s.readTimes
+        s.pendingReads.forEach { (ch, t) -> pendingReads.putIfAbsent(ch, t) }
         hasNew.value = s.hasNew
         inbox.value = s.inbox
         imageSizes.value = s.imageSizes
@@ -630,6 +637,8 @@ class ChatStore(
 
     fun stop() {
         ws.stop()
+        // 次にログインした人の既読として送らないように (D-197)
+        readJob.cancel()
         synchronized(this) {
             wsJob?.cancel()
             wsJob = null
@@ -935,6 +944,17 @@ class ChatStore(
     private val readSeq = AtomicInteger()
     private val localReads = ConcurrentHashMap<String, LocalRead>()
 
+    /** 手元で既読にして、サーバーにまだ届いていない時刻 (チャンネル → 時刻)。届くか、サーバーに断られたら外す (D-197) */
+    private val pendingReads = ConcurrentHashMap<String, String>()
+    /** 既読を送る処理の親。[stop] で止める */
+    private val readJob = SupervisorJob(scope.coroutineContext[Job])
+    /** 未読の印を聞く前にサーバーへ届いていた既読 (チャンネル → 時刻)。後から返ってくるその知らせで、印を消さない (D-197) */
+    private val countedReads = ConcurrentHashMap<String, String>()
+    /** 既読が届いていないまま当てた未読の印。古い既読で数えた印なので、届いたら聞き直す (D-197) */
+    private val unsureMarks: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** 既読を送れなかったときの、やり直しまでの待ち時間。使い切ったら次につながったときに送る。テストで縮めるために書き換えられる */
+    internal var readRetryDelaysMs = listOf(5_000L, 30_000L, 120_000L)
+
     /**
      * 手元の操作で既読の時刻を [time] まで進める。今より前には戻さない (D-162)。進めたら true。
      * [toLatest] は、チャンネルの最新まで読んだときだけ true (読み込みの応答の古い未読の印を当てない。[applyHasNew])
@@ -958,19 +978,31 @@ class ChatStore(
         return advanced
     }
 
+    private fun isNewer(time: String, than: String?) = than.isNullOrEmpty() || isAfter(time, than)
+
     /**
-     * 読み込みで取った既読の時刻 [fetched] を当てる。サーバーの値をそのまま使い、読み込みの間 ([since] より後) に手元で進めたものだけは、
-     * 応答のほうが古ければ戻さない (応答は、進める前にサーバーが決めた値でありうる。D-162)
+     * 読み込みで取った既読の時刻 [fetched] を当てる。サーバーの値をそのまま使い、次のものだけは、応答のほうが古ければ戻さない。
+     * - 読み込みの間 ([since] より後) に手元で進めたもの (応答は、進める前にサーバーが決めた値でありうる。D-162)
+     * - まだサーバーに届いていないもの ([Flushed.left]。D-197)
      */
-    private fun applyReadTimes(fetched: Map<String, String>, since: Int) = readTimes.update { cur ->
-        fetched + cur.filter { (ch, t) ->
-            (localReads[ch]?.seq ?: 0) > since && fetched[ch].let { it == null || isAfter(t, it) }
+    private fun applyReadTimes(fetched: Map<String, String>, since: Int, flushed: Flushed) {
+        // ほかの端末で、もっと先まで読んでいたら送らない
+        pendingReads.forEach { (ch, t) -> if (!isNewer(t, fetched[ch])) pendingReads.remove(ch, t) }
+        readTimes.update { cur ->
+            fetched + flushed.left.filter { (ch, t) -> isNewer(t, fetched[ch]) } +
+                cur.filter { (ch, t) -> ((localReads[ch]?.seq ?: 0) > since || ch in flushed.left) && isNewer(t, fetched[ch]) }
         }
     }
 
-    /** 読み込みで取った未読の印 [fetched] を当てる。読み込みの間に手元で最新まで読んだチャンネルには付けない ([applyReadTimes] と同じ理由) */
-    private fun applyHasNew(fetched: Map<String, Boolean>, since: Int) = hasNew.update {
-        fetched.filterKeys { ch -> localReads[ch].let { it == null || !it.toLatest || it.seq <= since } }
+    /**
+     * 読み込みで取った未読の印 [fetched] を当てる。読み込みの間に手元で最新まで読んだチャンネルには付けない ([applyReadTimes] と同じ理由)。
+     * 既読が届いていないチャンネルの印は、読んだ分で付いたのか、切れていた間の新着で付いたのか分からない。見落とすより良いので付けておき、届いたら聞き直す
+     */
+    private fun applyHasNew(fetched: Map<String, Boolean>, since: Int, flushed: Flushed) {
+        countedReads.putAll(flushed.sent)
+        unsureMarks.clear()
+        unsureMarks += flushed.left.keys
+        hasNew.update { fetched.filterKeys { ch -> localReads[ch].let { it == null || !it.toLatest || it.seq <= since } } }
     }
 
     /**
@@ -1023,11 +1055,97 @@ class ChatStore(
         }.awaitAll().count { !it }
     }
 
+    /** 手元で進めた既読を送る。送れなければ覚えておき、時間をおいて・次につながったときに送り直す (D-197) */
     private fun pushReadTime(channelId: String, time: String) {
-        readTimeJobs[channelId]?.cancel()
-        readTimeJobs[channelId] = scope.launch {
-            delay(300)
-            runCatching { api.updateReadTime(channelId, time) }
+        pendingReads[channelId] = time
+        sendReadLater(channelId, time, listOf(300L) + readRetryDelaysMs)
+    }
+
+    /** [pushReadTime] と同じだが、1 回目の結果まで待つ (通知の「既読にする」。待たないと、送る前にプロセスが止まりうる) */
+    suspend fun pushReadTimeNow(channelId: String, time: String) {
+        pendingReads[channelId] = time
+        if (sendRead(channelId, time) == ReadSend.Retry) sendReadLater(channelId, time, readRetryDelaysMs)
+    }
+
+    /** [waits] の間をおきながら、送れるまで送る。チャンネルごとに 1 本だけで、新しい既読が来たら置き換わる */
+    private fun sendReadLater(channelId: String, time: String, waits: List<Long>) {
+        readTimeJobs.put(channelId, scope.launch(readJob) {
+            for (wait in waits) {
+                delay(wait)
+                if (pendingReads[channelId] != time) return@launch
+                val result = sendRead(channelId, time)
+                if (result == ReadSend.Sent && unsureMarks.remove(channelId)) recheckMark(channelId, time)
+                if (result != ReadSend.Retry) return@launch
+            }
+        })?.cancel()
+    }
+
+    /** 既読の送信の結果。[Refused] はサーバーが受け取らないもの、[Retry] は時間をおけば届きうるもの、[Stop] はログインが無効など (次の読み込みまで送らない) */
+    private enum class ReadSend { Sent, Refused, Retry, Stop }
+
+    private suspend fun sendRead(channelId: String, time: String): ReadSend {
+        val result = try {
+            api.updateReadTime(channelId, time)
+            ReadSend.Sent
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            when {
+                // 400 は、サーバーの既読のほうが新しい (ほかの端末で先まで読んだ)。404 はチャンネルが無い
+                e.code in listOf(400, 403, 404, 422) -> ReadSend.Refused
+                e.code >= 500 -> ReadSend.Retry
+                else -> ReadSend.Stop
+            }
+        } catch (e: Exception) {
+            ReadSend.Retry
+        }
+        // 送っている間に進んだ新しい既読は残す
+        if (result == ReadSend.Sent || result == ReadSend.Refused) pendingReads.remove(channelId, time)
+        return result
+    }
+
+    /** 送り直しの結果。[sent] は届いたもの、[left] はまだ届いていないもの */
+    private class Flushed(val sent: Map<String, String>, val left: Map<String, String>)
+
+    /**
+     * 届いていない既読を、読み込みの前に送る (D-197)。先に送れば、この後に聞く既読の時刻と未読の印は、読んだ分を数えた値になる。
+     * 1 件でも届かなければ残りは送らない (回線かサーバーの不調なら、ほかも届かない)。読み込みを待たせすぎないよう 5 秒で切り上げる
+     */
+    private suspend fun flushReads(): Flushed {
+        val sent = HashMap<String, String>()
+        var stopped = false
+        withTimeoutOrNull(5_000) {
+            for ((ch, t) in pendingReads.toMap()) {
+                readTimeJobs.remove(ch)?.cancel()
+                when (sendRead(ch, t)) {
+                    ReadSend.Sent -> sent[ch] = t
+                    ReadSend.Refused -> {}
+                    ReadSend.Retry -> break
+                    ReadSend.Stop -> { stopped = true; break }
+                }
+            }
+        }
+        val left = pendingReads.toMap()
+        // 届かなかったものは、読み込みの成否に関わらず、時間をおいてまた送る
+        if (!stopped) left.forEach { (ch, t) -> sendReadLater(ch, t, readRetryDelaysMs) }
+        return Flushed(sent, left)
+    }
+
+    /** 既読 [time] が後から届いたチャンネルの、未読の印を聞き直す ([unsureMarks]) */
+    private suspend fun recheckMark(channelId: String, time: String) {
+        val seq = localReads[channelId]?.seq
+        try {
+            holdingFrames {
+                val unread = api.hasNew()[channelId] == true
+                // 聞いている間に読んだら、手元のほうが新しい
+                if (localReads[channelId]?.seq != seq) return
+                countedReads[channelId] = time
+                hasNew.update { if (unread) it + (channelId to true) else it - channelId }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "recheckMark: $channelId", e)
         }
     }
 
@@ -1315,6 +1433,9 @@ class ChatStore(
                 if (rt.userId.isNotEmpty() && rt.userId != me.value?.id) return
                 // 自分が既読にした分も返ってくる。その間に新着や新しい既読があると、古い知らせになっている (#308、D-162)
                 forwardReadTime(rt.channelId, rt.readTime)
+                pendingReads[rt.channelId]?.let { if (!isAfter(it, rt.readTime)) pendingReads.remove(rt.channelId, it) }
+                // 今の未読の印は、この既読を数えた後にサーバーが答えたもの。残っているのは、切れていた間の新着 (手元はまだ知らない) なので消さない
+                if (countedReads[rt.channelId]?.let { !isAfter(rt.readTime, it) } == true) return
                 // 別端末で既読にしたら未読表示も消す。知っている最後の発言より前までの既読なら、まだ未読があるので残す。
                 // 最後の発言が分からなければ消す (残すと、別の端末で読んだのに消えないため)
                 val latest = lastMessages[rt.channelId]?.value
