@@ -43,7 +43,7 @@ interface TokenStore {
     fun onUnauthorized(token: String) {}
 }
 
-/** すべてのリクエストに Cookie を付け、Set-Cookie で更新されたトークンを保存する */
+/** すべてのリクエストに Cookie を付ける。トークンは [TokenReceiver] が受け取る */
 class TokenInterceptor(private val store: TokenStore) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val token = store.token
@@ -54,15 +54,24 @@ class TokenInterceptor(private val store: TokenStore) : Interceptor {
         // 中継 (Cloudflare など) の 429 ではトークンは消えないので、サーバーの文かどうかも見る
         if (res.code == 429 && token != null && "Too Many Requests" == runCatching { res.peekBody(64).string().trim('"') }.getOrNull()) store.onRateLimited(token)
         if (res.code == 401 && token != null) store.onUnauthorized(token)
-        for (h in res.headers("Set-Cookie")) {
-            if (!h.startsWith("token=")) continue
-            val value = h.substringAfter("token=").substringBefore(';')
-            // 期限切れ (削除) 指定なら消す
-            val expired = h.contains("Max-Age=0", ignoreCase = true) ||
-                h.contains("Expires=Thu, 01 Jan 1970", ignoreCase = true)
-            store.token = if (value.isEmpty() || expired) null else value
-        }
         return res
+    }
+}
+
+/**
+ * ログインの応答の Set-Cookie からだけトークンを受け取り、どの応答からも Set-Cookie を取り除く (D-195)。
+ * サーバーは、長く使い回せる応答 (アイコン・添付) にも、期限を延ばすための Set-Cookie を付ける (値は受け取ったものと同じ)。
+ * 控えから出た応答や遅れて届いた応答から受け取ると、入り直した後に前のトークン (別の人のこともある) に戻ってしまう。
+ * 控えより通信側 (addNetworkInterceptor) で取り除き、控えにトークンを残さない
+ */
+class TokenReceiver(private val store: TokenStore) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val res = chain.proceed(chain.request())
+        if (chain.request().url.encodedPath.endsWith("/user/sign-in")) {
+            res.headers("Set-Cookie").firstOrNull { it.startsWith("token=") }
+                ?.substringAfter("token=")?.substringBefore(';')?.takeIf { it.isNotEmpty() }?.let { store.token = it }
+        }
+        return res.newBuilder().removeHeader("Set-Cookie").build()
     }
 }
 
@@ -81,6 +90,7 @@ fun buildOkHttp(store: TokenStore, cacheDir: java.io.File?): OkHttpClient =
         // WebSocket の死活監視は OkHttp の ping に任せる (サーバーの ping シグナルとは別)
         .pingInterval(25, TimeUnit.SECONDS)
         .addInterceptor(TokenInterceptor(store))
+        .addNetworkInterceptor(TokenReceiver(store))
         .eventListenerFactory(NetTrace.factory)
         .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = MAX_REQUESTS_PER_HOST })
         .apply { if (cacheDir != null) cache(okhttp3.Cache(cacheDir, 64L * 1024 * 1024)) }
