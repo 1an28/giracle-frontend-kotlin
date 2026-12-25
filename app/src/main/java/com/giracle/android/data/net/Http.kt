@@ -88,7 +88,9 @@ class TokenInterceptor(private val store: TokenStore, private val budget: Reques
                     if (cached.code != 504) return cached
                     cached.close()
                 }
+                val t0 = System.nanoTime()
                 budget.enter(token, kind) { !chain.call().isCanceled() && store.token == token && !stopped() }
+                    .also { NetTrace.held(path, (System.nanoTime() - t0) / 1_000_000) }
             }
             if (entry == null) {
                 if (chain.call().isCanceled()) throw IOException("Canceled")
