@@ -399,6 +399,7 @@ class SessionKeepTest {
         rule.onNodeWithTag(TestTags.LOGIN_PASSWORD).performTextInput("pass")
         rule.onNodeWithTag(TestTags.LOGIN_SUBMIT).performClick()
         waitUi("元の発言") { exists(TestTags.message("m5")) }
+        waitUi("入力欄") { exists(TestTags.COMPOSER_INPUT) } // 発言と自分の情報は、どちらが先に届くか決まっていない
         assertEquals("打ちかけ", textOf(TestTags.COMPOSER_INPUT))
         assertNull(graph.takeOpenAfterSignIn()) // 1 度だけ
     }
