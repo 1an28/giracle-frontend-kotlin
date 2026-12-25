@@ -510,6 +510,26 @@ class SessionKeepTest {
         assertNull(sessionNotice()) // 画面で分かるので、通知は出さない
     }
 
+    /** 背面で切れたとき、前の人の会話の通知と写真 (D-189) は消し、切れた知らせは残す。入り直したら、その知らせも消す */
+    @Test fun endingInBackgroundClearsConversationsButTellsIt() {
+        allowNotifications(); ready(); graph.setForeground(false)
+        val nm = app.getSystemService(NotificationManager::class.java)
+        fun tags() = nm.activeNotifications.mapNotNull { it.tag }.toSet()
+        fun photos() = java.io.File(app.cacheDir, "notice").walk().filter { it.isFile }.count()
+        runBlocking {
+            com.giracle.android.notify.Notifier.post(app, com.giracle.android.data.InAppNotice("bob", "秘密", "c0", "n0", sender = "bob", channelName = "ch"))
+        }
+        com.giracle.android.notify.NoticePhotos.write(app, "c0", "n0", byteArrayOf(1))
+        assertEquals(setOf("ch:c0"), tags())
+        assertEquals(1, photos())
+        end()
+        waitFor("知らせ") { "giracle-session" in tags() }
+        assertEquals(setOf("giracle-session"), tags())
+        assertEquals(0, photos())
+        login()
+        assertEquals(emptySet<String>(), tags())
+    }
+
     /** 常時接続で背面にいる間に、つなぎ直して期限切れと分かった。新着が止まることを知らせる */
     @Test fun alwaysConnectedTellsWhenItStops() {
         allowNotifications(); ready(); graph.setForeground(false)
