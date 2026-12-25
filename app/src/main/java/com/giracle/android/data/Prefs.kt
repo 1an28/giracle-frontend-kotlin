@@ -40,6 +40,34 @@ data class ClientSettings(
 )
 
 /**
+ * ログインが切れたときに消さずに残したもの (下書き・編集の途中・送信待ち・前回の場所) の持ち主 (D-186)。
+ * 残したものそのものは、それぞれの保存先に置いたまま。同じサーバーに同じ人が入り直したら使い、違えば捨てる
+ */
+@Immutable
+@Serializable
+data class KeptSession(
+    /** 入力されたサーバーの URL と「直接接続」(ログイン画面に入れておく) */
+    val serverUrl: String,
+    val direct: Boolean,
+    val userId: String,
+    val username: String? = null,
+    /** 切れたと分かった時刻 (エポックミリ秒) */
+    val at: Long,
+    /** 期限切れだと確かめられた (false なら理由は分からない) */
+    val expired: Boolean = false,
+    /** 通知から開いた発言。入り直したら開く */
+    val openChannelId: String? = null,
+    val openMessageId: String? = null,
+) {
+    /** [KEEP_MS] より古い。端末の時計が戻っていたら、まだ残す */
+    fun isTooOld(now: Long = System.currentTimeMillis()): Boolean = now - at > KEEP_MS
+
+    companion object {
+        const val KEEP_MS = 30L * 24 * 60 * 60 * 1000
+    }
+}
+
+/**
  * SharedPreferences ベースの保存先。
  * 起動を速くするため、DataStore ではなく同期読み出しできる SharedPreferences を使う (値は少量)。
  */
@@ -97,8 +125,19 @@ class Prefs(context: Context, name: String = "giracle", private val cipher: Toke
             synchronized(tokenLock) { setTokenLocked(v) }
         }
 
+    /**
+     * 今のトークンが、通信の回数制限でサーバーに消された (D-186)。この後の 401 は、ほかの端末からの削除と同じ返事になるので、
+     * ここで覚えて見分ける。アプリを閉じている間をまたいでも分かるよう、端末に残す。別のトークンになったら忘れる
+     */
+    var rateLimited: Boolean
+        get() = sp.getBoolean(K_RATE_LIMITED, false)
+        private set(v) { if (v != rateLimited) sp.edit().putBoolean(K_RATE_LIMITED, v).apply() }
+
+    override fun onRateLimited(token: String) = synchronized(tokenLock) { if (token == tokenCache) rateLimited = true }
+
     private fun setTokenLocked(v: String?) {
         if (tokenLoaded && v == tokenCache) return
+        if (v != null) rateLimited = false
         tokenCache = v
         tokenLoaded = true
         val e = sp.edit()
@@ -154,12 +193,28 @@ class Prefs(context: Context, name: String = "giracle", private val cipher: Toke
         sp.edit().putString(K_SETTINGS, AppJson.encodeToString(ClientSettings.serializer(), next)).apply()
     }
 
-    fun clearSession() {
+    /** ログインが切れて残したものの持ち主 (D-186)。無ければ null */
+    val kept: KeptSession?
+        get() = sp.getString(K_KEPT, null)?.let { runCatching { AppJson.decodeFromString(KeptSession.serializer(), it) }.getOrNull() }
+
+    /**
+     * ログインを消す。[kept] を渡したら、残したものの持ち主として記録し、前回の場所も残す。
+     * 途中でアプリが終わっても「持ち主の分からない残りもの」ができないよう、1 度に書く
+     */
+    fun clearSession(kept: KeptSession? = null) {
         synchronized(tokenLock) {
             tokenCache = null
             tokenLoaded = true
         }
-        sp.edit().remove(K_TOKEN).remove(K_TOKEN_ENC).remove(K_USER).remove(K_LAST_CHANNEL).apply()
+        sp.edit().remove(K_TOKEN).remove(K_TOKEN_ENC).remove(K_USER).remove(K_RATE_LIMITED).apply {
+            if (kept == null) remove(K_KEPT).remove(K_LAST_CHANNEL)
+            else putString(K_KEPT, AppJson.encodeToString(KeptSession.serializer(), kept))
+        }.apply()
+    }
+
+    /** ログインできた。残したものの持ち主の記録は、ここで役目を終える ([restore] でなければ前回の場所も消す) */
+    fun startSession(userId: String, restore: Boolean) {
+        sp.edit().putString(K_USER, userId).remove(K_KEPT).apply { if (!restore) remove(K_LAST_CHANNEL) }.apply()
     }
 
     private companion object {
@@ -170,6 +225,8 @@ class Prefs(context: Context, name: String = "giracle", private val cipher: Toke
         const val K_TOKEN_ENC = "tokenEnc"
         const val K_USER = "userId"
         const val K_LAST_CHANNEL = "lastChannel"
+        const val K_RATE_LIMITED = "rateLimited"
+        const val K_KEPT = "keptSession"
         const val K_ORDER = "channelOrder"
         const val K_SETTINGS = "clientSettings"
         const val K_PUSH_ENDPOINT = "pushEndpoint"
