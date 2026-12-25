@@ -484,6 +484,8 @@ class AppGraph(context: Context) {
 
     /** ログインできた [userId] が、残したものの持ち主なら引き継ぎ、違えば捨ててから、画面をログイン済みにする (D-186) */
     private suspend fun takeOverKept(userId: String, server: okhttp3.HttpUrl) = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+        // 引き継ぐ前に書き終える (間でアプリが終わっても、次の起動で古いものを送らない)。違う人なら、この後で捨てる
+        if (prefs.kept?.userId == userId) outbox.holdOld()
         synchronized(endLock) {
             val k = prefs.kept
             val same = k != null && k.userId == userId && !k.isTooOld() && Endpoint.parse(k.serverUrl, k.direct)?.origin == server

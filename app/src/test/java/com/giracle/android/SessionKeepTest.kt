@@ -232,6 +232,25 @@ class SessionKeepTest {
         assertEquals(1, fake.sent.size)
     }
 
+    /** 1 日より前に書いたものは、入り直しても勝手に送らない。本人が選べば送れる */
+    @Test fun oldWaitingMessageIsNotSentByItself() {
+        val now = System.currentTimeMillis(); val hour = 3600_000L
+        end()
+        runBlocking {
+            graph.outbox.add(item("old").copy(error = null, createdAt = now - 25 * hour))
+            graph.outbox.add(item("new").copy(error = null, createdAt = now - 23 * hour))
+        }
+        login()
+        waitFor("新しいほうの送信") { fake.sent.size == 1 }
+        graph.flushOutbox(); Thread.sleep(300)
+        assertTrue("待ち-new" in fake.sent.single())
+        assertEquals(listOf("待ち-old" to Outbox.HELD_OLD), graph.outbox.items.value.map { it.text to it.error })
+        assertEquals(Outbox.HELD_OLD, restarted().outbox.items.value.single().error) // 端末にも書いてある
+        graph.flushOutbox("old")
+        waitFor("選んだものの送信") { graph.outbox.items.value.isEmpty() }
+        assertTrue("待ち-old" in fake.sent.last())
+    }
+
     @Test fun otherServerWithSameUserIdGetsNothing() {
         write(); end()
         val other = fake()

@@ -49,7 +49,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         // ログインの期限が切れていたら、書いた文を失わないよう送信待ちに入れる (D-186)
                         if (replyUser != null && graph.keepsReplyAfter(e)) {
                             graph.outbox.add(channelId, body, emptyList(), messageId, userId = replyUser)
-                            Notifier.postError(context, "返信はまだ送れていません", tag, "ログインが切れています。アプリを開いて入り直すと送ります")
+                            Notifier.postError(context, "返信はまだ送れていません", tag, "ログインが切れています。書いた文は残してあるので、アプリを開いて入り直してください")
                             return@launch
                         }
                         if (!Outbox.isNetworkFailure(e)) throw e

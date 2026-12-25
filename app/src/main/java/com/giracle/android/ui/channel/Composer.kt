@@ -807,6 +807,7 @@ private fun OutboxBar(channelId: String, onRestoreReply: (Message) -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text(
                         when {
+                            item.error == Outbox.HELD_OLD -> "まだ送っていません: ${item.error}"
                             item.error != null -> "送れませんでした: ${item.error}"
                             held == null -> "送信待ち"
                             held.attachments.any { it.waitingNetwork } -> "送信待ち (つながったら添付を送ります)"
