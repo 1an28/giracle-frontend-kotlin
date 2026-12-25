@@ -117,7 +117,7 @@ class NotifierAlertTest {
     @Test fun ringsAgainAfterDismissOrRead() {
         val t = "2026-12-01T00:00:0"
         assertTrue(post(notice("m1", t = "${t}1Z")))
-        Notifier.forgetChannel("ch1")
+        Notifier.forgetChannel(app, "ch1")
         assertTrue(post(notice("m2", t = "${t}2Z")))
         Notifier.cancelChannel(app, "ch1")
         assertTrue(post(notice("m3", t = "${t}3Z")))
@@ -150,7 +150,7 @@ class NotifierAlertTest {
         )
         val slow = launch(Dispatchers.Default) { Notifier.post(app, notice("m1", senderId = "slow-user")) }
         await { calls.get() == 1 }
-        Notifier.forgetChannel("ch1")
+        Notifier.forgetChannel(app, "ch1")
         Notifier.post(app, notice("m2"))
         assertEquals(listOf("本文 m1", "本文 m2"), texts())
         assertTrue(rings())

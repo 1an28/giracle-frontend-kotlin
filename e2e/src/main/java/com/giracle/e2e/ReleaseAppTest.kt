@@ -330,7 +330,7 @@ class ReleaseAppTest {
         val killed = runCatching { waitFor("背面のプロセスが終わる", 10_000) { shell("pidof $pkg").isBlank() } }.isSuccess
         Log.i(TAG, "プロセスを終わらせた: $killed")
         val pushText = "プッシュテスト @<${admin.userId}> $suffix"
-        bob.send(channelId, pushText)
+        bob.send(channelId, pushText, listOf(uploadPhoto()))
         device.openNotification()
         val pn = device.wait(Until.findObject(By.textContains("プッシュテスト")), 60_000)
         shot("push_notification")
@@ -340,6 +340,8 @@ class ReleaseAppTest {
             device.pressBack()
             fail("プッシュ通知が届かない (プロセスを終わらせた: $killed、今のプロセス: ${shell("pidof $pkg").trim()})")
         }
+        // プッシュで起きたプロセスが、文を出した後に写真を取り終えて差し替える (D-189)
+        assertPhotoInShade("push")
         device.pressBack()
     }
 
@@ -597,6 +599,60 @@ class ReleaseAppTest {
         downloaded(other).forEach { shell("rm -f $it") }
         assertTrue("開けるアプリが無いとき、保存されない", fallback)
         Log.i(TAG, "E2E-RESULT open_test=done api=$api")
+    }
+
+    /** 写真の発言は、通知に写真が出る (D-189)。アプリは背面で、常時接続で受ける (プッシュの道は releaseBuildWorksEndToEnd) */
+    @Test fun showsPhotoInNotification() {
+        freshLogin()
+        wait(res("home.settings"), 5_000, "設定ボタン").click()
+        wait(res("screen.settings"), 10_000, "設定画面")
+        wait(By.text("通知"), 5_000, "通知タブ").click()
+        val keep = res("settings.keep_connection")
+        findScrolling(keep, "常時接続の設定").let { it.checkableSelfOrChild() ?: it }.click()
+        waitFor("前面サービスが動く", 15_000) { shell("dumpsys activity services $pkg").contains("isForeground=true") }
+        device.pressHome()
+        SystemClock.sleep(3_000)
+        bob.send(channelId, "写真の通知 @<${admin.userId}> $suffix", listOf(uploadPhoto()))
+        device.openNotification()
+        wait(By.textContains("写真の通知"), 20_000, "写真の発言の通知")
+        assertPhotoInShade("ws")
+        device.pressBack()
+        assertAlive("写真の通知の後")
+    }
+
+    /** 通知欄で見分けられる、赤紫一色の写真を上げる */
+    private fun uploadPhoto(): String = bob.upload(
+        channelId, "notice-$suffix.png", "image/png",
+        java.io.ByteArrayOutputStream().also {
+            android.graphics.Bitmap.createBitmap(1200, 800, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.MAGENTA) }
+                .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray(),
+    )
+
+    /** 開いてある通知欄に [uploadPhoto] の写真が描かれるまで待つ。画面の赤紫の点の割合で見る */
+    private fun assertPhotoInShade(route: String) {
+        var share = 0.0
+        val t0 = SystemClock.uptimeMillis()
+        val ok = pollUntil(20_000) {
+            val b = instr.uiAutomation.takeScreenshot() ?: return@pollUntil false
+            val soft = b.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+            var hit = 0
+            var all = 0
+            for (y in 0 until soft.height step 8) for (x in 0 until soft.width step 8) {
+                val c = soft.getPixel(x, y)
+                all++
+                if (android.graphics.Color.red(c) > 200 && android.graphics.Color.blue(c) > 200 && android.graphics.Color.green(c) < 80) hit++
+            }
+            share = hit.toDouble() / all
+            share > 0.005
+        }
+        shot("notification_photo_$route")
+        Log.i(TAG, "E2E-RESULT notification_photo route=$route api=${android.os.Build.VERSION.SDK_INT} shown=$ok share=%.4f wait=${SystemClock.uptimeMillis() - t0}".format(share))
+        if (!ok) {
+            Log.w(TAG, "notifications:\n" + shell("dumpsys notification --noredact").lines().filter { pkg in it || "android.messages" in it || "uri" in it }.take(40).joinToString("\n"))
+            dumpUi("通知に写真が無い")
+            fail("通知に写真が出ない ($route)")
+        }
     }
 
     /** [action] をして、アプリが出した知らせ (トースト) の文字を返す。出なければ null */

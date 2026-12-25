@@ -5,7 +5,10 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
 import com.giracle.android.data.net.AppJson
 import com.giracle.android.data.net.TokenStore
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 
@@ -134,6 +137,11 @@ class Prefs(context: Context, name: String = "giracle", private val cipher: Toke
         private set(v) { if (v != rateLimited) sp.edit().putBoolean(K_RATE_LIMITED, v).apply() }
 
     override fun onRateLimited(token: String) = synchronized(tokenLock) { if (token == tokenCache) rateLimited = true }
+
+    private val _unauthorized = MutableSharedFlow<String>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    /** 401 で断られたトークン (D-190)。続けて来たら最後の 1 つだけ渡す */
+    val unauthorized: SharedFlow<String> = _unauthorized
+    override fun onUnauthorized(token: String) { _unauthorized.tryEmit(token) }
 
     private fun setTokenLocked(v: String?) {
         if (tokenLoaded && v == tokenCache) return

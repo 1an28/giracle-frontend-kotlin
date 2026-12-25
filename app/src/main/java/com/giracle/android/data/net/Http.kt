@@ -38,6 +38,9 @@ interface TokenStore {
 
     /** 通信の回数制限で断られた。サーバーはそのトークンを消すので、次からは 401 になる (D-186) */
     fun onRateLimited(token: String) {}
+
+    /** このトークンを付けた問い合わせが 401 で断られた。ログインが無効とは限らない (役割が足りないときもサーバーは 401 を返す。D-190) */
+    fun onUnauthorized(token: String) {}
 }
 
 /** すべてのリクエストに Cookie を付け、Set-Cookie で更新されたトークンを保存する */
@@ -50,6 +53,7 @@ class TokenInterceptor(private val store: TokenStore) : Interceptor {
         val res = chain.proceed(req)
         // 中継 (Cloudflare など) の 429 ではトークンは消えないので、サーバーの文かどうかも見る
         if (res.code == 429 && token != null && "Too Many Requests" == runCatching { res.peekBody(64).string().trim('"') }.getOrNull()) store.onRateLimited(token)
+        if (res.code == 401 && token != null) store.onUnauthorized(token)
         for (h in res.headers("Set-Cookie")) {
             if (!h.startsWith("token=")) continue
             val value = h.substringAfter("token=").substringBefore(';')
