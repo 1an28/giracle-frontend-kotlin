@@ -134,15 +134,72 @@ class AvatarFreshnessTest {
         val url = server.url("/api/user/banner/none").toString()
         val cache = FakeCache()
         server.enqueue(MockResponse.Builder().code(404).build())
-        val f = freshness(client(), cache)
+        val http = client()
+        val f = freshness(http, cache)
         f.check(url)
-        awaitRequests(1)
-        Thread.sleep(100)
+        assertEquals(404, load(http, f, url).first)
         repeat(5) { f.check(url) }
         Thread.sleep(100)
         assertEquals(1, server.requestCount)
         assertEquals(0, cache.evicted)
         assertEquals(0, f.versionOf(url))
+    }
+
+    /** Coil が手元に無い画像を取るときと同じ問い合わせ。番号と中身を返す */
+    private fun load(http: OkHttpClient, f: AvatarFreshness, url: String): Pair<Int, List<Byte>> =
+        http.newBuilder().addInterceptor(f.loads).build()
+            .newCall(okhttp3.Request.Builder().url(url).build()).execute().use { it.code to it.body.bytes().toList() }
+
+    /** 初めて出すアイコンは、表示のための 1 回だけ取る (D-201)。確かめが先でも後でも */
+    @Test fun firstShowFetchesOnce() {
+        val http = client(); val cache = FakeCache(); val f = freshness(http, cache)
+        repeat(20) { server.enqueue(icon(byteArrayOf(4))) }
+        repeat(10) { i ->
+            val url = server.url("/api/user/icon/n$i").toString()
+            f.check(url)
+            if (i % 2 == 0) Thread.sleep(30)
+            assertEquals(200, load(http, f, url).first)
+            cache.disk[url] = byteArrayOf(4)
+            f.check(url)
+        }
+        Thread.sleep(200)
+        assertEquals(10, server.requestCount)
+        // 期限を過ぎたら、手元のものを確かめる
+        clock = 1000
+        f.check(server.url("/api/user/icon/n0").toString())
+        awaitRequests(11)
+    }
+
+    /** Coil の手元から追い出されていて、OkHttp の控えには古いアイコンがある。控えではなくサーバーから取る */
+    @Test fun oldHttpCacheIsNotShownWhenCoilHasNone() {
+        val http = client(); val f = freshness(http, FakeCache())
+        val url = server.url("/api/user/icon/u5").toString()
+        server.enqueue(icon(byteArrayOf(1)))
+        http.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { it.body.bytes() }
+        server.enqueue(icon(byteArrayOf(2)))
+        f.check(url)
+        assertEquals(200 to listOf<Byte>(2), load(http, f, url))
+        assertEquals(2, server.requestCount)
+        // 取ったばかりなら、控えを使う
+        assertEquals(200 to listOf<Byte>(2), load(http, f, url))
+        assertEquals(2, server.requestCount)
+    }
+
+    /** 圏外なら控えにあるものを出し、つながったら確かめる */
+    @Test fun offlineUsesHttpCache() {
+        val http = client(); val cache = FakeCache(); val f = freshness(http, cache)
+        val url = server.url("/api/user/icon/u6").toString()
+        server.enqueue(icon(byteArrayOf(1)))
+        http.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { it.body.bytes() }
+        f.check(url)
+        val offline = http.newBuilder().addInterceptor(f.loads).addInterceptor { c ->
+            if (c.request().cacheControl.onlyIfCached) c.proceed(c.request()) else throw java.io.IOException("圏外")
+        }.build()
+        assertEquals(listOf<Byte>(1), offline.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { it.body.bytes() }.toList())
+        cache.disk[url] = byteArrayOf(1)
+        server.enqueue(icon(byteArrayOf(2)))
+        f.check(url)
+        awaitVersion(f, url, 1)
     }
 
     /** 前に表示した画像がサーバーから消えていたら (404)、手元の古い画像を捨てて読み込み直させる */

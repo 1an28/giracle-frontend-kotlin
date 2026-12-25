@@ -384,14 +384,37 @@ class ReleaseAppTest {
         // 一覧と受信箱に中身があるように、相手の投稿 (メンション付き) を置いておく
         bob.send(channelId, "アクセシビリティの確認 $suffix")
         bob.send(channelId, "メンション @<${admin.userId}> $suffix")
+        // 1 回の上限 (D-208)。過ぎたら残りの画面は開かずに飛ばし、数えられなかったと残す (ふだんは 45〜60 秒)
+        val deadline = SystemClock.uptimeMillis() + A11Y_SCAN_LIMIT_MS
         fun at(screen: String, go: () -> Unit) {
-            runCatching { go(); SystemClock.sleep(800); scan.scan(screen) }
+            runCatching {
+                check(SystemClock.uptimeMillis() < deadline) { "上限の ${A11Y_SCAN_LIMIT_MS / 1000} 秒を過ぎた" }
+                go(); SystemClock.sleep(800); scan.scan(screen)
+            }
                 .onFailure { Log.w(TAG, "E2E-RESULT a11y_skip variant=$variant screen=$screen error=${it.message?.take(120)?.visible()}") }
         }
         fun backTo(sel: BySelector, what: String) {
+            if (SystemClock.uptimeMillis() >= deadline) return
             hideKeyboard()
-            repeat(3) { if (device.findObject(sel) == null) device.pressBack() }
-            wait(sel, 10_000, what)
+            // 着いているのに押すとアプリを出てしまい、残りの画面が全部空振りする (D-208)。押した後は着くのを待ってから次を決める
+            clearNodeCache()
+            var there = device.findObject(sel) != null
+            repeat(3) {
+                if (there) return@repeat
+                if (device.currentPackageName != pkg) {
+                    Log.w(TAG, "E2E-RESULT a11y_relaunch variant=$variant to=$what front=${device.currentPackageName}")
+                    launch()
+                } else {
+                    device.pressBack()
+                }
+                val end = SystemClock.uptimeMillis() + 2_000
+                while (!there && SystemClock.uptimeMillis() < end) {
+                    clearNodeCache()
+                    there = device.findObject(sel) != null
+                    if (!there) SystemClock.sleep(100)
+                }
+            }
+            if (!there) wait(sel, 2_000, what)
         }
 
         shell("pm clear $pkg")
@@ -1524,6 +1547,14 @@ class ReleaseAppTest {
         }
     }
 
+    /**
+     * 画面の要素の控えを捨てる (D-208)。Compose は UiAutomator には画面の変化を知らせない (TalkBack などのサービスがあるときだけ知らせる) ので、
+     * 画面が変わっても古い控えが残り、出ている要素を「無い」と答えることがある。Android 13 以前には捨てる API が無い
+     */
+    private fun clearNodeCache() {
+        if (android.os.Build.VERSION.SDK_INT >= 34) instr.uiAutomation.clearCache()
+    }
+
     private fun res(tag: String): BySelector = By.res(tag)
 
     /** 自分が切り替えられる要素ならそれを、でなければ中の切り替えられる要素を返す (行全体が 1 つのスイッチの作り、D-143) */
@@ -1877,6 +1908,8 @@ class ReleaseAppTest {
 
     companion object {
         private const val TAG = "GiracleE2E"
+        /** accessibilityScan の 1 回の上限 (D-208)。4 回とも上限まで掛かっても、e2e の段の 20 分に収まる長さ */
+        private const val A11Y_SCAN_LIMIT_MS = 120_000L
         /** PERM-CLUE の印の通し番号 (同じ実行の中のテストをまたいで重ならないように) */
         private var permClueSeq = 0
         /** アプリの SendTrace のタグ (#70) */
