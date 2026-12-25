@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import com.giracle.android.data.model.Message
 import com.giracle.android.data.net.ApiException
 import com.giracle.android.data.net.AppJson
+import com.giracle.android.data.net.readable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -195,7 +196,7 @@ class Outbox(file: File) {
                 }
                 // サーバーに断られた (削除されたチャンネルなど)。自動では送り直さず、利用者に選んでもらう
                 Log.i(TAG, "rejected: ${item.localId} HTTP ${e.code}")
-                _items.update { l -> l.map { if (it.localId == item.localId) it.copy(error = e.body.take(200).ifBlank { "HTTP ${e.code}" }) else it } }
+                _items.update { l -> l.map { if (it.localId == item.localId) it.copy(error = e.readable()) else it } }
                 save()
             } catch (e: IOException) {
                 // まだつながらない。後の分も送れないので止める

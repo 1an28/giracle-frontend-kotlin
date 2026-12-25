@@ -36,8 +36,8 @@ import com.giracle.android.AppGraph
 import com.giracle.android.data.ChatStore
 import com.giracle.android.data.model.Role
 import com.giracle.android.data.model.User
-import com.giracle.android.data.net.ApiException
 import com.giracle.android.data.net.UploadFile
+import com.giracle.android.data.net.readable
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.time.Instant
@@ -216,19 +216,7 @@ fun humanSize(bytes: Long): String = when {
 
 // ---------- エラー表示 ----------
 
-fun Throwable.userMessage(): String = when (this) {
-    is ApiException -> when (code) {
-        401 -> "権限がないか、ログインが切れています ($body)"
-        404 -> "見つかりません ($body)"
-        413 -> "ファイルが大きすぎます"
-        429 -> "操作が多すぎます。少し待ってください"
-        else -> body.ifBlank { "エラー ($code)" }
-    }
-    is java.net.UnknownHostException -> "サーバーが見つかりません"
-    is java.net.ConnectException -> "サーバーに接続できません"
-    is java.net.SocketTimeoutException -> "通信がタイムアウトしました"
-    else -> message ?: toString()
-}
+fun Throwable.userMessage(): String = readable()
 
 fun Context.toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
