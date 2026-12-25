@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -1327,9 +1328,11 @@ class ChatStore(
                 inbox.update { l -> if (l.any { it.message.id == msg.id }) l else listOf(InboxItem(type = type, messageId = msg.id, message = msg, happendAt = msg.createdAt)) + l }
                 ensureUser(msg.userId)
                 if (prefs.settings.value.notifyInbox && msg.channelId !in mutedChannels.value && notificationConfig.value.let { it.enabled && it.mode != "off" }) {
-                    val name = users.value[msg.userId]?.displayName ?: "誰か"
-                    val title = if (type == "reply") "$name さんからの返信" else "$name さんからのメンション"
-                    _notices.tryEmit(InAppNotice(title, summaryOf(msg), msg.channelId, msg.id, sender = name, senderId = msg.userId, createdAt = msg.createdAt, forMe = true, photo = photoOf(msg)))
+                    notifyWithName(msg.userId) { known ->
+                        val name = known ?: "誰か"
+                        val title = if (type == "reply") "$name さんからの返信" else "$name さんからのメンション"
+                        InAppNotice(title, summaryOf(msg), msg.channelId, msg.id, sender = name, senderId = msg.userId, createdAt = msg.createdAt, forMe = true, photo = photoOf(msg))
+                    }
                 }
             }
             "inbox::Deleted" -> {
@@ -1416,13 +1419,32 @@ class ChatStore(
             val cfg = notificationConfig.value
             val wantsAll = cfg.mode == "all" || prefs.settings.value.notifyAll
             if (!m.isSystemMessage && cfg.enabled && cfg.mode != "off" && wantsAll && m.channelId !in mutedChannels.value) {
-                val known = users.value[m.userId]?.displayName
-                val name = known ?: "新着メッセージ"
-                val ch = channels.value.firstOrNull { it.id == m.channelId }?.name
-                _notices.tryEmit(InAppNotice(if (ch != null) "$name (#$ch)" else name, summaryOf(m), m.channelId, m.id, sender = known, senderId = m.userId, channelName = ch, createdAt = m.createdAt, photo = photoOf(m)))
+                notifyWithName(m.userId) { known ->
+                    val name = known ?: "新着メッセージ"
+                    val ch = channels.value.firstOrNull { it.id == m.channelId }?.name
+                    // 名前を待つ間に、そのチャンネルを開いていたら出さない
+                    if (currentChannelId == m.channelId && appInForeground) null
+                    else InAppNotice(if (ch != null) "$name (#$ch)" else name, summaryOf(m), m.channelId, m.id, sender = known, senderId = m.userId, channelName = ch, createdAt = m.createdAt, photo = photoOf(m))
+                }
             }
         }
     }
+
+    /**
+     * 送信者の名前を入れた知らせを出す。知っている人ならその場で出し、初めて見る人なら名前が取れるのを [noticeNameWaitMs] まで待つ (D-203)。
+     * 取れなければ、名前なし (null) で出す。先に [ensureUser] を呼んでおくこと
+     */
+    private fun notifyWithName(userId: String, make: (String?) -> InAppNotice?) {
+        val known = users.value[userId]
+        if (known != null) { make(known.displayName)?.let { _notices.tryEmit(it) }; return }
+        scope.launch {
+            val user = withTimeoutOrNull(noticeNameWaitMs) { users.first { userId in it }[userId] }
+            make(user?.displayName)?.let { _notices.emit(it) }
+        }
+    }
+
+    /** 知らせを、名前のために遅らせてよい時間。テストで縮めるために書き換えられる */
+    internal var noticeNameWaitMs = 2_000L
 
     /** 新着を履歴に入れる。最新側を表示していないチャンネルには入れない (間が抜けるため) */
     fun addMessage(m: Message) {
