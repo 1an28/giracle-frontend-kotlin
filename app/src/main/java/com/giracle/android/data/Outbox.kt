@@ -98,6 +98,19 @@ class Outbox(file: File) {
     suspend fun uploadFailed(localId: String, reason: String): Boolean =
         change(localId, { it.uploading > 0 }) { it.copy(error = reason) } != null
 
+    /** ログインが切れた (D-186)。待っている添付はメモリにしか無く、もう送れないので、本文だけを理由を付けて残す。保存は [saveNow] */
+    fun detachUploads() =
+        _items.update { l -> l.map { if (it.uploading > 0 && it.error == null) it.copy(error = SIGNED_OUT_ATTACHMENTS) else it } }
+
+    /**
+     * ログインが切れて、入り直した (D-186)。書いてから [HOLD_AFTER_MS] より経ったものは、自動では送らない。
+     * 何日も前の「今から行く」が、入り直したとたんに届かないよう、理由を付けて残し、送るかを本人に決めてもらう
+     */
+    suspend fun holdOld(now: Long = System.currentTimeMillis()) {
+        _items.update { l -> l.map { if (it.error == null && now - it.createdAt > HOLD_AFTER_MS) it.copy(error = HELD_OLD) else it } }
+        save()
+    }
+
     /** [ok] を満たす項目を書き換えて保存する。満たすものが無ければ null */
     private suspend fun change(localId: String, ok: (OutboxItem) -> Boolean, f: (OutboxItem) -> OutboxItem): OutboxItem? {
         var hit: OutboxItem? = null
@@ -232,6 +245,9 @@ class Outbox(file: File) {
     companion object {
         private const val TAG = "Outbox"
         const val LOST_ATTACHMENTS = "アプリが終了したため、添付が外れました"
+        const val SIGNED_OUT_ATTACHMENTS = "ログインが切れたため、添付が外れました"
+        const val HELD_OLD = "1 日より前に書いたものです"
+        const val HOLD_AFTER_MS = 24 * 60 * 60 * 1000L
         /** 端末とサーバーの時計のずれを見込む幅 */
         private const val CLOCK_SLACK_MS = 2 * 60 * 1000L
         private const val MAX_USED = 100

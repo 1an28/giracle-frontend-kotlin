@@ -151,6 +151,9 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
         // 共有から開かれたときは、送り先を選んでもらうためホームのままにする
         if (PendingShare.content != null) return@LaunchedEffect
         if (restoredNav) return@LaunchedEffect
+        // 通知から開いたところでログインが切れていたら、入り直した後にその発言を開く (D-186)
+        val kept = graph.takeOpenAfterSignIn()
+        if (kept != null && pendingOpen.value == null) { nav.openChannel(kept.first, kept.second); return@LaunchedEffect }
         graph.prefs.lastChannelId?.let { if (pendingOpen.value == null) { android.util.Log.i("GiracleNav", "前回のチャンネルを開く"); nav.openChannel(it) } }
     }
     // 共有を受け取ったら、送り先のチャンネルを選べるようホームに戻る (D-020)
@@ -165,6 +168,7 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
         if (pending != null) {
             android.util.Log.i("GiracleNav", "通知・ショートカットから開く")
             nav.openChannel(pending.first, pending.second)
+            graph.openedFrom = pending
             pendingOpen.value = null
         }
     }

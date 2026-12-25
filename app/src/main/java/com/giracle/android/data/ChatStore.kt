@@ -177,6 +177,11 @@ class ChatStore(
 
     /** セッションが無効になった (ログアウトさせる) */
     val sessionExpired = MutableStateFlow(false)
+    /** そのときのサーバーの返事 (理由の見分けに使う、D-186) */
+    @Volatile var sessionEndBody = ""
+        private set
+    /** ログインが切れて、書きかけのものを残して終えた (D-186)。送っている途中だったものも、消さずに残してよい */
+    @Volatile var endedKeeping = false
 
     private val histories = ConcurrentHashMap<String, MutableStateFlow<HistoryState>>()
     /**
@@ -461,7 +466,7 @@ class ChatStore(
         try {
             api.verifyToken()
         } catch (e: ApiException) {
-            if (e.isUnauthorized) sessionExpired.value = true
+            if (e.isUnauthorized) { sessionEndBody = e.body; sessionExpired.value = true }
         } catch (_: Exception) {
         }
     }
