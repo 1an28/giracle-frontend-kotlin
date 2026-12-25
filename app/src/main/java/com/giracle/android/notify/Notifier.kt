@@ -35,6 +35,7 @@ import com.giracle.android.MainActivity
 import com.giracle.android.R
 import com.giracle.android.data.InAppNotice
 import com.giracle.android.data.NoticePhoto
+import com.giracle.android.data.Revision
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
@@ -75,6 +76,12 @@ object Notifier {
             }
         }
         graph.scope.launch {
+            // 直した・消した発言の文を、通知に残さない (D-205)。つながっている間に知らせが届いたものだけ
+            graph.storeFlow.collectLatest { store ->
+                store.revisions.collect { r -> revise(context, r) }
+            }
+        }
+        graph.scope.launch {
             // アカウントが変わったら、前のアカウントのアイコンを使わない
             graph.storeFlow.collect { synchronized(icons) { icons.evictAll() } }
         }
@@ -89,7 +96,7 @@ object Notifier {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     /** チャンネルごとの、通知に出している最近のメッセージ (会話の形でまとめる。D-022) */
-    private class Line(val messageId: String?, val senderId: String?, val sender: String, val text: String, val time: Long, val isMe: Boolean = false, var forMe: Boolean = false) {
+    private class Line(val messageId: String?, val senderId: String?, val sender: String, var text: String, val time: Long, val isMe: Boolean = false, var forMe: Boolean = false) {
         var icon: IconCompat? = null
         /** 通知に載せたか。アイコンを待っている間は false */
         var posted = false
@@ -99,6 +106,8 @@ object Notifier {
         var photo: NoticePhoto? = null
         var photoUri: Uri? = null
         var photoJob: Job? = null
+        /** 発言が消された (D-205)。アイコンを待っている間に消されても、出さないため */
+        var deleted = false
     }
 
     /** 送信者のアイコン (丸く切り抜いたもの)。通知のたびに読み込まないよう覚えておく (#26) */
@@ -179,6 +188,8 @@ object Notifier {
             )
             return
         }
+        // 出すまでの間に消された発言は出さない (D-205)
+        if (ownReply == null && n.messageId != null && (context.applicationContext as GiracleApp).graph.store.isDeleted(n.messageId)) return
         // チャンネルごとに 1 つの通知にまとめ、会話の形 (MessagingStyle) で最近のメッセージを並べる。
         // 同じメッセージ (WebSocket とプッシュの両方から来た場合など) は 1 回だけ足す
         val line: Line
@@ -221,6 +232,7 @@ object Notifier {
             val lines = conversations[ch] ?: return
             // もう通知に載り、待つ間に消された (払った・読んだ)
             if (line.posted && line !in lines) return
+            if (line.deleted) return
             // 同じメッセージの、もう一方の知らせが先に鳴らした
             if (line.alerted) return
             val latest = lastNotices[ch] ?: n
@@ -243,6 +255,52 @@ object Notifier {
                 lastAlerts[ch] = LastAlert(any = now, forMe = if (line.forMe) now else lastAlerts[ch]?.forMe)
             }
         }
+    }
+
+    /**
+     * 直した・消した発言を、出してある通知に映し、鳴らさずに差し替える (D-205)。ほかの人の発言が残らなければ通知を消す。
+     * 通知が無い (払った・読んだ) ときや、文が変わらないときは何もしない
+     */
+    internal fun revise(context: Context, r: Revision): Unit = synchronized(conversations) {
+        val ch = r.channelId
+        val lines = conversations[ch] ?: return
+        val line = lines.firstOrNull { it.messageId == r.messageId } ?: return
+        val last = lastNotices[ch] ?: return
+        if (r.text != null) {
+            if (line.text == r.text) return
+            line.text = r.text
+            // 写真だけの発言に文が付いた
+            line.photo = line.photo?.copy(alone = false)
+            if (last.messageId == r.messageId) lastNotices[ch] = last.copy(body = r.text)
+        } else {
+            line.deleted = true
+            line.photoJob?.cancel()
+            lines.remove(line)
+            val rest = lines.lastOrNull { !it.isMe }
+            if (rest == null) {
+                // 載せた発言が無くても、自分の返信だけの会話は残さない
+                conversations.remove(ch)
+                if (ch in postedChannels(context)) NotificationManagerCompat.from(context).cancel(channelTag(ch), 0)
+                NoticePhotos.keepOnly(context, ch, emptySet())
+                lastNotices.remove(ch)
+                lastAlerts.remove(ch)
+                return
+            }
+            // 押したとき・ボタン・既読で消すときの元を、残った中で最後の発言にする。返信した会話は既読で消さない決まり (#38) を保つ
+            if (last.messageId == r.messageId) lastNotices[ch] = last.copy(
+                title = rest.sender, body = rest.text, messageId = rest.messageId, sender = rest.sender, senderId = rest.senderId,
+                createdAt = if (lines.last().isMe) null else java.time.Instant.ofEpochMilli(rest.time).toString(),
+                forMe = rest.forMe, photo = rest.photo,
+            )
+        }
+        if (ch !in postedChannels(context)) return
+        val n = lastNotices[ch] ?: return
+        val graph = (context.applicationContext as GiracleApp).graph
+        val name = n.channelName ?: graph.store.channels.value.firstOrNull { it.id == ch }?.name
+        // まだ載せていない発言 (アイコン待ち) は、待っている側が鳴らして出す
+        val shown = lines.filter { it.posted || it.isMe }
+        if (shown.isEmpty()) return
+        if (notify(context, channelTag(ch), channelBuilder(context, ch, n, shown, name).setOnlyAlertOnce(true))) markPosted(context, ch, shown)
     }
 
     /** 通知に載せた印を付け、もう載っていない発言の写真を消す。ロックの中で呼ぶ */

@@ -194,6 +194,30 @@ class KeepScreenStateTest {
     private fun arrive(vararg i: Int) = rule.runOnIdle { i.forEach { stored = stored + msg(it); store.addMessage(msg(it)) } }
     private fun latest() = rule.onAllNodesWithTag(TestTags.CHANNEL_JUMP_LATEST).fetchSemanticsNodes().singleOrNull()?.config?.getOrNull(SemanticsProperties.ContentDescription)?.joinToString(" ")
 
+    private fun ws(json: String) = kotlinx.coroutines.runBlocking {
+        store.handle(com.giracle.android.data.net.AppJson.decodeFromString(com.giracle.android.data.model.WsFrame.serializer(), json)); settle()
+    }
+    /** 画面にある文のうち、[word] を含むもの (続く数字は見ない) の数 */
+    private fun count(word: String) = rule.onAllNodes(androidx.compose.ui.test.SemanticsMatcher("$word を含む") { n ->
+        n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { Regex(Regex.escape(word) + "(?!\\d)").containsMatchIn(it.text) }
+    }, useUnmergedTree = true).fetchSemanticsNodes().size
+
+    /** 引用元を直す・消すと、開いたままの引用も変わる。手元の履歴に無い遠い発言 (m10) でも、開き直しても同じ (D-205) */
+    @Test fun quoteFollowsEditAndDelete() {
+        quotes = mapOf(118 to 10, 117 to 115)
+        start(); openC0()
+        assertEquals(1 to 2, count("発言 10") to count("発言 115"))
+        for (n in listOf(10, 115)) ws("""{"signal":"message::UpdateMessage","data":{"id":"m$n","channelId":"c0","userId":"u2","content":"直した $n","isEdited":true,"createdAt":"${at(n)}"}}""")
+        assertEquals("元の文は残らない", 0 to 0, count("発言 10") to count("発言 115"))
+        assertEquals(1 to 2, count("直した 10") to count("直した 115"))
+        stored = stored.filterNot { it.id == "m10" || it.id == "m115" }
+        for (n in listOf(10, 115)) ws("""{"signal":"message::MessageDeleted","data":{"messageId":"m$n","channelId":"c0"}}""")
+        assertEquals(0 to 0, count("直した 10") to count("直した 115"))
+        assertEquals(2, count("(読み込み中または削除されたメッセージ)"))
+        back(); openC0()
+        assertEquals(0 to 0, count("直した 10") to count("直した 115"))
+    }
+
     @Test fun homeKeepsPlace() {
         start()
         rule.onNode(androidx.compose.ui.test.hasScrollToNodeAction()).performScrollToNode(hasTestTag(TestTags.homeChannel("c35"))); settle()
