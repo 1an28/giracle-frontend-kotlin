@@ -90,7 +90,7 @@ fun LoginScreen() {
                 server = graph.probeServer()
             } catch (e: Exception) {
                 server = null
-                error = e.userMessage()
+                error = if (e.isLimited) LIMITED_MESSAGE else e.userMessage()
             } finally { busy = false }
         }
     }
@@ -158,7 +158,7 @@ fun LoginScreen() {
                                     if (tab == 0) graph.signIn(username.trim(), password)
                                     else graph.signUp(username.trim(), password, invite.trim().takeIf { needInvite })
                                 } catch (e: Exception) {
-                                    error = if (e is com.giracle.android.data.net.ApiException && e.code == 429) LIMITED_MESSAGE else e.userMessage()
+                                    error = if (e.isLimited) LIMITED_MESSAGE else e.userMessage()
                                 } finally { busy = false }
                             }
                         },
@@ -172,6 +172,8 @@ fun LoginScreen() {
         }
     }
 }
+
+private val Exception.isLimited get() = this is com.giracle.android.data.net.ApiException && code == 429
 
 /** 一時的なものか、回線が登録されて解除が要るものかは、サーバーの返事では見分けられない (D-194) */
 private const val LIMITED_MESSAGE = "この回線からの通信が多すぎるとして、サーバーに断られました。1 分ほど待って、もう一度試してください。" +

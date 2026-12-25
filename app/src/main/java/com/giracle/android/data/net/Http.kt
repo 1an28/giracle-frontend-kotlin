@@ -49,6 +49,8 @@ interface TokenStore {
     fun isDead(token: String?): Boolean = false
 }
 
+private val Request.isSignIn get() = url.encodedPath.endsWith("/user/sign-in")
+
 /** ログインが無効になった理由を聞く問い合わせの印。止めている間も通す ([TokenInterceptor]) */
 object SessionProbe
 
@@ -62,7 +64,7 @@ object SessionProbe
 class TokenInterceptor(private val store: TokenStore, private val budget: RequestBudget) : Interceptor {
     /** 401 `Invalid token` で断られたトークン。確かめ (`verify-token`) が済むまで、ほかを送らない */
     @Volatile private var suspended: String? = null
-    private var suspendedAt = 0L
+    @Volatile private var suspendedAt = 0L
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
@@ -71,26 +73,34 @@ class TokenInterceptor(private val store: TokenStore, private val budget: Reques
         val ws = original.header("Upgrade") != null
         val kind = original.tag(RequestBudget.Kind::class.java)
             ?: if (original.method == "GET" && !verify) RequestBudget.Kind.Read else RequestBudget.Kind.Write
+        val asksSession = verify || original.tag(SessionProbe::class.java) != null
         while (true) {
             val token = store.token
             // ログインしていないときの画像は、断られて未ログインの回数に数えられるだけなので送らない
             if (token == null && kind.low) return refused(original)
             if (token != null && store.isDead(token)) return refused(original).also { store.onUnauthorized(token) }
-            if (token != null && !verify && original.tag(SessionProbe::class.java) == null && isSuspended(token)) return refused(original)
-            val entry = budget.tryEnter(token, kind, force = ws || verify || path.endsWith("/user/sign-in")) ?: run {
+            val stopped = { token != null && (store.isDead(token) || !asksSession && isSuspended(token)) }
+            if (stopped()) return refused(original)
+            val entry = budget.tryEnter(token, kind, force = ws || verify || original.isSignIn) ?: run {
                 // 控えにあるものは、待たずに出せる
                 if (kind.low && !original.cacheControl.noCache) {
                     val cached = chain.proceed(original.newBuilder().cacheControl(CacheControl.Builder().onlyIfCached().build()).build())
                     if (cached.code != 504) return cached
                     cached.close()
                 }
-                budget.enter(token, kind) { !chain.call().isCanceled() && store.token == token && !store.isDead(token) && !(token != null && suspended == token) }
+                budget.enter(token, kind) { !chain.call().isCanceled() && store.token == token && !stopped() }
             }
             if (entry == null) {
                 if (chain.call().isCanceled()) throw IOException("Canceled")
                 continue // 待つ間に、ログインが替わった・無効になった
             }
-            return send(chain, original, token, entry, verify, ws)
+            // 枠が空いたのは、前のものが断られて無効と分かったためかもしれない
+            if (stopped()) {
+                entry.close()
+                continue
+            }
+            // 応答を見て、無効なら印を付けてから、次に枠を渡す (断られた後に続けて送らない)
+            return try { send(chain, original, token, entry, verify, ws) } finally { entry.close() }
         }
     }
 
@@ -103,7 +113,9 @@ class TokenInterceptor(private val store: TokenStore, private val budget: Reques
         } catch (e: Throwable) {
             if (verify) suspended = null
             throw e
-        } finally { entry.close() }
+        }
+        // ログインできた。新しいトークンなので、止めていたものを通す
+        if (res.isSuccessful && original.isSignIn) suspended = null
         if (token == null) return res
         // 中継 (Cloudflare など) の 429 ではトークンは消えないので、サーバーの文かどうかも見る
         if (res.code == 429 && res.says("Too Many Requests")) {
@@ -118,17 +130,10 @@ class TokenInterceptor(private val store: TokenStore, private val budget: Reques
         return res
     }
 
-    private fun suspend(token: String): Unit = synchronized(this) { suspendedAt = System.nanoTime(); suspended = token }
+    private fun suspend(token: String) { suspendedAt = System.nanoTime(); suspended = token }
 
-    /** 確かめが来ないまま (背面にいるなど) 時間がたったら、1 件だけ通して、まだ無効かを見る */
-    private fun isSuspended(token: String): Boolean {
-        if (suspended != token) return false
-        synchronized(this) {
-            if (System.nanoTime() - suspendedAt < SUSPEND_NS) return true
-            suspendedAt = System.nanoTime()
-            return false
-        }
-    }
+    /** 確かめが来ないまま (背面にいるなど) 時間がたったら、止めるのをやめて、まだ無効かを見る。無効ならまた止まる */
+    private fun isSuspended(token: String): Boolean = suspended == token && System.nanoTime() - suspendedAt < SUSPEND_NS
 
     private fun Response.says(text: String) = text == runCatching { peekBody(64).string().trim('"') }.getOrNull()
 
@@ -155,7 +160,7 @@ private object SendCounter : Interceptor {
 class TokenReceiver(private val store: TokenStore) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val res = chain.proceed(chain.request())
-        if (chain.request().url.encodedPath.endsWith("/user/sign-in")) {
+        if (chain.request().isSignIn) {
             res.headers("Set-Cookie").firstOrNull { it.startsWith("token=") }
                 ?.substringAfter("token=")?.substringBefore(';')?.takeIf { it.isNotEmpty() }?.let { store.token = it }
         }

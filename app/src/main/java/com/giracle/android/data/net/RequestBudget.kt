@@ -157,7 +157,8 @@ class RequestBudget(private val memory: Memory? = null, private val now: () -> L
  * 画像は回数制限の手前で待たせるので、列が同じだと、送信などが後ろに並んでしまう (D-194)
  */
 fun imageHttp(http: OkHttpClient): OkHttpClient = http.newBuilder()
-    .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = RequestBudget.MAX_IMAGE_REQUESTS })
+    // 同時に通信する数は RequestBudget が抑える。待つものが列をふさいで、控えにある画像まで待たせないよう、列は広く取る
+    .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = maxRequests })
     .apply {
         interceptors().add(0) { chain ->
             val r = chain.request()

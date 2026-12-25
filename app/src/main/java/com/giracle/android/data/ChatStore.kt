@@ -466,12 +466,15 @@ class ChatStore(
         if (shouldConnect()) ws.start()
     }
 
+    /** ログインが無効だと分かった。[body] はサーバーの返事 */
+    internal fun expire(body: String = "") { sessionEndBody = body; sessionExpired.value = true }
+
     /** WS エラー時と、使っている途中の問い合わせが 401 のとき (D-190)、トークンが本当に無効か確かめる */
     internal suspend fun checkSession() {
         try {
             api.verifyToken()
         } catch (e: ApiException) {
-            if (e.isUnauthorized) { sessionEndBody = e.body; sessionExpired.value = true }
+            if (e.isUnauthorized) expire(e.body)
         } catch (_: Exception) {
         }
     }

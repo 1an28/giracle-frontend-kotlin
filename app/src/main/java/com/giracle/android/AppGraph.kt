@@ -241,7 +241,7 @@ class AppGraph(context: Context) {
         if (_phase.value !is AppPhase.SignedIn || token != prefs.token || s.sessionExpired.value) return
         if (!inForeground) unchecked401 = token
         // 回数制限で消されたと分かっているので、確かめない (聞くほど、未ログインの回数に数えられる。D-194)
-        else if (prefs.isDead(token)) { s.sessionEndBody = ""; s.sessionExpired.value = true }
+        else if (prefs.isDead(token)) s.expire()
         else s.checkSession()
     }
 
@@ -274,6 +274,7 @@ class AppGraph(context: Context) {
 
     fun setServer(url: String, direct: Boolean): Boolean {
         val ep = Endpoint.parse(url, direct) ?: return false
+        if (ep.origin != endpoint.origin) requestBudget.onServerChanged()
         endpoint = ep
         api.endpoint = ep
         prefs.serverUrl = url.trim()
