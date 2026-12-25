@@ -383,7 +383,7 @@ echo "::group::極端に遅い回線での読み込み (slow_load)"
 grep -oE "E2E-RESULT ux net=very_slow .*|E2E-RESULT slow_load.*" "$OUT/logcat.txt" | sed "s/E2E-RESULT //"
 # 手がかり: その間のリアルタイム接続と再同期の記録 (接続の知らせが出続けた理由を読むため)
 sed -n '/E2E-LOG start=vslow/,/E2E-LOG end=vslow/p' "$OUT/logcat.txt" | grep -E " (GiracleWs|GiracleSync|GiracleNav) *: |GiracleE2E: 待つ|ActivityManager: Start proc [0-9]+:$APP_PKG" | tail -n 80
-echo "--- HTTP の 1 件ごと (GiracleNet、D-094。ms: 送り始めてから / wait: 送るまでに待った時間 / queued: そのうち同時の上限で並んだ時間 (D-099) / connect: 接続を作った時間)"
+echo "--- HTTP の 1 件ごと (GiracleNet、D-094。ms: 送り始めてから / wait: 送るまでに待った時間 / queued: そのうち同時の上限で並んだ時間 (D-099。アプリの中で待たせた分は net held の行、D-194) / connect: 接続を作った時間)"
 sed -n '/E2E-LOG start=vslow/,/E2E-LOG end=vslow/p' "$OUT/logcat.txt" | grep -E " GiracleNet *: " | sed -E 's/^([0-9-]+ [0-9:.]+) +[0-9]+ +[0-9]+ [A-Z] GiracleNet *: /\1 /' | tail -n 300
 echo "::endgroup::"
 # リアルタイム接続が断られていたら、測った値は WebSocket 無しのもの (Origin が CORS_ORIGIN に無いなど。local-server の ORIGIN を見る)
@@ -405,6 +405,10 @@ for v in $A11Y_VARIANTS; do
   echo "--- 問題 (種類 確認 結果の番号 要素。画面をまたいで同じものは 1 つにまとめ、出た回数を前に付ける)"
   grep -oE "E2E-RESULT a11y_issue variant=$v .*" "$OUT/logcat.txt" | sed -E 's/.*a11y_issue variant=[^ ]+ screen=[^ ]+ //; s/ bounds=[^ ]+//' | sort | uniq -c | sort -rn | head -n 200
   echo "::endgroup::"
+  skipped=$(grep -c "E2E-RESULT a11y_skip variant=$v " "$OUT/logcat.txt" || true)
+  if [ "$skipped" -gt 0 ]; then
+    echo "::warning::アクセシビリティの確認 ($v) で、開けずに数えられなかった画面が $skipped 個ある (D-208): $(grep -oE "E2E-RESULT a11y_skip variant=$v .*" "$OUT/logcat.txt" | grep -oE 'screen=[^ ]+' | cut -d= -f2 | tr '\n' ' ')"
+  fi
   if ! grep -q "E2E-RESULT a11y_test=done variant=$v " "$OUT/logcat.txt"; then
     echo "::warning::アクセシビリティの確認 (accessibilityScan、D-143、$v) が最後まで動いていない。instrument-a11y-$v.txt の終わり:"
     tail -n 30 "$OUT/instrument-a11y-$v.txt"
