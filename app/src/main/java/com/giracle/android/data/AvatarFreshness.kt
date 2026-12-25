@@ -1,5 +1,6 @@
 package com.giracle.android.data
 
+import com.giracle.android.data.net.RequestBudget
 import com.giracle.android.data.net.await
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,8 +12,10 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -25,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * ここでは、表示されたアイコンを [ttlMillis] に 1 回まで (アプリのプロセスが起きた直後は必ず 1 回) 裏でサーバーに取りに行き、
  * 手元の画像と中身が違えば手元の画像を捨てて [versionOf] を進める。[versionOf] を見ている表示は読み込み直す。
+ * 手元に画像が無ければ、表示のための読み込みがサーバーから取るので、裏では取りに行かない ([loads]、D-201)。
  * 圏外などで取りに行けなかったときは何もしない (古いアイコンを出したままにする。頭文字に戻さない)。
  */
 class AvatarFreshness(
@@ -46,6 +50,8 @@ class AvatarFreshness(
 
     /** URL → 最後にサーバーへ確かめに行った時刻 */
     private val checkedAt = ConcurrentHashMap<String, Long>()
+    /** URL → 最後にサーバーから中身を受け取った時刻 (確かめでも、表示のための読み込みでも) */
+    private val confirmedAt = ConcurrentHashMap<String, Long>()
     private val versions = MutableStateFlow<Map<String, Int>>(emptyMap())
     /**
      * 一度に取りに行く数を抑える。OkHttp の同じサーバーへの同時接続は既定で 5 つで、履歴・API・画像と共有している。
@@ -69,12 +75,46 @@ class AvatarFreshness(
             if (last != null && t - last < ttlMillis) return
         }
         checkedAt[url] = t
-        scope.launch { gate.withPermit { refresh(url) } }
+        scope.launch { gate.withPermit { refresh(url, force) } }
     }
 
-    private suspend fun refresh(url: String) {
+    private fun isConfirmed(url: String) = confirmedAt[url].let { it != null && now() - it < ttlMillis }
+
+    private fun confirm(url: String) {
+        val t = now()
+        confirmedAt[url] = t
+        checkedAt[url] = t
+    }
+
+    /**
+     * 表示のための読み込み (Coil) に挟む。Coil の手元に無い画像を取るとき、OkHttp の控え (1 日もつ) ではなくサーバーから取り、
+     * 確かめたことにする (D-201)。確かめたばかりなら控えを使う (替わったと分かって読み込み直すとき)。圏外なら控えを使う
+     */
+    val loads = Interceptor { chain ->
+        val req = chain.request()
+        val url = req.url.toString()
+        if (!checkedAt.containsKey(url) || isConfirmed(url)) return@Interceptor chain.proceed(req)
+        val res = try {
+            chain.proceed(req.newBuilder().cacheControl(CacheControl.FORCE_NETWORK).build())
+        } catch (e: IOException) {
+            // 次の表示で確かめる
+            checkedAt.remove(url)
+            if (chain.call().isCanceled()) throw e
+            val kept = chain.proceed(req.newBuilder().cacheControl(CacheControl.FORCE_CACHE).build())
+            if (kept.isSuccessful) return@Interceptor kept
+            kept.close()
+            throw e
+        }
+        if (res.isSuccessful || res.code == 404) confirm(url) else checkedAt.remove(url)
+        res
+    }
+
+    private suspend fun refresh(url: String, force: Boolean) {
+        // 手元に無ければ、表示のための読み込みが取る。順番を待つ間にそれが済んでいれば、もう新しい
+        if (!force && (isConfirmed(url) || withContext(Dispatchers.IO) { !cache.inMemory(url) && cache.diskBytes(url) == null })) return
         // OkHttp の HTTP キャッシュにも 1 日分 (immutable) 残るので、必ずサーバーに確かめる
-        val req = Request.Builder().url(url).cacheControl(CacheControl.FORCE_NETWORK).build()
+        val req = Request.Builder().url(url).cacheControl(CacheControl.FORCE_NETWORK)
+            .tag(RequestBudget.Kind::class.java, RequestBudget.Kind.Check).build()
         val fresh = runCatching {
             http.newCall(req).await().use { res ->
                 // バナーを置いていない人は 404。「画像が無い」と分かったので、期限まで確かめ直さない
@@ -90,6 +130,7 @@ class AvatarFreshness(
             checkedAt.remove(url)
             return
         }
+        confirm(url)
         val changed = withContext(Dispatchers.IO) {
             val old = cache.diskBytes(url)
             when {

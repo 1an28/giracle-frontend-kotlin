@@ -345,6 +345,24 @@ class KeepScreenStateTest {
         assertFalse(exists(TestTags.CHANNEL_JUMP_BACK))
     }
 
+    /** 引用で跳んだ先を読んでいる間につなぎ直しても、跳んだ先に留まり、「元の位置へ」で戻れる (D-196) */
+    @Test fun jumpBackSurvivesResync() {
+        quotes = mapOf(80 to 10)
+        start()
+        openC0(); scrollTo("m80")
+        val before = shown()
+        rule.onNode(androidx.compose.ui.test.hasText("発言 10", substring = true) and androidx.compose.ui.test.hasClickAction()).performClick()
+        waitFor("引用の先") { "m10" in shown() }; repeat(3) { settle() }
+        val there = shown()
+        kotlinx.coroutines.runBlocking { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { store.resync() } }
+        repeat(3) { settle() }
+        assertEquals(there, shown())
+        click(TestTags.CHANNEL_JUMP_BACK); repeat(3) { settle() }
+        assertEquals(before, shown())
+        assertFalse(exists(TestTags.CHANNEL_JUMP_BACK))
+        assertEquals(at(119), store.readTimes.value["c0"])
+    }
+
     /** 離れている間につなぎ直して、読んでいた範囲が手元から消えても、取り直して同じ所へ戻る */
     @Test fun returnsAfterResync() {
         start()

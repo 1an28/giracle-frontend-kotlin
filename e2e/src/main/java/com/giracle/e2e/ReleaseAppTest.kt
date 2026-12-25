@@ -384,14 +384,37 @@ class ReleaseAppTest {
         // 一覧と受信箱に中身があるように、相手の投稿 (メンション付き) を置いておく
         bob.send(channelId, "アクセシビリティの確認 $suffix")
         bob.send(channelId, "メンション @<${admin.userId}> $suffix")
+        // 1 回の上限 (D-208)。過ぎたら残りの画面は開かずに飛ばし、数えられなかったと残す (ふだんは 45〜60 秒)
+        val deadline = SystemClock.uptimeMillis() + A11Y_SCAN_LIMIT_MS
         fun at(screen: String, go: () -> Unit) {
-            runCatching { go(); SystemClock.sleep(800); scan.scan(screen) }
+            runCatching {
+                check(SystemClock.uptimeMillis() < deadline) { "上限の ${A11Y_SCAN_LIMIT_MS / 1000} 秒を過ぎた" }
+                go(); SystemClock.sleep(800); scan.scan(screen)
+            }
                 .onFailure { Log.w(TAG, "E2E-RESULT a11y_skip variant=$variant screen=$screen error=${it.message?.take(120)?.visible()}") }
         }
         fun backTo(sel: BySelector, what: String) {
+            if (SystemClock.uptimeMillis() >= deadline) return
             hideKeyboard()
-            repeat(3) { if (device.findObject(sel) == null) device.pressBack() }
-            wait(sel, 10_000, what)
+            // 着いているのに押すとアプリを出てしまい、残りの画面が全部空振りする (D-208)。押した後は着くのを待ってから次を決める
+            clearNodeCache()
+            var there = device.findObject(sel) != null
+            repeat(3) {
+                if (there) return@repeat
+                if (device.currentPackageName != pkg) {
+                    Log.w(TAG, "E2E-RESULT a11y_relaunch variant=$variant to=$what front=${device.currentPackageName}")
+                    launch()
+                } else {
+                    device.pressBack()
+                }
+                val end = SystemClock.uptimeMillis() + 2_000
+                while (!there && SystemClock.uptimeMillis() < end) {
+                    clearNodeCache()
+                    there = device.findObject(sel) != null
+                    if (!there) SystemClock.sleep(100)
+                }
+            }
+            if (!there) wait(sel, 2_000, what)
         }
 
         shell("pm clear $pkg")
@@ -644,7 +667,8 @@ class ReleaseAppTest {
                 if (android.graphics.Color.red(c) > 200 && android.graphics.Color.blue(c) > 200 && android.graphics.Color.green(c) < 80) hit++
             }
             share = hit.toDouble() / all
-            share > 0.005
+            // 通知が開いた形なら写真は大きく出る (約 0.11)。畳んだ形では右端に小さく出る (約 0.004)。どちらで出るかは Android が決める
+            share > 0.002
         }
         shot("notification_photo_$route")
         Log.i(TAG, "E2E-RESULT notification_photo route=$route api=${android.os.Build.VERSION.SDK_INT} shown=$ok share=%.4f wait=${SystemClock.uptimeMillis() - t0}".format(share))
@@ -1076,6 +1100,33 @@ class ReleaseAppTest {
         wait(By.textContains(offline), 15_000, "送信待ちだったメッセージの表示")
         shot("outbox_sent")
         assertAlive("送信待ちを送った後")
+
+        // 4. 送信待ちのままアプリを離れ、プロセスも終わった。電波が戻ったら、アプリを開かなくても OS が起こして送る (D-202)
+        val closed = "閉じたまま送信 $suffix"
+        shell("cmd connectivity airplane-mode enable")
+        try {
+            SystemClock.sleep(3_000)
+            wait(res("composer.input"), 10_000, "入力欄 (2 回目)").apply { click(); text = closed }
+            waitSendButtonSettled("送信ボタン (2 回目)").click()
+            wait(res("composer.outbox"), 30_000, "送信待ちの表示 (2 回目)")
+            device.pressHome()
+            SystemClock.sleep(3_000)
+            shell("am kill $pkg")
+            val killed = pollUntil(10_000) { shell("pidof $pkg").isBlank() }
+            Log.i(TAG, "プロセスを終わらせた: $killed")
+            assertTrue("電波が無いのにサーバーに届いている (2 回目)", admin.recentTexts(channelId).none { it == closed })
+        } finally {
+            shell("cmd connectivity airplane-mode disable")
+        }
+        val closedAt = SystemClock.uptimeMillis()
+        val delivered = pollUntil(180_000) { admin.recentTexts(channelId).contains(closed) }
+        Log.i(TAG, "E2E-RESULT outbox_closed_app delivered=$delivered ms=${SystemClock.uptimeMillis() - closedAt}")
+        if (!delivered) {
+            Log.w(TAG, "jobs:\n" + shell("dumpsys jobscheduler $pkg").lines().take(120).joinToString("\n"))
+            fail("アプリを閉じたままだと、電波が戻っても送信待ちが送られない")
+        }
+        SystemClock.sleep(3_000)
+        assertTrue("閉じたまま送ったものが 1 件でない", admin.recentTexts(channelId).count { it == closed } == 1)
         // e2e-run.sh が、飛ばされずに最後まで動いたことをこの印で確かめる
         Log.i(TAG, "E2E-RESULT lan_test=done sdk=${android.os.Build.VERSION.SDK_INT}")
     }
@@ -1496,6 +1547,14 @@ class ReleaseAppTest {
         }
     }
 
+    /**
+     * 画面の要素の控えを捨てる (D-208)。Compose は UiAutomator には画面の変化を知らせない (TalkBack などのサービスがあるときだけ知らせる) ので、
+     * 画面が変わっても古い控えが残り、出ている要素を「無い」と答えることがある。Android 13 以前には捨てる API が無い
+     */
+    private fun clearNodeCache() {
+        if (android.os.Build.VERSION.SDK_INT >= 34) instr.uiAutomation.clearCache()
+    }
+
     private fun res(tag: String): BySelector = By.res(tag)
 
     /** 自分が切り替えられる要素ならそれを、でなければ中の切り替えられる要素を返す (行全体が 1 つのスイッチの作り、D-143) */
@@ -1849,6 +1908,8 @@ class ReleaseAppTest {
 
     companion object {
         private const val TAG = "GiracleE2E"
+        /** accessibilityScan の 1 回の上限 (D-208)。4 回とも上限まで掛かっても、e2e の段の 20 分に収まる長さ */
+        private const val A11Y_SCAN_LIMIT_MS = 120_000L
         /** PERM-CLUE の印の通し番号 (同じ実行の中のテストをまたいで重ならないように) */
         private var permClueSeq = 0
         /** アプリの SendTrace のタグ (#70) */

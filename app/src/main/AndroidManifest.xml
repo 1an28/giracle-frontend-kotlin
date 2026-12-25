@@ -98,6 +98,12 @@
             android:name=".notify.NotificationActionReceiver"
             android:exported="false" />
 
+        <!-- つながったら送信待ちを送る (D-202)。起こすのは OS だけ -->
+        <service
+            android:name=".notify.OutboxJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- 設定で「バックグラウンドでも接続を保つ」を ON にしたときだけ動く -->
         <service
             android:name=".notify.ConnectionService"

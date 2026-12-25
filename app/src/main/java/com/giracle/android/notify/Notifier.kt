@@ -1,5 +1,7 @@
 package com.giracle.android.notify
 
+import coil3.network.httpHeaders
+import com.giracle.android.data.net.urgentImageHeaders
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -33,7 +35,9 @@ import com.giracle.android.AppGraph
 import com.giracle.android.GiracleApp
 import com.giracle.android.MainActivity
 import com.giracle.android.R
+import com.giracle.android.data.ChatStore
 import com.giracle.android.data.InAppNotice
+import com.giracle.android.data.OutboxItem
 import com.giracle.android.data.NoticePhoto
 import com.giracle.android.data.Revision
 import kotlinx.coroutines.Dispatchers
@@ -96,7 +100,7 @@ object Notifier {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     /** チャンネルごとの、通知に出している最近のメッセージ (会話の形でまとめる。D-022) */
-    private class Line(val messageId: String?, val senderId: String?, val sender: String, var text: String, val time: Long, val isMe: Boolean = false, var forMe: Boolean = false) {
+    private class Line(val messageId: String?, var senderId: String?, val sender: String, var text: String, var time: Long, val isMe: Boolean = false, var forMe: Boolean = false) {
         var icon: IconCompat? = null
         /** 通知に載せたか。アイコンを待っている間は false */
         var posted = false
@@ -124,7 +128,7 @@ object Notifier {
         val key = "$userId#${graph.avatars.versionOf(url)}"
         synchronized(icons) { icons.get(key) }?.let { return it }
         val bmp = withTimeoutOrNull(ICON_TIMEOUT_MS) {
-            val req = ImageRequest.Builder(context).data(url).size(ICON_PX).allowHardware(false).build()
+            val req = ImageRequest.Builder(context).data(url).size(ICON_PX).httpHeaders(urgentImageHeaders).allowHardware(false).build()
             (SingletonImageLoader.get(context).execute(req) as? SuccessResult)?.image?.toBitmap()
         } ?: return null
         val icon = IconCompat.createWithBitmap(circle(bmp))
@@ -301,6 +305,47 @@ object Notifier {
         val shown = lines.filter { it.posted || it.isMe }
         if (shown.isEmpty()) return
         if (notify(context, channelTag(ch), channelBuilder(context, ch, n, shown, name).setOnlyAlertOnce(true))) markPosted(context, ch, shown)
+    }
+
+    /**
+     * 出してある通知に、後から分かったもの (送信者のアイコン・送信時刻・チャンネル名・文・写真) を足し、鳴らさずに差し替える (D-200)。
+     * [alreadyRead] は、ほかの端末で読んでいたと後から分かったとき。その発言が最後なら通知を消す。
+     * 待つ間に通知が消えた (払った・読んだ・ログアウトした) ら、出し直さない
+     */
+    suspend fun fill(context: Context, n: InAppNotice, alreadyRead: Boolean) {
+        val ch = n.channelId ?: return
+        val line = synchronized(conversations) {
+            val q = conversations[ch] ?: return
+            val l = q.firstOrNull { it.messageId != null && it.messageId == n.messageId } ?: return
+            // 文を変えるのは、分からないまま出していたときだけ。先に出した文は、その後に直されているかもしれないので戻さない
+            if (n.createdAt != null && l.text == ChatStore.NO_BODY) l.text = n.body
+            // 最後の発言がこれなら、押したとき・既読で消すときの元も差し替える。もう返信していたら、既読で消さない決まり (#38) を保つ
+            if (lastNotices[ch]?.messageId == n.messageId) lastNotices[ch] = n.copy(body = l.text, createdAt = n.createdAt.takeIf { !q.last().isMe })
+            if (n.createdAt != null) {
+                l.senderId = n.senderId
+                l.time = sentAt(n.createdAt)
+                // 文があるなら、写真に置き換えず並べる
+                l.photo = if (l.text == n.body) n.photo else n.photo?.copy(alone = false)
+                q.sortBy { it.time }
+            }
+            l
+        }
+        if (alreadyRead) {
+            if (synchronized(conversations) { lastNotices[ch]?.createdAt == n.createdAt }) cancelChannel(context, ch)
+            return
+        }
+        val graph = (context.applicationContext as GiracleApp).graph
+        val channelName = n.channelName ?: graph.store.channels.value.firstOrNull { it.id == ch }?.name
+        val icon = n.senderId?.let { senderIcon(context, it) }
+        ChannelShortcuts.publish(context, ch, channelName)
+        synchronized(conversations) {
+            val lines = conversations[ch]?.takeIf { line in it } ?: return
+            if (ch !in postedChannels(context)) return
+            if (icon != null) line.icon = icon
+            if (!notify(context, channelTag(ch), channelBuilder(context, ch, lastNotices[ch] ?: n, lines, channelName).setOnlyAlertOnce(true))) return
+            markPosted(context, ch, lines)
+            loadPhoto(context, graph, ch, line, channelName)
+        }
     }
 
     /** 通知に載せた印を付け、もう載っていない発言の写真を消す。ロックの中で呼ぶ */
@@ -502,8 +547,37 @@ object Notifier {
 
     fun cancelSessionEnded(context: Context) = NotificationManagerCompat.from(context).cancel(SESSION_TAG, 0)
 
+    /** 返信 [localId] が送信待ちになったと知らせる。前の返信の知らせがまだ出ていれば、合わせて 1 つにする。送れたら [updateWaiting] が消す (D-202) */
+    fun postWaiting(context: Context, localId: String, tag: String?, message: String, detail: String, items: () -> List<OutboxItem>) {
+        val before = waitingNotices(context).firstOrNull { it.tag == tag }?.let(::waitingIds).orEmpty()
+        postError(context, message, tag, detail, waitingFor = before + localId)
+        updateWaiting(context, items()) // 出す間に送れていたら、もう知らせは来ない
+    }
+
+    private fun waitingNotices(context: Context) = context.getSystemService(NotificationManager::class.java).activeNotifications
+        .filter { it.notification.extras.containsKey(EXTRA_WAITING) }
+
+    private fun waitingIds(n: android.service.notification.StatusBarNotification): List<String> =
+        n.notification.extras.getStringArray(EXTRA_WAITING)?.toList().orEmpty()
+
+    /**
+     * [postWaiting] の知らせを、送信待ちの箱の中身 [items] に合わせる。知らせた返信が箱から無くなっていれば (送れた・取り消した) 消し、
+     * 断られていれば、そう知らせる。同じ会話の新しい通知に置き換わっていたら触らない
+     */
+    fun updateWaiting(context: Context, items: List<OutboxItem>) {
+        for (n in waitingNotices(context)) {
+            val ids = waitingIds(n)
+            val left = items.filter { it.localId in ids }
+            if (left.isEmpty()) NotificationManagerCompat.from(context).cancel(n.tag, n.id)
+            else if (left.all { it.error != null }) postError(context, "返信を送れませんでした", n.tag, REJECTED_DETAIL)
+        }
+    }
+
+    const val REJECTED_DETAIL = "書いた文は残してあります。アプリを開いて確かめてください"
+    private const val EXTRA_WAITING = "giracle.waiting"
+
     /** 通知のボタンでの操作が失敗したことを、元の通知を置き換えて知らせる (タップでアプリを開く) */
-    fun postError(context: Context, message: String, tag: String?, detail: String = "アプリを開いてもう一度試してください") {
+    fun postError(context: Context, message: String, tag: String?, detail: String = "アプリを開いてもう一度試してください", waitingFor: List<String>? = null) {
         if (!canPost(context)) return
         // 待っている写真の差し替えで、この知らせを上書きしない (D-189)
         synchronized(conversations) { conversations[tag?.removePrefix(TAG_PREFIX)]?.forEach { it.photoJob?.cancel() } }
@@ -514,6 +588,7 @@ object Notifier {
             .setContentText(detail)
             .setAutoCancel(true)
             .setContentIntent(pi)
+            .apply { if (waitingFor != null) addExtras(android.os.Bundle().apply { putStringArray(EXTRA_WAITING, waitingFor.toTypedArray()) }) }
             .build()
         try {
             NotificationManagerCompat.from(context).notify(tag ?: "giracle-error", 0, notif)

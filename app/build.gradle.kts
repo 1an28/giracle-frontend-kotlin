@@ -12,6 +12,11 @@ val keystoreProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+// 版は version.properties に書く。ここに書くと、版を上げるたびに CI の Gradle の控えが使えなくなる (D-206)
+val appVersion = Properties().apply {
+    load(providers.fileContents(rootProject.layout.projectDirectory.file("version.properties")).asText.get().reader())
+}
+
 // 新しい版の確認の問い合わせ先 (#147、D-086)。-Pgiracle.updateCheckUrl=... で替えられる。空にすると機能ごと無効になる
 // (e2e は偽の応答を、ベンチマークは空を渡す)。debug と nonMinifiedRelease (Baseline Profile の記録用) は常に無効
 val updateCheckUrl: String = (findProperty("giracle.updateCheckUrl") as String?)
@@ -31,8 +36,8 @@ android {
         applicationId = "io.github.u1an28.giracle.kotlin"
         minSdk = 26
         targetSdk = 37
-        versionCode = 31
-        versionName = "0.13.0"
+        versionCode = appVersion.getProperty("versionCode").toInt()
+        versionName = appVersion.getProperty("versionName")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "UPDATE_CHECK_URL", "\"$updateCheckUrl\"")
     }

@@ -67,11 +67,11 @@ class GiracleApp : Application(), SingletonImageLoader.Factory {
         })
     }
 
-    /** 画像読み込みは API と同じ OkHttpClient を使う (認証 Cookie・接続プールを共有) */
+    /** 画像読み込みは API と同じ接続・認証 Cookie を使い、待ち列だけ分ける (D-194) */
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
             .components {
-                add(OkHttpNetworkFetcherFactory(callFactory = { graph.http }))
+                add(OkHttpNetworkFetcherFactory(callFactory = { graph.imageLoads }))
                 // AnimatedImageDecoder は Android 9 (API 28) から。Android 8 は GifDecoder を使う (D-157)
                 add(if (Build.VERSION.SDK_INT >= 28) AnimatedImageDecoder.Factory() else GifDecoder.Factory())
             }

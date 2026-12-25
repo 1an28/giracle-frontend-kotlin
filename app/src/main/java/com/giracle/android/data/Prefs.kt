@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
 import com.giracle.android.data.net.AppJson
+import com.giracle.android.data.net.RequestBudget
 import com.giracle.android.data.net.TokenStore
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -58,6 +59,8 @@ data class KeptSession(
     val at: Long,
     /** 期限切れだと確かめられた (false なら理由は分からない) */
     val expired: Boolean = false,
+    /** 通信の回数制限でサーバーに消された (D-194) */
+    val limited: Boolean = false,
     /** 通知から開いた発言。入り直したら開く */
     val openChannelId: String? = null,
     val openMessageId: String? = null,
@@ -136,7 +139,19 @@ class Prefs(context: Context, name: String = "giracle", private val cipher: Toke
         get() = sp.getBoolean(K_RATE_LIMITED, false)
         private set(v) { if (v != rateLimited) sp.edit().putBoolean(K_RATE_LIMITED, v).apply() }
 
-    override fun onRateLimited(token: String) = synchronized(tokenLock) { if (token == tokenCache) rateLimited = true }
+    override fun onRateLimited(token: String) {
+        synchronized(tokenLock) { if (token == tokenCache) rateLimited = true }
+        onUnauthorized(token)
+    }
+
+    override fun isDead(token: String?): Boolean = token != null && rateLimited && token == this.token
+
+    /** 問い合わせの回数の記録 (D-194) */
+    val requestMemory = object : RequestBudget.Memory {
+        private val rate by lazy { context.applicationContext.getSharedPreferences("$name-rate", Context.MODE_PRIVATE) }
+        override fun load(): String? = rate.getString("state", null)
+        override fun save(state: String) { rate.edit().putString("state", state).apply() }
+    }
 
     private val _unauthorized = MutableSharedFlow<String>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     /** 401 で断られたトークン (D-190)。続けて来たら最後の 1 つだけ渡す */

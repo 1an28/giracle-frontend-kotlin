@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -58,7 +59,12 @@ data class HistoryState(
     val version: Int = 0,
     /** 端末に保存していた前回の内容 (表示はするが、開いたらサーバーから取り直す) */
     val fromCache: Boolean = false,
+    /** 読んでいる所の前後で取り直した世代 ([version])。画面は、これが変わったら読んでいた行に合わせ直す (D-196)。取り直していなければ 0 */
+    val keptPlaceAt: Int = 0,
 )
+
+/** 画面に見えている範囲の時刻 (D-196)。[newest] は一番下、[oldest] は一番上、[middle] はその間の発言 */
+class ReadingSpan(val newest: String, val middle: String, val oldest: String)
 
 /** ピン留めの変化 ([ChatStore.pinEvents]) */
 data class PinEvent(val channelId: String, val messageId: String, val pinned: Boolean)
@@ -84,6 +90,8 @@ data class Snapshot(
     val muted: List<String> = emptyList(),
     /** チャンネルごとの最後の発言 (ホームの行に出す。履歴を持たないチャンネルの分も残す。D-105) */
     val lastMessages: Map<String, Message> = emptyMap(),
+    /** サーバーにまだ届いていない既読 (チャンネル → 時刻)。次の起動で送る (D-197) */
+    val pendingReads: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -363,12 +371,11 @@ class ChatStore(
         flow.update { old ->
             val fetched = state.copy(messages = state.messages.withoutDeleted())
             val pend = if (fetched.atEnd) old.messages.filter { it.pending } else emptyList()
-            if (pend.isEmpty()) fetched else {
-                val oldIds = old.messages.mapTo(HashSet()) { it.id }
-                val left = withoutConfirmed(pend, fetched.messages.filter { it.id !in oldIds })
-                if (left.isEmpty()) fetched else fetched.copy(messages = left + fetched.messages)
-            }
+            val oldIds = if (pend.isEmpty()) emptySet() else old.messages.mapTo(HashSet()) { it.id }
+            val left = withoutConfirmed(pend, fetched.messages.filter { it.id !in oldIds })
+            withInFlight(channelId, pend, if (left.isEmpty()) fetched else fetched.copy(messages = left + fetched.messages))
         }
+        dropFinished(channelId, flow)
         if (state.atEnd) {
             flow.update { s ->
                 // 控えは更新の中で読む (間に削除の知らせが来たら、やり直しで最新の控えを読む)
@@ -400,17 +407,19 @@ class ChatStore(
         startReceiving()
         holdingFrames {
         val since = readSeq.get()
+        val reads = async { flushReads() }
         val tasks = listOf(
             async { me.value = api.userInfo(userId).also { putUser(it) } },
             async { serverConfig.value = api.serverConfig() },
             async { channels.value = api.channelList() },
             async { roles.value = api.roles().associateBy { it.id } },
             async {
+                val flushed = reads.await()
                 val rt = api.readTimes().associate { it.channelId to it.readTime }
-                applyReadTimes(rt, since)
-                readTimesBefore.value = rt
+                applyReadTimes(rt, since, flushed)
+                readTimesBefore.value = rt + flushed.left.filter { (ch, t) -> isNewer(t, rt[ch]) }
             },
-            async { applyHasNew(api.hasNew(), since) },
+            async { val flushed = reads.await(); applyHasNew(api.hasNew(), since, flushed) },
             async { applyInbox(api.inbox()) },
             async { customEmoji.value = api.customEmoji() },
             async { runCatching { notificationConfig.value = api.notificationConfig() } },
@@ -418,6 +427,7 @@ class ChatStore(
         )
         tasks.awaitAll()
         }
+        refreshUsers()
         Log.i(SYNC_TAG, "initialLoad: end t=${android.os.SystemClock.uptimeMillis()}")
         startWs()
     }
@@ -494,12 +504,15 @@ class ChatStore(
         if (shouldConnect()) ws.start()
     }
 
+    /** ログインが無効だと分かった。[body] はサーバーの返事 */
+    internal fun expire(body: String = "") { sessionEndBody = body; sessionExpired.value = true }
+
     /** WS エラー時と、使っている途中の問い合わせが 401 のとき (D-190)、トークンが本当に無効か確かめる */
     internal suspend fun checkSession() {
         try {
             api.verifyToken()
         } catch (e: ApiException) {
-            if (e.isUnauthorized) { sessionEndBody = e.body; sessionExpired.value = true }
+            if (e.isUnauthorized) expire(e.body)
         } catch (_: Exception) {
         }
     }
@@ -510,6 +523,7 @@ class ChatStore(
         try {
             // 最中に届いた知らせは、結果を当ててから当てる (結果で上書きされて消えないように。D-127)
             holdingFrames { initialLoadNoWs(uid) }
+            refreshUsers()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -521,6 +535,7 @@ class ChatStore(
         // 以前は捨てており、つなぎ直した後に開くと、中央の回転アイコンで取り直しを待たされた。
         // 最新側に揃っていない (古い側を読んでいた) 履歴は、続きを読む位置が分からなくなるので捨てる。
         // 開いているチャンネルは、取り直すまで今の表示を残す (fromCache にすると openChannel が取り直す)。
+        // 離れた所を読んでいれば、読んでいる所の前後を取り直して、画面をそこに留める (D-196)。
         // 取り直しに失敗しても、表示はそのまま残り、次に開いたときに取り直す。
         // 以前は表示を空にしてから取り直しており、失敗すると例外が購読の外まで抜けてアプリが落ちていた
         val current = currentChannelId
@@ -593,11 +608,12 @@ class ChatStore(
 
     private suspend fun initialLoadNoWs(userId: String) = coroutineScope {
         val since = readSeq.get()
+        val reads = async { flushReads() }
         listOf(
             async { me.value = api.userInfo(userId).also { putUser(it) } },
             async { channels.value = api.channelList() },
-            async { applyReadTimes(api.readTimes().associate { it.channelId to it.readTime }, since) },
-            async { applyHasNew(api.hasNew(), since) },
+            async { val flushed = reads.await(); applyReadTimes(api.readTimes().associate { it.channelId to it.readTime }, since, flushed) },
+            async { val flushed = reads.await(); applyHasNew(api.hasNew(), since, flushed) },
             async { applyInbox(api.inbox()) },
         ).awaitAll()
     }
@@ -621,11 +637,12 @@ class ChatStore(
         val fileIds = hs.values.flatMap { l -> l.flatMap { m -> m.files.map { it.id } } }.toSet()
         return Snapshot(
             userId = u.id, me = u, server = serverConfig.value, channels = channels.value,
-            users = users.value.values.filter { it.id in needUsers },
+            // 名前の無い人 (いなかった人) は保存しない。次の起動で確かめ直す (D-198)
+            users = users.value.values.filter { it.id in needUsers && it.name != null },
             roles = roles.value.values.toList(), customEmoji = customEmoji.value,
             readTimes = readTimes.value, hasNew = hasNew.value, inbox = inbox.value.take(50),
             histories = hs, imageSizes = imageSizes.value.filterKeys { it in fileIds },
-            muted = mutedChannels.value.toList(), lastMessages = lasts,
+            muted = mutedChannels.value.toList(), lastMessages = lasts, pendingReads = pendingReads.toMap(),
         )
     }
 
@@ -637,11 +654,15 @@ class ChatStore(
         me.value = s.me
         serverConfig.value = s.server
         channels.value = s.channels
-        users.value = s.users.associateBy { it.id }
+        // 前の版は、サーバーの一時的な失敗でも「不明なユーザー」として保存していた。戻さずに取り直す (D-198)
+        val (known, unknown) = s.users.partition { it.name != null }
+        users.value = known.associateBy { it.id }
+        missingUsers += unknown.map { it.id }
         roles.value = s.roles.associateBy { it.id }
         customEmoji.value = s.customEmoji
         readTimes.value = s.readTimes
         readTimesBefore.value = s.readTimes
+        s.pendingReads.forEach { (ch, t) -> pendingReads.putIfAbsent(ch, t) }
         hasNew.value = s.hasNew
         inbox.value = s.inbox
         imageSizes.value = s.imageSizes
@@ -658,6 +679,9 @@ class ChatStore(
 
     fun stop() {
         ws.stop()
+        // 次にログインした人の既読として送らないように (D-197)
+        readJob.cancel()
+        userJob.cancel()
         synchronized(this) {
             wsJob?.cancel()
             wsJob = null
@@ -671,18 +695,108 @@ class ChatStore(
 
     fun putUser(u: User) = users.update { it + (u.id to u) }
 
-    /** 未取得ならバックグラウンドで取りに行く。同じ ID の同時要求は 1 回にまとめる */
+    /**
+     * 未取得ならバックグラウンドで取りに行く。同じ ID の同時要求は 1 回にまとめる。
+     * 「いない人」とするのはサーバーがそう答えたときだけ。ほかの失敗 (回線・5xx・429・401) は覚えておき、まとめて取り直す ([refreshUsers]、D-198)
+     */
     fun ensureUser(userId: String) {
         if (userId == "SYSTEM" || users.value.containsKey(userId) || userRequests.containsKey(userId)) return
+        if (userId in missingUsers) { retryMissingUsers(); return }
         userRequests[userId] = scope.launch {
             try {
-                putUser(api.userInfo(userId))
+                fetchUser(userId)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                // 存在しないユーザー: 名前不明として置いておき、再要求を防ぐ
-                if (e is ApiException) putUser(User(id = userId, name = null, isDeleted = true))
+                missingUsers += userId
+                retryMissingUsers()
             } finally {
                 userRequests.remove(userId)
             }
+        }
+    }
+
+    /** 1 人分を取る。サーバーが「いない」と答えたら、名前の無い人として置く (また聞かないため)。ほかの失敗は投げる */
+    private suspend fun fetchUser(userId: String) {
+        try {
+            putUser(api.userInfo(userId))
+        } catch (e: ApiException) {
+            // 中継の 404 と見分けるため、本文も見る
+            if (e.code != 404 || "User not found" !in e.body) throw e
+            putUser(User(id = userId, name = null, isDeleted = true))
+        }
+    }
+
+    /** 名前などが古いかもしれない人 (端末から戻した人・つなぎ直す前に取った人)。[syncUsers] で新しくしたら外す (D-198) */
+    private val staleUsers: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** 取れなかった人。取れるまで表には入れない (D-198) */
+    private val missingUsers: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val userJob = SupervisorJob(scope.coroutineContext[Job])
+    private var userSync: Job? = null
+    @Volatile private var lastUserSync: Long? = null
+    /** 人の情報を取り直す間隔。テストで縮めるために書き換えられる */
+    internal var userSyncTimes = UserSyncTimes()
+
+    /** [minInterval] は取り直しどうしの間 (電波が不安定でつなぎ直しを繰り返しても問い合わせを増やさない)、[retries] は失敗したときの待ち、[page] は [FAST_USER_PAGES] より後のページの間 */
+    internal class UserSyncTimes(val minInterval: Long = 60_000, val retries: List<Long> = listOf(5_000, 30_000, 120_000), val page: Long = 10_000)
+
+    /** 切れていた間に変わったかもしれない人の情報を、裏でまとめて取り直す (起動・つなぎ直しの読み込みの後に呼ぶ。D-198) */
+    private fun refreshUsers() {
+        staleUsers += users.value.values.filter { !it.isDeleted && it.id != me.value?.id }.map { it.id }
+        val wait = lastUserSync?.let { it + userSyncTimes.minInterval - android.os.SystemClock.elapsedRealtime() } ?: 0
+        startUserSync(listOf(wait.coerceAtLeast(0)) + userSyncTimes.retries, restart = true)
+    }
+
+    private fun retryMissingUsers() = startUserSync(userSyncTimes.retries, restart = false)
+
+    @Synchronized
+    private fun startUserSync(waits: List<Long>, restart: Boolean) {
+        if (!restart && userSync?.isActive == true) return
+        userSync?.cancel()
+        userSync = scope.launch(userJob) {
+            for (wait in waits) {
+                delay(wait)
+                try {
+                    syncUsers()
+                    if (missingUsers.isEmpty()) return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "syncUsers", e)
+                    // ログインが無効・回数制限。続けて聞いても通らない
+                    if (e is ApiException && (e.isUnauthorized || e.code == 429)) return@launch
+                }
+            }
+        }
+    }
+
+    /**
+     * [staleUsers] と [missingUsers] を、`user/list` (1 回 50 人、登録順) で取り直す。全員そろったら途中でやめる。
+     * 1 人ずつ聞かないのは、回数制限 (60 秒 200 回) を超えるとサーバーがログインを消すため
+     */
+    private suspend fun syncUsers() {
+        var cursor: String? = null
+        var page = 0
+        while (staleUsers.isNotEmpty() || missingUsers.isNotEmpty()) {
+            if (page++ >= FAST_USER_PAGES) delay(userSyncTimes.page)
+            val before = users.value
+            val got = api.userList(length = USER_PAGE, cursorUserId = cursor)
+            users.update { cur ->
+                // 聞いている間に知らせなどで変わった人は、そちらのほうが新しい。変わっていなければ書き換えない (画面を組み直さない)
+                val changed = got.filter { cur[it.id] === before[it.id] && cur[it.id] != it }
+                if (changed.isEmpty()) cur else cur + changed.associateBy { it.id }
+            }
+            got.forEach { staleUsers -= it.id; missingUsers -= it.id }
+            if (got.size < USER_PAGE) break
+            cursor = got.last().id
+        }
+        // 残りは、離れている間に削除された人 (一覧に出ない)。名前は今のまま残す
+        staleUsers.clear()
+        lastUserSync = android.os.SystemClock.elapsedRealtime()
+        // 名前を知らない人だけは、1 人ずつ聞く
+        for (id in missingUsers.toList()) {
+            if (id !in users.value) fetchUser(id)
+            missingUsers -= id
         }
     }
 
@@ -707,6 +821,61 @@ class ChatStore(
     // ------------------------------------------------------------------
 
     /**
+     * 開いている画面が、今どこを読んでいるかを答える (D-196)。最新を見ている・まだ位置を合わせていないときは null。
+     * 取り直しは画面の外 (つなぎ直し) から始まり、待つ間にも動かせるので、値ではなく、その時々に聞く
+     */
+    private class PlaceReader(val channelId: String, val read: () -> ReadingSpan?)
+    @Volatile private var placeReader: PlaceReader? = null
+
+    /** 画面が読んでいる所を答え始める。返り値を呼ぶとやめる */
+    fun observePlace(channelId: String, read: () -> ReadingSpan?): () -> Unit {
+        val r = PlaceReader(channelId, read)
+        placeReader = r
+        return { if (placeReader === r) placeReader = null }
+    }
+
+    private fun placeIn(channelId: String): ReadingSpan? = placeReader?.takeIf { it.channelId == channelId }?.read?.invoke()
+
+    /** [span] の見えている範囲が、取った一覧にすべて入っているか。消された発言でも分かるよう、時刻で比べる */
+    private fun HistoryState.covers(span: ReadingSpan): Boolean {
+        val top = messages.lastOrNull() ?: return true
+        return (atTop || !isAfter(top.createdAt, span.oldest)) && (atEnd || !isAfter(span.newest, messages.first().createdAt))
+    }
+
+    /**
+     * 前回の内容を出しているチャンネルを取り直す (D-196)。離れた所を読んでいれば、既読の時刻ではなく、読んでいる所の前後を取る。
+     * 待つ間に別の所へ動いていたら、そこを取り直す (動かし続けていても終わるよう、回数を限る)
+     */
+    private suspend fun fetchForReader(channelId: String, version: () -> Int): HistoryState {
+        var tries = 0
+        while (true) {
+            val from = placeIn(channelId)
+            val state = fetchAround(channelId, from?.middle ?: readTimes.value[channelId]?.takeIf { it.isNotEmpty() }, version())
+            val now = placeIn(channelId)
+            val fits = if (now == null) from == null || state.atEnd else state.covers(now)
+            if (fits || ++tries >= MAX_PLACE_TRIES) return if (now == null) state else state.copy(keptPlaceAt = state.version)
+        }
+    }
+
+    /**
+     * 最新側まで取らなかったとき、チャンネルの最後の発言だけを確かめる (D-196)。
+     * 離れている間に届いた新着を「最新へ」のボタンとホームの行に出すため。失敗しても、読むことは続けられる
+     */
+    private suspend fun refreshLast(channelId: String, before: Message?) {
+        val top = try {
+            api.history(channelId, fetchLength = 1, direction = "older").history.firstOrNull() ?: return
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "refreshLast failed", e)
+            return
+        }
+        // 待つ間に届いた新着で進んでいたら戻さない。進んでいなければ、消されて古くなった場合も置き換える ([syncLast] と同じ)
+        last(channelId).update { cur -> if (top.id in deletedIds || (cur != null && cur !== before && isAfter(cur.createdAt, top.createdAt))) cur else top }
+        ensureMentioned(top)
+    }
+
+    /**
      * チャンネルを開く。未読み込みなら既読位置の周りを取得する。
      * 既読位置より古い側と新しい側を並べて取る (1 往復、D-096)。
      */
@@ -715,6 +884,8 @@ class ChatStore(
         readTimesBefore.update { it + (channelId to (readTimes.value[channelId] ?: "")) }
         val flow = hist(channelId)
         if (flow.value.loaded && !flow.value.fromCache) return
+        // 続きを読む操作を待たせないよう、履歴の鍵を離してから確かめる
+        var checkLast: (suspend () -> Unit)? = null
         lock(channelId).withLock {
             if (flow.value.loaded && !flow.value.fromCache) return
             beginFetch(channelId)
@@ -726,15 +897,17 @@ class ChatStore(
             if (cached) _refreshing.update { it + channelId }
             try {
                 val readTime = readTimes.value[channelId]?.takeIf { it.isNotEmpty() }
-                val state = fetchAround(channelId, readTime, flow.value.version + 1)
+                val state = if (cached) fetchForReader(channelId) { flow.value.version + 1 } else fetchAround(channelId, readTime, flow.value.version + 1)
                 applyFetched(channelId, flow, state, before)
-                Log.i(SYNC_TAG, "openChannel: fetch end ms=${android.os.SystemClock.uptimeMillis() - t0} requests=${if (readTime == null) 1 else 2} parallel=true")
+                Log.i(SYNC_TAG, "openChannel: fetch end ms=${android.os.SystemClock.uptimeMillis() - t0} requests=${if (readTime == null) 1 else 2} parallel=true keptPlace=${state.keptPlaceAt != 0}")
+                if (state.keptPlaceAt != 0 && !state.atEnd) checkLast = { refreshLast(channelId, before) }
                 flow.value.messages.asSequence().map { it.userId }.distinct().forEach(::ensureUser)
             } finally {
                 arrivedWhileFetching.remove(channelId)
                 if (cached) _refreshing.update { it - channelId }
             }
         }
+        checkLast?.invoke()
     }
 
     /**
@@ -828,11 +1001,15 @@ class ChatStore(
                 mergeSizes(older.imageDimensions); mergeSizes(newer.imageDimensions)
                 notePinSupport(older.history + newer.history)
                 flow.update { cur ->
-                    HistoryState(
-                        messages = mergeNewer(older.history, newer.history).withoutDeleted(),
-                        atTop = older.atTop, atEnd = newer.atEnd, loaded = true, version = cur.version + 1,
+                    withInFlight(
+                        channelId, emptyList(),
+                        HistoryState(
+                            messages = mergeNewer(older.history, newer.history).withoutDeleted(),
+                            atTop = older.atTop, atEnd = newer.atEnd, loaded = true, version = cur.version + 1,
+                        ),
                     )
                 }
+                dropFinished(channelId, flow)
                 syncLast(channelId, before)
                 flow.value.messages.forEach { ensureUser(it.userId) }
                 flow.value.messages.any { it.id == messageId }
@@ -893,9 +1070,13 @@ class ChatStore(
                 notePinSupport(r.history)
                 flow.update { cur ->
                     val merged = mergeNewer(cur.messages, r.history.withoutDeleted())
-                    if (merged.size > MAX_IN_MEMORY) cur.copy(messages = merged.take(KEEP_AFTER_TRIM), atEnd = r.atEnd, atTop = false, loadingNewer = false, version = cur.version + 1)
-                    else cur.copy(messages = merged, atEnd = r.atEnd, loadingNewer = false, version = cur.version + 1)
+                    withInFlight(
+                        channelId, cur.messages.filter { it.pending },
+                        if (merged.size > MAX_IN_MEMORY) cur.copy(messages = merged.take(KEEP_AFTER_TRIM), atEnd = r.atEnd, atTop = false, loadingNewer = false, version = cur.version + 1)
+                        else cur.copy(messages = merged, atEnd = r.atEnd, loadingNewer = false, version = cur.version + 1),
+                    )
                 }
+                dropFinished(channelId, flow)
                 syncLast(channelId, before)
                 r.history.forEach { ensureUser(it.userId) }
             } catch (e: Exception) {
@@ -963,6 +1144,17 @@ class ChatStore(
     private val readSeq = AtomicInteger()
     private val localReads = ConcurrentHashMap<String, LocalRead>()
 
+    /** 手元で既読にして、サーバーにまだ届いていない時刻 (チャンネル → 時刻)。届くか、サーバーに断られたら外す (D-197) */
+    private val pendingReads = ConcurrentHashMap<String, String>()
+    /** 既読を送る処理の親。[stop] で止める */
+    private val readJob = SupervisorJob(scope.coroutineContext[Job])
+    /** 未読の印を聞く前にサーバーへ届いていた既読 (チャンネル → 時刻)。後から返ってくるその知らせで、印を消さない (D-197) */
+    private val countedReads = ConcurrentHashMap<String, String>()
+    /** 既読が届いていないまま当てた未読の印。古い既読で数えた印なので、届いたら聞き直す (D-197) */
+    private val unsureMarks: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** 既読を送れなかったときの、やり直しまでの待ち時間。使い切ったら次につながったときに送る。テストで縮めるために書き換えられる */
+    internal var readRetryDelaysMs = listOf(5_000L, 30_000L, 120_000L)
+
     /**
      * 手元の操作で既読の時刻を [time] まで進める。今より前には戻さない (D-162)。進めたら true。
      * [toLatest] は、チャンネルの最新まで読んだときだけ true (読み込みの応答の古い未読の印を当てない。[applyHasNew])
@@ -986,19 +1178,31 @@ class ChatStore(
         return advanced
     }
 
+    private fun isNewer(time: String, than: String?) = than.isNullOrEmpty() || isAfter(time, than)
+
     /**
-     * 読み込みで取った既読の時刻 [fetched] を当てる。サーバーの値をそのまま使い、読み込みの間 ([since] より後) に手元で進めたものだけは、
-     * 応答のほうが古ければ戻さない (応答は、進める前にサーバーが決めた値でありうる。D-162)
+     * 読み込みで取った既読の時刻 [fetched] を当てる。サーバーの値をそのまま使い、次のものだけは、応答のほうが古ければ戻さない。
+     * - 読み込みの間 ([since] より後) に手元で進めたもの (応答は、進める前にサーバーが決めた値でありうる。D-162)
+     * - まだサーバーに届いていないもの ([Flushed.left]。D-197)
      */
-    private fun applyReadTimes(fetched: Map<String, String>, since: Int) = readTimes.update { cur ->
-        fetched + cur.filter { (ch, t) ->
-            (localReads[ch]?.seq ?: 0) > since && fetched[ch].let { it == null || isAfter(t, it) }
+    private fun applyReadTimes(fetched: Map<String, String>, since: Int, flushed: Flushed) {
+        // ほかの端末で、もっと先まで読んでいたら送らない
+        pendingReads.forEach { (ch, t) -> if (!isNewer(t, fetched[ch])) pendingReads.remove(ch, t) }
+        readTimes.update { cur ->
+            fetched + flushed.left.filter { (ch, t) -> isNewer(t, fetched[ch]) } +
+                cur.filter { (ch, t) -> ((localReads[ch]?.seq ?: 0) > since || ch in flushed.left) && isNewer(t, fetched[ch]) }
         }
     }
 
-    /** 読み込みで取った未読の印 [fetched] を当てる。読み込みの間に手元で最新まで読んだチャンネルには付けない ([applyReadTimes] と同じ理由) */
-    private fun applyHasNew(fetched: Map<String, Boolean>, since: Int) = hasNew.update {
-        fetched.filterKeys { ch -> localReads[ch].let { it == null || !it.toLatest || it.seq <= since } }
+    /**
+     * 読み込みで取った未読の印 [fetched] を当てる。読み込みの間に手元で最新まで読んだチャンネルには付けない ([applyReadTimes] と同じ理由)。
+     * 既読が届いていないチャンネルの印は、読んだ分で付いたのか、切れていた間の新着で付いたのか分からない。見落とすより良いので付けておき、届いたら聞き直す
+     */
+    private fun applyHasNew(fetched: Map<String, Boolean>, since: Int, flushed: Flushed) {
+        countedReads.putAll(flushed.sent)
+        unsureMarks.clear()
+        unsureMarks += flushed.left.keys
+        hasNew.update { fetched.filterKeys { ch -> localReads[ch].let { it == null || !it.toLatest || it.seq <= since } } }
     }
 
     /**
@@ -1051,11 +1255,102 @@ class ChatStore(
         }.awaitAll().count { !it }
     }
 
+    /** 手元で進めた既読を送る。送れなければ覚えておき、時間をおいて・次につながったときに送り直す (D-197) */
     private fun pushReadTime(channelId: String, time: String) {
-        readTimeJobs[channelId]?.cancel()
-        readTimeJobs[channelId] = scope.launch {
-            delay(300)
-            runCatching { api.updateReadTime(channelId, time) }
+        pendingReads[channelId] = time
+        sendReadLater(channelId, time, listOf(300L) + readRetryDelaysMs)
+    }
+
+    /**
+     * [pushReadTime] と同じだが、1 回目の結果まで待つ (通知の「既読にする」。待たないと、送る前にプロセスが止まりうる)。
+     * @return 回線の失敗などで、まだ届いていなければ false
+     */
+    suspend fun pushReadTimeNow(channelId: String, time: String): Boolean {
+        pendingReads[channelId] = time
+        val retry = sendRead(channelId, time) == ReadSend.Retry
+        if (retry) sendReadLater(channelId, time, readRetryDelaysMs)
+        return !retry
+    }
+
+    /** [waits] の間をおきながら、送れるまで送る。チャンネルごとに 1 本だけで、新しい既読が来たら置き換わる */
+    private fun sendReadLater(channelId: String, time: String, waits: List<Long>) {
+        readTimeJobs.put(channelId, scope.launch(readJob) {
+            for (wait in waits) {
+                delay(wait)
+                if (pendingReads[channelId] != time) return@launch
+                val result = sendRead(channelId, time)
+                if (result == ReadSend.Sent && unsureMarks.remove(channelId)) recheckMark(channelId, time)
+                if (result != ReadSend.Retry) return@launch
+            }
+        })?.cancel()
+    }
+
+    /** 既読の送信の結果。[Refused] はサーバーが受け取らないもの、[Retry] は時間をおけば届きうるもの、[Stop] はログインが無効など (次の読み込みまで送らない) */
+    private enum class ReadSend { Sent, Refused, Retry, Stop }
+
+    private suspend fun sendRead(channelId: String, time: String): ReadSend {
+        val result = try {
+            api.updateReadTime(channelId, time)
+            ReadSend.Sent
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            when {
+                // 400 は、サーバーの既読のほうが新しい (ほかの端末で先まで読んだ)。404 はチャンネルが無い
+                e.code in listOf(400, 403, 404, 422) -> ReadSend.Refused
+                e.code >= 500 -> ReadSend.Retry
+                else -> ReadSend.Stop
+            }
+        } catch (e: Exception) {
+            ReadSend.Retry
+        }
+        // 送っている間に進んだ新しい既読は残す
+        if (result == ReadSend.Sent || result == ReadSend.Refused) pendingReads.remove(channelId, time)
+        return result
+    }
+
+    /** 送り直しの結果。[sent] は届いたもの、[left] はまだ届いていないもの */
+    private class Flushed(val sent: Map<String, String>, val left: Map<String, String>)
+
+    /**
+     * 届いていない既読を、読み込みの前に送る (D-197)。先に送れば、この後に聞く既読の時刻と未読の印は、読んだ分を数えた値になる。
+     * 1 件でも届かなければ残りは送らない (回線かサーバーの不調なら、ほかも届かない)。読み込みを待たせすぎないよう 5 秒で切り上げる
+     */
+    private suspend fun flushReads(): Flushed {
+        val sent = HashMap<String, String>()
+        var stopped = false
+        withTimeoutOrNull(5_000) {
+            for ((ch, t) in pendingReads.toMap()) {
+                readTimeJobs.remove(ch)?.cancel()
+                when (sendRead(ch, t)) {
+                    ReadSend.Sent -> sent[ch] = t
+                    ReadSend.Refused -> {}
+                    ReadSend.Retry -> break
+                    ReadSend.Stop -> { stopped = true; break }
+                }
+            }
+        }
+        val left = pendingReads.toMap()
+        // 届かなかったものは、読み込みの成否に関わらず、時間をおいてまた送る
+        if (!stopped) left.forEach { (ch, t) -> sendReadLater(ch, t, readRetryDelaysMs) }
+        return Flushed(sent, left)
+    }
+
+    /** 既読 [time] が後から届いたチャンネルの、未読の印を聞き直す ([unsureMarks]) */
+    private suspend fun recheckMark(channelId: String, time: String) {
+        val seq = localReads[channelId]?.seq
+        try {
+            holdingFrames {
+                val unread = api.hasNew()[channelId] == true
+                // 聞いている間に読んだら、手元のほうが新しい
+                if (localReads[channelId]?.seq != seq) return
+                countedReads[channelId] = time
+                hasNew.update { if (unread) it + (channelId to true) else it - channelId }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "recheckMark: $channelId", e)
         }
     }
 
@@ -1078,8 +1373,11 @@ class ChatStore(
         var added = false
         flow.update { s ->
             added = s.loaded && s.atEnd && !s.fromCache
+            // 一覧に出すより先に控える (出してから控えると、間の差し替えで失う)
+            if (added) inFlight[local.id] = InFlight(local, s.messages.firstOrNull { !it.pending }?.createdAt)
             if (added) s.copy(messages = listOf(local) + s.messages, version = s.version + 1) else s
         }
+        if (!added) inFlight.remove(local.id)
         return if (added) local.id else null
     }
 
@@ -1147,6 +1445,7 @@ class ChatStore(
     fun resolveSent(id: String): String = confirmedIds[id] ?: id
 
     private fun removePending(channelId: String, localId: String) {
+        inFlight.remove(localId)
         histories[channelId]?.update { s ->
             if (s.messages.none { it.id == localId }) s
             else s.copy(messages = s.messages.filterNot { it.id == localId }, version = s.version + 1)
@@ -1155,6 +1454,7 @@ class ChatStore(
 
     /** 送信の応答で届いた本物を一覧に入れる。仮のもの [localId] が残っていれば置き換える */
     private fun confirmSent(m: Message, localId: String?) {
+        if (localId != null) inFlight.remove(localId)
         arrivedWhileFetching[m.channelId]?.add(m)
         noteLatest(m)
         val flow = histories[m.channelId] ?: return
@@ -1195,25 +1495,40 @@ class ChatStore(
         _revisions.tryEmit(Revision(channelId, id, null))
     }
 
+    /**
+     * 自分のリアクションを付ける / 外す。成功したら WebSocket を待たずに手元も変える。手元が古く、サーバーでは既にそうなっていたときも、
+     * 押したとおりの見た目にするため (D-193)。知らせも届いて二度当たっても、結果は同じ
+     */
     suspend fun toggleReaction(message: Message, emojiCode: String) {
         val mine = message.reactionSummary.firstOrNull { it.emojiCode == emojiCode }?.includingYou == true
         if (mine) api.unreact(message.id, message.channelId, emojiCode)
         else api.react(message.id, message.channelId, emojiCode)
+        applyReaction(message.channelId, message.id, emojiCode, add = !mine, isMe = true)
     }
 
     /**
-     * ピン留めする / 外す。成功したら WebSocket を待たずに手元の印を変える (WebSocket で届いても同じ値になるだけ)。
-     * 既に同じ状態だった (別の人が先に操作した) ときの 400 は、望んだ状態になっているので成功として扱う
+     * ピン留めする / 外す。成功したら WebSocket を待たずに手元の印を変える (WebSocket で届いても同じ値になるだけ)
      */
     suspend fun setPinned(m: Message, pin: Boolean) {
-        try {
-            if (pin) api.pin(m.id) else api.unpin(m.id)
-        } catch (e: ApiException) {
-            val already = e.code == 400 && (if (pin) "Already pinned" else "not pinned") in e.body
-            if (!already) throw e
-        }
+        if (pin) api.pin(m.id) else api.unpin(m.id)
         applyPinned(m.channelId, m.id, pin)
     }
+
+    private fun applyReaction(channelId: String, messageId: String, emojiCode: String, add: Boolean, isMe: Boolean) =
+        updateMessage(channelId, messageId) { m ->
+            val list = m.reactionSummary.toMutableList()
+            val i = list.indexOfFirst { it.emojiCode == emojiCode }
+            // 1 人が付けられる同じリアクションは 1 つ。自分の分がもう手元に入っていれば、数えない
+            if (isMe && (i >= 0 && list[i].includingYou) == add) return@updateMessage m
+            if (add) {
+                if (i >= 0) list[i] = list[i].copy(count = list[i].count + 1, includingYou = list[i].includingYou || isMe)
+                else list += ReactionSummary(emojiCode, 1, isMe)
+            } else if (i >= 0) {
+                val c = list[i].count - 1
+                if (c <= 0) list.removeAt(i) else list[i] = list[i].copy(count = c, includingYou = list[i].includingYou && !isMe)
+            }
+            m.copy(reactionSummary = list)
+        }
 
     private fun applyPinned(channelId: String, messageId: String, pin: Boolean) {
         updateMessage(channelId, messageId) { if (it.isPinned == pin) it else it.copy(isPinned = pin) }
@@ -1327,26 +1642,16 @@ class ChatStore(
             }
             "message::AddReaction", "message::DeleteReaction" -> {
                 val r = decode(Reaction.serializer(), d) ?: return
-                val add = f.signal == "message::AddReaction"
-                val isMe = r.userId == me.value?.id
-                updateMessage(r.channelId, r.messageId) { m ->
-                    val list = m.reactionSummary.toMutableList()
-                    val i = list.indexOfFirst { it.emojiCode == r.emojiCode }
-                    if (add) {
-                        if (i >= 0) list[i] = list[i].copy(count = list[i].count + 1, includingYou = list[i].includingYou || isMe)
-                        else list += ReactionSummary(r.emojiCode, 1, isMe)
-                    } else if (i >= 0) {
-                        val c = list[i].count - 1
-                        if (c <= 0) list.removeAt(i) else list[i] = list[i].copy(count = c, includingYou = list[i].includingYou && !isMe)
-                    }
-                    m.copy(reactionSummary = list)
-                }
+                applyReaction(r.channelId, r.messageId, r.emojiCode, add = f.signal == "message::AddReaction", isMe = r.userId == me.value?.id)
             }
             "message::ReadTimeUpdated" -> {
                 val rt = decode(ReadTime.serializer(), d) ?: return
                 if (rt.userId.isNotEmpty() && rt.userId != me.value?.id) return
                 // 自分が既読にした分も返ってくる。その間に新着や新しい既読があると、古い知らせになっている (#308、D-162)
                 forwardReadTime(rt.channelId, rt.readTime)
+                pendingReads[rt.channelId]?.let { if (!isAfter(it, rt.readTime)) pendingReads.remove(rt.channelId, it) }
+                // 今の未読の印は、この既読を数えた後にサーバーが答えたもの。残っているのは、切れていた間の新着 (手元はまだ知らない) なので消さない
+                if (countedReads[rt.channelId]?.let { !isAfter(rt.readTime, it) } == true) return
                 // 別端末で既読にしたら未読表示も消す。知っている最後の発言より前までの既読なら、まだ未読があるので残す。
                 // 最後の発言が分からなければ消す (残すと、別の端末で読んだのに消えないため)
                 val latest = lastMessages[rt.channelId]?.value
@@ -1359,9 +1664,11 @@ class ChatStore(
                 inbox.update { l -> if (l.any { it.message.id == msg.id }) l else listOf(InboxItem(type = type, messageId = msg.id, message = msg, happendAt = msg.createdAt)) + l }
                 ensureUser(msg.userId)
                 if (prefs.settings.value.notifyInbox && msg.channelId !in mutedChannels.value && notificationConfig.value.let { it.enabled && it.mode != "off" }) {
-                    val name = users.value[msg.userId]?.displayName ?: "誰か"
-                    val title = if (type == "reply") "$name さんからの返信" else "$name さんからのメンション"
-                    _notices.tryEmit(InAppNotice(title, summaryOf(msg), msg.channelId, msg.id, sender = name, senderId = msg.userId, createdAt = msg.createdAt, forMe = true, photo = photoOf(msg)))
+                    notifyWithName(msg.userId) { known ->
+                        val name = known ?: "誰か"
+                        val title = if (type == "reply") "$name さんからの返信" else "$name さんからのメンション"
+                        InAppNotice(title, summaryOf(msg), msg.channelId, msg.id, sender = name, senderId = msg.userId, createdAt = msg.createdAt, forMe = true, photo = photoOf(msg))
+                    }
                 }
             }
             "inbox::Deleted" -> {
@@ -1448,13 +1755,32 @@ class ChatStore(
             val cfg = notificationConfig.value
             val wantsAll = cfg.mode == "all" || prefs.settings.value.notifyAll
             if (!m.isSystemMessage && cfg.enabled && cfg.mode != "off" && wantsAll && m.channelId !in mutedChannels.value) {
-                val known = users.value[m.userId]?.displayName
-                val name = known ?: "新着メッセージ"
-                val ch = channels.value.firstOrNull { it.id == m.channelId }?.name
-                _notices.tryEmit(InAppNotice(if (ch != null) "$name (#$ch)" else name, summaryOf(m), m.channelId, m.id, sender = known, senderId = m.userId, channelName = ch, createdAt = m.createdAt, photo = photoOf(m)))
+                notifyWithName(m.userId) { known ->
+                    val name = known ?: "新着メッセージ"
+                    val ch = channels.value.firstOrNull { it.id == m.channelId }?.name
+                    // 名前を待つ間に、そのチャンネルを開いていたら出さない
+                    if (currentChannelId == m.channelId && appInForeground) null
+                    else InAppNotice(if (ch != null) "$name (#$ch)" else name, summaryOf(m), m.channelId, m.id, sender = known, senderId = m.userId, channelName = ch, createdAt = m.createdAt, photo = photoOf(m))
+                }
             }
         }
     }
+
+    /**
+     * 送信者の名前を入れた知らせを出す。知っている人ならその場で出し、初めて見る人なら名前が取れるのを [noticeNameWaitMs] まで待つ (D-203)。
+     * 取れなければ、名前なし (null) で出す。先に [ensureUser] を呼んでおくこと
+     */
+    private fun notifyWithName(userId: String, make: (String?) -> InAppNotice?) {
+        val known = users.value[userId]
+        if (known != null) { make(known.displayName)?.let { _notices.tryEmit(it) }; return }
+        scope.launch {
+            val user = withTimeoutOrNull(noticeNameWaitMs) { users.first { userId in it }[userId] }
+            make(user?.displayName)?.let { _notices.emit(it) }
+        }
+    }
+
+    /** 知らせを、名前のために遅らせてよい時間。テストで縮めるために書き換えられる */
+    internal var noticeNameWaitMs = 2_000L
 
     /** 新着を履歴に入れる。最新側を表示していないチャンネルには入れない (間が抜けるため) */
     fun addMessage(m: Message) {
@@ -1487,6 +1813,42 @@ class ChatStore(
     /** 仮のもの [pending] と、届いた本物 [real] が同じ送信か (本文と返信先で見る。S-8 が無いため) */
     private fun sameSend(pending: Message, real: Message) =
         pending.channelId == real.channelId && pending.content == real.content && pending.replyingMessageId == real.replyingMessageId
+
+    /** 応答を待っている仮のもの [message] と、出したときの最新の発言の時刻 [after] (サーバーの時計) */
+    private class InFlight(val message: Message, val after: String?)
+    /**
+     * 応答を待っている仮のもの (D-071)。仮のものは最新側まで揃った一覧にだけ出すので、離れた所の前後に差し替える (D-196・跳ぶ) と一覧から外れる。
+     * 応答は最長 30 秒来ないことがあり、その間に最新へ戻っても出ないと、消えたように見える。最新側に戻ったときに、ここから出し直す
+     */
+    private val inFlight = ConcurrentHashMap<String, InFlight>()
+
+    /**
+     * 最新側まで揃った一覧 [s] に、外れていた仮のもの ([inFlight]) を出し直す。[had] は、差し替える前の一覧にあって、もう突き合わせたもの。
+     * 本物がもう入っていれば出さない。昔の同じ本文と取り違えないよう、出したときの最新より後で、まだ誰の本物でもないものとだけ突き合わせる
+     */
+    private fun withInFlight(channelId: String, had: List<Message>, s: HistoryState): HistoryState {
+        if (!s.atEnd || inFlight.isEmpty()) return s
+        val lost = inFlight.values.filter { f -> f.message.channelId == channelId && !confirmedIds.containsKey(f.message.id) && had.none { it.id == f.message.id } }
+            .sortedBy { it.message.createdAt }
+        if (lost.isEmpty()) return s
+        val myId = me.value?.id
+        val left = lost.filter { f ->
+            val real = s.messages.lastOrNull { r ->
+                !r.pending && r.userId == myId && sameSend(f.message, r) && (f.after == null || isAfter(r.createdAt, f.after)) && !confirmedIds.containsValue(r.id)
+            }
+            if (real != null) confirmedIds[f.message.id] = real.id
+            real == null
+        }
+        if (left.isEmpty()) return s
+        // 新しい順。前からあった仮のものとも、送った順に並べる
+        val (pend, rest) = s.messages.partition { it.pending }
+        return s.copy(messages = (pend + left.map { it.message }).sortedByDescending { it.createdAt } + rest)
+    }
+
+    /** 出し直す間に応答が来て終わった仮のものを外す (応答の処理は、一覧に無かったので何もしていない) */
+    private fun dropFinished(channelId: String, flow: MutableStateFlow<HistoryState>) {
+        flow.value.messages.filter { it.pending && !inFlight.containsKey(it.id) }.forEach { removePending(channelId, it.id) }
+    }
 
     /** [pend] (仮のもの) から、[confirmed] の本物と同じ送信のものを、本物 1 件につき古い方から 1 件ずつ外す */
     private fun withoutConfirmed(pend: List<Message>, confirmed: List<Message>): List<Message> {
@@ -1552,6 +1914,12 @@ class ChatStore(
         private const val MAX_IN_MEMORY = 600
         private const val KEEP_AFTER_TRIM = 450
         private const val KEEP_WHEN_LEFT = 60
+        /** `user/list` の 1 回の人数 (サーバーの上限) */
+        private const val USER_PAGE = 50
+        /** 続けて取る `user/list` の回数。これより後は間をあける (人数の多いサーバーで、回数制限に近づけない) */
+        private const val FAST_USER_PAGES = 4
+        /** 読んでいる所の前後を取る回数の上限 (待つ間に動かされたとき。D-196) */
+        private const val MAX_PLACE_TRIES = 4
         private val MENTION = Regex("@<([a-zA-Z0-9-]+)>")
         private val CHANNEL = Regex("#<([a-zA-Z0-9-]+)>")
 

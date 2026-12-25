@@ -11,6 +11,7 @@ import com.giracle.android.data.net.SessionEnd
 import com.giracle.android.data.net.WsClient
 import com.giracle.android.data.net.buildOkHttp
 import com.giracle.android.data.net.readable
+import com.giracle.android.data.net.serverText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,7 +51,10 @@ class AppGraph(context: Context) {
             kotlinx.coroutines.CoroutineExceptionHandler { _, e -> android.util.Log.e(UNCAUGHT_TAG, "uncaught in app scope", e) },
     )
 
-    val http: OkHttpClient = buildOkHttp(prefs, File(appContext.cacheDir, "http"))
+    private val requestBudget = com.giracle.android.data.net.RequestBudget(prefs.requestMemory)
+    val http: OkHttpClient = buildOkHttp(prefs, File(appContext.cacheDir, "http"), requestBudget)
+    /** 画像用。回数制限の手前で待たせても、ほかの問い合わせを止めない (D-194) */
+    val imageHttp: OkHttpClient = com.giracle.android.data.net.imageHttp(http)
 
     @Volatile var endpoint: Endpoint = Endpoint.parse(prefs.serverUrl ?: DEFAULT_SERVER, prefs.directBackend)
         ?: Endpoint.parse(DEFAULT_SERVER)!!
@@ -85,7 +89,7 @@ class AppGraph(context: Context) {
     }
 
     /** 他の人がアイコンを変えたら表示を替える (#148、D-082) */
-    val avatars = com.giracle.android.data.AvatarFreshness(http, scope, object : com.giracle.android.data.AvatarFreshness.IconCache {
+    val avatars = com.giracle.android.data.AvatarFreshness(imageHttp, scope, object : com.giracle.android.data.AvatarFreshness.IconCache {
         private val loader get() = coil3.SingletonImageLoader.get(appContext)
         override fun diskBytes(url: String): ByteArray? {
             val disk = loader.diskCache ?: return null
@@ -98,6 +102,8 @@ class AppGraph(context: Context) {
             mem.keys.filter { it.key == url }.forEach { mem.remove(it) }
         }
     })
+    /** Coil の読み込みに使う。取ったばかりのアイコンを、確かめのためにもう一度取らない (D-201) */
+    val imageLoads: OkHttpClient by lazy { imageHttp.newBuilder().apply { interceptors().add(0, avatars.loads) }.build() }
 
     /**
      * 新しい版の確認 (#147、D-086)。Giracle サーバー用の [http] は使わない (GitHub に Giracle の認証情報を送らない)。
@@ -121,7 +127,7 @@ class AppGraph(context: Context) {
     /** 電波が無くて送れなかったメッセージ (#30、D-029) */
     val outbox = com.giracle.android.data.Outbox(File(appContext.filesDir, "outbox.json"))
 
-    private val outboxSender = object : com.giracle.android.data.Outbox.Sender {
+    internal val outboxSender = object : com.giracle.android.data.Outbox.Sender {
         override suspend fun send(item: com.giracle.android.data.OutboxItem): String =
             store.send(item.channelId, item.text, item.fileIds, item.replyTo).id
         override suspend fun recent(channelId: String) = store.recentForResend(channelId)
@@ -135,6 +141,15 @@ class AppGraph(context: Context) {
         android.util.Log.i("Outbox", "flush requested: items=${outbox.items.value.size} only=${only != null}")
         scope.launch { outbox.flush(outboxSender, only) }
     }
+
+    /** 送信待ちを送り、送り終える (か失敗する) まで待つ ([com.giracle.android.notify.OutboxJob]) */
+    suspend fun flushOutboxNow() {
+        if (_phase.value is AppPhase.SignedIn) outbox.flush(outboxSender)
+    }
+
+    /** つながれば送れる送信待ちがあるか */
+    fun outboxNeedsNetwork(): Boolean =
+        _phase.value is AppPhase.SignedIn && !outbox.refusedLogin && outbox.items.value.any { it.error == null && it.uploading == 0 }
 
     /** 送信待ちの 1 件だけを送り、送り終える (か失敗する) まで待つ */
     suspend fun flushOutboxItem(localId: String) { outbox.flush(outboxSender, localId) }
@@ -212,6 +227,19 @@ class AppGraph(context: Context) {
                 }
             }
         }
+        scope.launch {
+            // 送信待ちがある間は、つながったら OS に起こしてもらう。返信の知らせも、箱の中身に合わせる (D-202)
+            var waiting = emptySet<String>()
+            var first = true
+            outbox.items.collect { items ->
+                val now = items.filter { it.error == null && it.uploading == 0 }.mapTo(HashSet()) { it.localId }
+                if (_phase.value is AppPhase.SignedIn && (now - waiting).isNotEmpty()) com.giracle.android.notify.OutboxJob.schedule(appContext, keepExisting = first)
+                else if (now.isEmpty() && waiting.isNotEmpty()) com.giracle.android.notify.OutboxJob.cancel(appContext)
+                if (now != waiting) com.giracle.android.notify.Notifier.updateWaiting(appContext, items)
+                waiting = now
+                first = false
+            }
+        }
         scope.launch(Dispatchers.IO) {
             // 背面に回ったときのスナップショットを書く。書き込みはこの 1 本だけで行い、重ならない (#67)。
             // 書いている間に次が来たら、書き終えてから最新の 1 つだけを書く (StateFlow は途中の値を飛ばす)
@@ -236,7 +264,10 @@ class AppGraph(context: Context) {
     private suspend fun onUnauthorized(token: String) {
         val s = store
         if (_phase.value !is AppPhase.SignedIn || token != prefs.token || s.sessionExpired.value) return
-        if (inForeground) s.checkSession() else unchecked401 = token
+        if (!inForeground) unchecked401 = token
+        // 回数制限で消されたと分かっているので、確かめない (聞くほど、未ログインの回数に数えられる。D-194)
+        else if (prefs.isDead(token)) s.expire()
+        else s.checkSession()
     }
 
     private fun readSnapshot(userId: String): com.giracle.android.data.Snapshot? = runCatching {
@@ -268,6 +299,7 @@ class AppGraph(context: Context) {
 
     fun setServer(url: String, direct: Boolean): Boolean {
         val ep = Endpoint.parse(url, direct) ?: return false
+        if (ep.origin != endpoint.origin) requestBudget.onServerChanged()
         endpoint = ep
         api.endpoint = ep
         prefs.serverUrl = url.trim()
@@ -290,7 +322,13 @@ class AppGraph(context: Context) {
     }
 
     suspend fun signUp(username: String, password: String, invite: String?) {
-        api.signUp(username, password, invite)
+        try {
+            api.signUp(username, password, invite)
+        } catch (e: ApiException) {
+            // 前の試みで登録だけ済み、応答が失われていることがある (#329、D-193)。同じ名前とパスワードで入れれば、自分のもの
+            if (serverText(e.body) != "User already exists") throw e
+            try { return signIn(username, password) } catch (_: ApiException) { throw e }
+        }
         signIn(username, password)
     }
 
@@ -474,7 +512,7 @@ class AppGraph(context: Context) {
                 if (end == SessionEnd.Revoked || uid == null) null
                 else com.giracle.android.data.KeptSession(
                     serverUrl = prefs.serverUrl.orEmpty(), direct = prefs.directBackend, userId = uid,
-                    username = from.me.value?.name, at = System.currentTimeMillis(), expired = end == SessionEnd.Expired,
+                    username = from.me.value?.name, at = System.currentTimeMillis(), expired = end == SessionEnd.Expired, limited = prefs.rateLimited,
                     openChannelId = opened?.first, openMessageId = opened?.second,
                 ),
             )
@@ -494,11 +532,14 @@ class AppGraph(context: Context) {
      * 通知からの返信が、ログインが切れていて ([e] が 401・回数制限の 429) 断られたのなら、文を送信待ちに残してよいか。
      * ログインの終わりとしては扱わない (次にアプリを開いたときに分かる)
      */
-    suspend fun keepsReplyAfter(e: Exception): Boolean = when {
-        e !is ApiException -> false
-        _phase.value == AppPhase.SignedOut -> prefs.kept != null
-        e.code == 429 -> prefs.rateLimited
-        else -> e.isUnauthorized && askSessionEnd(e.body) != SessionEnd.Revoked
+    suspend fun keepsReplyAfter(e: Exception): Boolean {
+        if (e !is ApiException) return false
+        // ログインを終わらせる処理の途中を見ない (印が消えた後で画面の状態が替わる前に読むと、文を捨ててしまう)
+        synchronized(endLock) {
+            if (_phase.value == AppPhase.SignedOut) return prefs.kept != null
+            if (prefs.rateLimited && (e.code == 429 || e.isUnauthorized)) return true
+        }
+        return e.isUnauthorized && askSessionEnd(e.body) != SessionEnd.Revoked
     }
 
     /** ログインできた [userId] が、残したものの持ち主なら引き継ぎ、違えば捨ててから、画面をログイン済みにする (D-186) */

@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -82,8 +83,11 @@ class SessionKeepTest {
         @Volatile var loginFails = false
         /** 開けるまで、送信への応答を止める */
         @Volatile var sendGate: CountDownLatch? = null
+        /** 開けるまで、自分の情報 (参加しているチャンネル) への応答を止める */
+        @Volatile var meGate: CountDownLatch? = null
         /** ログインの確かめ (`verify-token`) を受けた数 */
         val verified = AtomicInteger()
+        private val logins = AtomicInteger()
         val sent = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         val url get() = server.url("/").toString()
@@ -96,7 +100,7 @@ class SessionKeepTest {
             if (p == "/api/user/sign-in") {
                 if (loginFails) return no("Auth info is incorrect")
                 ended = false
-                return ok("""{"userId":"$loginAs"}""").newBuilder().addHeader("Set-Cookie", "token=t-$loginAs; Path=/").build()
+                return ok("""{"userId":"$loginAs"}""").newBuilder().addHeader("Set-Cookie", "token=t-$loginAs-${logins.incrementAndGet()}; Path=/").build()
             }
             if (p == "/api/server/config") return ok("""{"name":"test"}""")
             if (p == "/ws") return MockResponse.Builder().code(404).build()
@@ -124,6 +128,7 @@ class SessionKeepTest {
             if (p == "/api/user/verify-token") verified.incrementAndGet()
             if (ended) return no(httpBody)
             if (p == "/api/role-needed") return no("Role level not enough")
+            if (p == "/api/user/info/u1") meGate?.await(20, TimeUnit.SECONDS)
             return when (p) {
                 "/api/user/info/u1", "/api/user/info/u9" -> ok("""{"id":"${p.takeLast(2)}","name":"me-${p.takeLast(2)}","ChannelJoin":[{"userId":"u1","channelId":"c0"}]}""")
                 "/api/message/get-new" -> ok("{}")
@@ -154,7 +159,7 @@ class SessionKeepTest {
     }
 
     @After fun tearDown() {
-        fakes.forEach { it.sendGate?.countDown() }
+        fakes.forEach { it.sendGate?.countDown(); it.meGate?.countDown() }
         graph.ws.stop()
         Thread.sleep(100)
         fakes.forEach { runCatching { it.server.close() } }
@@ -328,6 +333,17 @@ class SessionKeepTest {
         assertNothingLeft()
     }
 
+    /** 回数制限で消されたら、サーバーに聞かずに (聞くほど回線ごとの回数に数えられる) ログイン画面へ移り、理由を出す (D-194) */
+    @Test fun rateLimitedGoesToLoginWithoutAsking() {
+        ready()
+        val before = fake.verified.get()
+        fake.limitNext = true
+        runBlocking { runCatching { graph.api.message("m5") } }
+        waitFor("ログイン画面") { graph.phase.value == AppPhase.SignedOut }
+        assertEquals(before, fake.verified.get())
+        assertEquals(true, graph.prefs.kept?.limited)
+    }
+
     @Test fun replyFromNotificationIsKeptWhenRateLimited() {
         graph.ws.stop(); fake.limitNext = true
         replyFromNotification("通知から")
@@ -395,8 +411,27 @@ class SessionKeepTest {
         rule.onNodeWithTag(TestTags.LOGIN_PASSWORD).performTextInput("pass")
         rule.onNodeWithTag(TestTags.LOGIN_SUBMIT).performClick()
         waitUi("元の発言") { exists(TestTags.message("m5")) }
+        waitUi("入力欄") { exists(TestTags.COMPOSER_INPUT) } // 発言と自分の情報は、どちらが先に届くか決まっていない
         assertEquals("打ちかけ", textOf(TestTags.COMPOSER_INPUT))
         assertNull(graph.takeOpenAfterSignIn()) // 1 度だけ
+    }
+
+    /** 入り直した直後、自分の情報が発言やチャンネルの一覧より遅れても、参加しているチャンネルに「参加する」を出さない (D-207) */
+    @Test fun joinIsNotOfferedBeforeMembershipIsKnown() {
+        write(); end()
+        val gate = CountDownLatch(1)
+        fake.meGate = gate
+        rule.setContent { Root(graph, open) }
+        waitUi("ログイン画面") { exists(TestTags.LOGIN_PASSWORD) }
+        rule.onNodeWithTag(TestTags.LOGIN_PASSWORD).performTextInput("pass")
+        rule.onNodeWithTag(TestTags.LOGIN_SUBMIT).performClick()
+        waitUi("発言と一覧") { exists(TestTags.message("m5")) && graph.store.channels.value.isNotEmpty() }
+        rule.waitForIdle()
+        assertNull(graph.store.me.value)
+        assertTrue(rule.onAllNodesWithText("参加する").fetchSemanticsNodes().isEmpty())
+        gate.countDown()
+        waitUi("入力欄") { exists(TestTags.COMPOSER_INPUT) }
+        assertEquals("直し中", textOf(TestTags.COMPOSER_INPUT))
     }
 
     /** 送った直後に期限が切れ、ログイン画面になってから断られた */

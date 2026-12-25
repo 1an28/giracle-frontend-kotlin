@@ -1,5 +1,7 @@
 package com.giracle.android.notify
 
+import coil3.network.httpHeaders
+import com.giracle.android.data.net.urgentImageHeaders
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
@@ -10,14 +12,17 @@ import androidx.core.content.FileProvider
 import coil3.SingletonImageLoader
 import coil3.decode.BitmapFactoryDecoder
 import coil3.request.CachePolicy
+import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.giracle.android.AppGraph
 import com.giracle.android.data.NoticePhoto
+import com.giracle.android.data.Outbox
 import com.giracle.android.ui.common.ShareFiles
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
@@ -51,11 +56,17 @@ internal object NoticePhotos {
      * 画面と同じ画像の入れ物 (ディスク) を通すので、後でチャンネルを開いたときに取り直さない
      */
     suspend fun load(context: Context, graph: AppGraph, photo: NoticePhoto): ByteArray? = withTimeoutOrNull(TIMEOUT_MS) {
-        val req = ImageRequest.Builder(context).data(graph.api.fileUrl(photo.file.id)).size(MAX_PX)
+        val req = ImageRequest.Builder(context).data(graph.api.fileUrl(photo.file.id)).size(MAX_PX).httpHeaders(urgentImageHeaders)
             // GIF も 1 枚目だけを読む
             .decoderFactory(BitmapFactoryDecoder.Factory())
             .memoryCachePolicy(CachePolicy.DISABLED).allowHardware(false).build()
-        val bmp = (SingletonImageLoader.get(context).execute(req) as? SuccessResult)?.image?.toBitmap() ?: return@withTimeoutOrNull null
+        var res = SingletonImageLoader.get(context).execute(req)
+        // 回線の失敗なら、時間の限り間をおいてやり直す (D-200)。サーバーに断られた・読めない画像は、やり直しても同じ
+        while (res is ErrorResult && Outbox.isNetworkFailure(res.throwable)) {
+            delay(PushLookup.retryWaitsMs.first())
+            res = SingletonImageLoader.get(context).execute(req)
+        }
+        val bmp = (res as? SuccessResult)?.image?.toBitmap() ?: return@withTimeoutOrNull null
         withContext(Dispatchers.Default) { encode(bmp) }
     }.also { if (it == null) Log.i(TAG, "no photo: keep text") }
 
