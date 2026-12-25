@@ -63,6 +63,9 @@ class Outbox(file: File) {
     private val _items = MutableStateFlow(load())
     val items: StateFlow<List<OutboxItem>> = _items
     private val mutex = Mutex()
+    /** 前回の [flush] が、ログインを断られて止まったか。時間をおいても送れないので、自動でやり直さない */
+    @Volatile var refusedLogin = false
+        private set
     private val usedFile = SafeFile(File(file.path + ".used"))
     /**
      * 送信待ちの箱が「届いていた」とみなした・送ったメッセージの ID (新しいものが後)。
@@ -153,11 +156,28 @@ class Outbox(file: File) {
     }
 
     /**
+     * [add] で入れた [item] の 1 回目の送信 (D-202)。送る前に箱へ書いておくので、途中でプロセスが終わっても失わない。
+     * まだ一度も送っていないので、[flush] と違って、届いているかを履歴で確かめない (「了解」のような同じ文を取り違えず、問い合わせも増えない)。
+     * 失敗は投げ、[item] は箱に残る。[flush] が先に送っていたら何もしない
+     */
+    suspend fun sendFirst(item: OutboxItem, sender: Sender): Unit = mutex.withLock {
+        if (_items.value.none { it.localId == item.localId && it.error == null }) return
+        markUsed(sender.send(item))
+        remove(item.localId)
+    }
+
+    /** サーバーに断られた。自動では送らず、[reason] を付けて残す */
+    suspend fun reject(localId: String, reason: String) {
+        change(localId, { true }) { it.copy(error = reason) }
+    }
+
+    /**
      * 送信待ちを古い順に送る。[only] を指定したときはそれだけを送る (断られたものも含めて、利用者が「今すぐ送る」を選んだとき)。
      * @return 送れた (または届いていたと分かった) 件数
      */
     suspend fun flush(sender: Sender, only: String? = null): Int = mutex.withLock {
         var done = 0
+        refusedLogin = false
         val targets = _items.value.filter { it.uploading == 0 && if (only != null) it.localId == only else it.error == null }
         val recentByChannel = HashMap<String, List<Message>>()
         for (item in targets) {
@@ -182,7 +202,7 @@ class Outbox(file: File) {
                 remove(item.localId)
                 done++
             } catch (e: ApiException) {
-                if (e.isUnauthorized) { Log.i(TAG, "unauthorized: ${item.localId}"); break }
+                if (e.isUnauthorized) { Log.i(TAG, "unauthorized: ${item.localId}"); refusedLogin = true; break }
                 // 応答を失って OkHttp が内側で送り直すと、サーバーは「添付済みのファイル」として断る。1 回目が届いていれば、断られたのではない (D-173)
                 val delivered = if (item.fileIds.isEmpty()) null else try {
                     findDelivered(item, sender.recent(item.channelId), sender.myUserId, used)
