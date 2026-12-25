@@ -89,7 +89,7 @@ object Notifier {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     /** チャンネルごとの、通知に出している最近のメッセージ (会話の形でまとめる。D-022) */
-    private class Line(val messageId: String?, val senderId: String?, val sender: String, val text: String, val time: Long, val isMe: Boolean = false, var forMe: Boolean = false) {
+    private class Line(val messageId: String?, var senderId: String?, val sender: String, var text: String, var time: Long, val isMe: Boolean = false, var forMe: Boolean = false) {
         var icon: IconCompat? = null
         /** 通知に載せたか。アイコンを待っている間は false */
         var posted = false
@@ -242,6 +242,45 @@ object Notifier {
                 line.alerted = true
                 lastAlerts[ch] = LastAlert(any = now, forMe = if (line.forMe) now else lastAlerts[ch]?.forMe)
             }
+        }
+    }
+
+    /**
+     * 出してある通知に、後から分かったもの (送信者のアイコン・送信時刻・チャンネル名・文・写真) を足し、鳴らさずに差し替える (D-200)。
+     * [alreadyRead] は、ほかの端末で読んでいたと後から分かったとき。その発言が最後なら通知を消す。
+     * 待つ間に通知が消えた (払った・読んだ・ログアウトした) ら、出し直さない
+     */
+    suspend fun fill(context: Context, n: InAppNotice, alreadyRead: Boolean) {
+        val ch = n.channelId ?: return
+        val line = synchronized(conversations) {
+            val q = conversations[ch] ?: return
+            val l = q.firstOrNull { it.messageId != null && it.messageId == n.messageId } ?: return
+            // 最後の発言がこれなら、押したとき・既読で消すときの元も差し替える。もう返信していたら、既読で消さない決まり (#38) を保つ
+            if (lastNotices[ch]?.messageId == n.messageId) lastNotices[ch] = if (q.last().isMe) n.copy(createdAt = null) else n
+            if (n.createdAt != null) {
+                l.senderId = n.senderId
+                l.text = n.body
+                l.time = sentAt(n.createdAt)
+                l.photo = n.photo
+                q.sortBy { it.time }
+            }
+            l
+        }
+        if (alreadyRead) {
+            if (synchronized(conversations) { lastNotices[ch]?.createdAt == n.createdAt }) cancelChannel(context, ch)
+            return
+        }
+        val graph = (context.applicationContext as GiracleApp).graph
+        val channelName = n.channelName ?: graph.store.channels.value.firstOrNull { it.id == ch }?.name
+        val icon = n.senderId?.let { senderIcon(context, it) }
+        ChannelShortcuts.publish(context, ch, channelName)
+        synchronized(conversations) {
+            val lines = conversations[ch]?.takeIf { line in it } ?: return
+            if (ch !in postedChannels(context)) return
+            if (icon != null) line.icon = icon
+            if (!notify(context, channelTag(ch), channelBuilder(context, ch, lastNotices[ch] ?: n, lines, channelName).setOnlyAlertOnce(true))) return
+            markPosted(context, ch, lines)
+            loadPhoto(context, graph, ch, line, channelName)
         }
     }
 
