@@ -51,7 +51,7 @@ class ErrorTextTest {
         assertEquals("チャンネルが見つかりません。削除されたか、見る権限がありません", text(404, "Channel not found"))
         assertEquals("メッセージが長すぎます (3000 文字まで)", text(400, "Message is too long. Maximum length is 3000"))
         assertEquals("操作が多すぎます。少し待ってください", text(429, "Too Many Requests"))
-        assertEquals("サーバーが処理できませんでした (500)。入力が長すぎるか、サーバー側の問題です", text(500, "somethin went wrong :("))
+        assertEquals("サーバーが処理できませんでした (500)。入力が長すぎる、同じ名前が既にある、サーバー側の問題のどれかです", text(500, "somethin went wrong :("))
     }
 
     @Test fun unknownReasonsAreShownAsTheyAre() {
