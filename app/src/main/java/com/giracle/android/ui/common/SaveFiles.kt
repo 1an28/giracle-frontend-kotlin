@@ -90,6 +90,6 @@ private fun download(ctx: Context, graph: AppGraph, f: FileAttached) {
         ctx.toast("ダウンロードを開始しました")
     } catch (e: Exception) {
         Log.w("GiracleSave", "保存できない", e)
-        ctx.toast("ダウンロードできません: ${e.message}")
+        ctx.toast("ダウンロードを始められませんでした")
     }
 }

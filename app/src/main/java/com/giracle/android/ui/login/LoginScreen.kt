@@ -90,7 +90,7 @@ fun LoginScreen() {
                 server = graph.probeServer()
             } catch (e: Exception) {
                 server = null
-                error = "サーバーに接続できません: ${e.userMessage()}"
+                error = e.userMessage()
             } finally { busy = false }
         }
     }
