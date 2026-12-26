@@ -80,11 +80,12 @@ import com.giracle.android.ui.common.userMessage
 import kotlinx.coroutines.launch
 
 private val TABS = listOf("プロフィール", "表示", "チャット", "通知", "セッション", "Bot", "このアプリ")
+const val NOTIFICATION_TAB = 3
 
 /** 設定 (Web 版 routes/config.tsx) + このアプリ独自の設定 */
 @Composable
-fun SettingsScreen() {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+fun SettingsScreen(initialTab: Int = 0) {
+    var tab by rememberSaveable { mutableIntStateOf(initialTab) }
     // ほかのタブを見て戻っても、打った文字を残す (D-159)
     val tabStates = rememberSaveableStateHolder()
     SubScreen("設定") { pad ->
@@ -98,7 +99,7 @@ fun SettingsScreen() {
                         0 -> ProfileTab()
                         1 -> DisplayTab()
                         2 -> ChatTab()
-                        3 -> NotificationTab()
+                        NOTIFICATION_TAB -> NotificationTab()
                         4 -> SessionTab()
                         5 -> BotTab()
                         6 -> AppTab()
@@ -250,6 +251,7 @@ private fun ColumnScope.NotificationTab() {
     val s by graph.prefs.settings.collectAsStateWithLifecycle()
     val cfg by store.notificationConfig.collectAsStateWithLifecycle()
     val muted by store.mutedChannels.collectAsStateWithLifecycle()
+    val forMeOnly by graph.prefs.forMeOnlyChannels.collectAsStateWithLifecycle()
     val channels by store.channels.collectAsStateWithLifecycle()
     fun update(enabled: Boolean?, mode: String?) = scope.launch {
         runCatching { store.notificationConfig.value = graph.api.updateNotificationConfig(enabled, mode) }.onFailure { ctx.toast(it.userMessage()) }
@@ -280,6 +282,17 @@ private fun ColumnScope.NotificationTab() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("#" + (channels.firstOrNull { it.id == id }?.name ?: id), Modifier.weight(1f))
             TextButton(onClick = { scope.launch { runCatching { store.setMuted(id, false) } } }) { Text("解除") }
+        }
+    }
+    val shown = forMeOnly - muted
+    if (shown.isNotEmpty()) {
+        Text("自分宛てだけのチャンネル (この端末だけ)", style = MaterialTheme.typography.titleSmall)
+        shown.forEach { id ->
+            val name = "#" + (channels.firstOrNull { it.id == id }?.name ?: id)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(name, Modifier.weight(1f))
+                TextButton(onClick = { graph.prefs.setForMeOnly(id, false) }, Modifier.semantics { contentDescription = "$name の「自分宛てだけ」を解除" }) { Text("解除") }
+            }
         }
     }
 }

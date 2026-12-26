@@ -73,6 +73,7 @@ import com.giracle.android.ui.login.LoginScreen
 import com.giracle.android.ui.manage.ManageServerScreen
 import com.giracle.android.ui.members.MembersScreen
 import com.giracle.android.ui.search.SearchScreen
+import com.giracle.android.ui.settings.NOTIFICATION_TAB
 import com.giracle.android.ui.settings.SettingsScreen
 import com.giracle.android.ui.theme.GiracleTheme
 import kotlinx.coroutines.delay
@@ -266,6 +267,7 @@ private fun SignedIn(p: AppPhase.SignedIn, graph: AppGraph, pendingOpen: Mutable
                                             Screen.Members -> MembersScreen()
                                             Screen.ChannelBrowser -> ChannelBrowserScreen()
                                             Screen.Settings -> SettingsScreen()
+                                            Screen.NotificationSettings -> SettingsScreen(initialTab = NOTIFICATION_TAB)
                                             Screen.ManageServer -> ManageServerScreen()
                                             Screen.Home, is Screen.Channel -> Unit
                                         }
@@ -294,7 +296,7 @@ private fun Screen.testTag(): String = when (this) {
     is Screen.Search -> TestTags.SCREEN_SEARCH
     Screen.Members -> TestTags.SCREEN_MEMBERS
     Screen.ChannelBrowser -> TestTags.SCREEN_CHANNEL_BROWSER
-    Screen.Settings -> TestTags.SCREEN_SETTINGS
+    Screen.Settings, Screen.NotificationSettings -> TestTags.SCREEN_SETTINGS
     Screen.ManageServer -> TestTags.SCREEN_MANAGE_SERVER
 }
 

@@ -67,6 +67,11 @@ class PushServiceImpl : PushService() {
             Log.i(TAG, "skip: in foreground")
             return
         }
+        // 「自分宛てだけ」のチャンネルの、ふつうの新着 (D-218)。種類が分からないものは出す
+        if (graph.prefs.silences(p.data?.channelId, p.data?.forMe ?: true)) {
+            Log.i(TAG, "skip: for-me-only channel")
+            return
+        }
         Log.i(TAG, "post notification (canPost=${Notifier.canPost(this)})")
         // 題は「<名前> さんからのメンション」の形 (giracle-backend の SendMessageNotifications.ts)。名前を取り出して会話の形にする
         val sender = SENDER.find(p.title)?.groupValues?.get(1)

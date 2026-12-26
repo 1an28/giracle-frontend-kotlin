@@ -35,6 +35,10 @@ object TestTags {
     const val SCREEN_MANAGE_SERVER = "screen.manage_server"
     const val MANAGE_DELETE_OLD_FILES = "manage.delete_old_files"
 
+    /** チャンネル情報の通知の選択肢 (D-218)。[level] は NotifyLevel の名前 */
+    fun notifyLevel(level: String) = "channel_settings.notify:$level"
+    const val NOTIFY_OPEN_SETTINGS = "channel_settings.notify_open_settings"
+
     /** 確かめのダイアログ (D-154) の実行と取り消し */
     const val CONFIRM_OK = "confirm.ok"
     const val CONFIRM_CANCEL = "confirm.cancel"

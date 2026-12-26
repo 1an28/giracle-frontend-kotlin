@@ -1575,9 +1575,40 @@ class ChatStore(
         api.inboxClear()
     }
 
-    suspend fun setMuted(channelId: String, muted: Boolean) {
+    /** ミュートの切り替えと取り直しを重ねない (古い答えで、変えたばかりの印を戻さないため) */
+    private val muteLock = Mutex()
+
+    suspend fun setMuted(channelId: String, muted: Boolean): Unit = muteLock.withLock { sendMuted(channelId, muted) }
+
+    private suspend fun sendMuted(channelId: String, muted: Boolean) {
         if (muted) api.muteChannel(channelId) else api.unmuteChannel(channelId)
         mutedChannels.update { if (muted) it + channelId else it - channelId }
+    }
+
+    /**
+     * チャンネルの通知の範囲を選ぶ (D-218)。ミュートはサーバーの設定、「自分宛てだけ」はこの端末の設定。
+     * 途中で失敗・中断しても、選んだものより多く鳴らないよう、絞る方を先に・広げる方を後にする。
+     * ミュートしても「自分宛てだけ」は忘れない (解除したら戻る)
+     */
+    suspend fun setNotifyLevel(channelId: String, level: NotifyLevel): Unit = muteLock.withLock {
+        val muted = channelId in mutedChannels.value
+        when (level) {
+            NotifyLevel.Muted -> if (!muted) sendMuted(channelId, true)
+            NotifyLevel.ForMe -> {
+                prefs.setForMeOnly(channelId, true)
+                if (muted) sendMuted(channelId, false)
+            }
+            NotifyLevel.All -> {
+                if (muted) sendMuted(channelId, false)
+                prefs.setForMeOnly(channelId, false)
+            }
+        }
+    }
+
+    /** 全体の通知設定とミュートを取り直す。Web 版で変えても知らせは来ない (backend の原文) */
+    suspend fun refreshNotificationSettings() {
+        notificationConfig.value = api.notificationConfig()
+        muteLock.withLock { mutedChannels.value = api.mutedChannels().map { it.channelId }.toSet() }
     }
 
     /**
@@ -1754,7 +1785,7 @@ class ChatStore(
             hasNew.update { it + (m.channelId to true) }
             val cfg = notificationConfig.value
             val wantsAll = cfg.mode == "all" || prefs.settings.value.notifyAll
-            if (!m.isSystemMessage && cfg.enabled && cfg.mode != "off" && wantsAll && m.channelId !in mutedChannels.value) {
+            if (!m.isSystemMessage && cfg.enabled && cfg.mode != "off" && wantsAll && m.channelId !in mutedChannels.value && !prefs.silences(m.channelId, forMe = false)) {
                 notifyWithName(m.userId) { known ->
                     val name = known ?: "新着メッセージ"
                     val ch = channels.value.firstOrNull { it.id == m.channelId }?.name

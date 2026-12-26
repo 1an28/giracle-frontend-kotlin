@@ -6,6 +6,7 @@ import com.giracle.android.ui.search.searchSnippet
 import com.giracle.android.data.AvatarFreshness
 import com.giracle.android.data.ChatStore
 import com.giracle.android.data.Prefs
+import com.giracle.android.data.NotifyLevel
 import com.giracle.android.data.model.Message
 import com.giracle.android.data.net.Endpoint
 import com.giracle.android.data.net.GiracleApi
@@ -153,6 +154,11 @@ class LiveServerTest {
         }
         assertTrue(a.api.userList(username = "bob$suffix").any { it.id == bId })
         a.store.setMuted(ch, true); assertTrue(a.api.mutedChannels().any { it.channelId == ch }); a.store.setMuted(ch, false)
+        // 「自分宛てだけ」は端末だけ、ミュートはサーバー (D-218)。取り直した設定には持ち主が入る (空なら「まだ取れていない」と扱う)
+        a.store.setNotifyLevel(ch, NotifyLevel.Muted); assertTrue(a.api.mutedChannels().any { it.channelId == ch })
+        a.store.setNotifyLevel(ch, NotifyLevel.ForMe); assertTrue(a.api.mutedChannels().none { it.channelId == ch })
+        a.store.setNotifyLevel(ch, NotifyLevel.All)
+        a.store.refreshNotificationSettings(); assertTrue(a.store.notificationConfig.value.userId.isNotEmpty())
         assertEquals("all", a.api.updateNotificationConfig(true, "all").mode)
         assertTrue(a.api.sessions().any { it.thisIsYou })
 

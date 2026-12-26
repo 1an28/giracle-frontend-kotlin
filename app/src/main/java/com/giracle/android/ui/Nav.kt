@@ -14,6 +14,8 @@ sealed interface Screen {
     data object Members : Screen
     data object ChannelBrowser : Screen
     data object Settings : Screen
+    /** 設定の「通知」のタブを開いた形 */
+    data object NotificationSettings : Screen
     data object ManageServer : Screen
 }
 
@@ -115,6 +117,7 @@ internal object NavigatorCodec {
         Screen.Members -> "members"
         Screen.ChannelBrowser -> "channelBrowser"
         Screen.Settings -> "settings"
+        Screen.NotificationSettings -> "notificationSettings"
         Screen.ManageServer -> "manageServer"
     }
 
@@ -130,6 +133,7 @@ internal object NavigatorCodec {
             "members" -> Screen.Members
             "channelBrowser" -> Screen.ChannelBrowser
             "settings" -> Screen.Settings
+            "notificationSettings" -> Screen.NotificationSettings
             "manageServer" -> Screen.ManageServer
             else -> null
         }
