@@ -423,7 +423,7 @@ class ChatStore(
             async { applyInbox(api.inbox()) },
             async { customEmoji.value = api.customEmoji() },
             async { runCatching { notificationConfig.value = api.notificationConfig() } },
-            async { runCatching { mutedChannels.value = api.mutedChannels().map { it.channelId }.toSet() } },
+            async { runCatching { fetchMuted() } },
         )
         tasks.awaitAll()
         }
@@ -1575,14 +1575,27 @@ class ChatStore(
         api.inboxClear()
     }
 
-    /** ミュートの切り替えと取り直しを重ねない (古い答えで、変えたばかりの印を戻さないため) */
+    /** ミュートの切り替えどうしを重ねない。取り直しでは持たない (遅い回線で、選んでも待たされるため) */
     private val muteLock = Mutex()
+    /** ミュートの切り替えの始めと終わりに進める。取り直しの間に進んでいたら、その答えは古いかもしれない */
+    private val muteChanges = java.util.concurrent.atomic.AtomicInteger()
 
     suspend fun setMuted(channelId: String, muted: Boolean): Unit = muteLock.withLock { sendMuted(channelId, muted) }
 
     private suspend fun sendMuted(channelId: String, muted: Boolean) {
+        muteChanges.incrementAndGet()
         if (muted) api.muteChannel(channelId) else api.unmuteChannel(channelId)
-        mutedChannels.update { if (muted) it + channelId else it - channelId }
+        synchronized(muteChanges) {
+            muteChanges.incrementAndGet()
+            mutedChannels.update { if (muted) it + channelId else it - channelId }
+        }
+    }
+
+    /** ミュートを取り直す。待つ間に切り替えたら、変えたばかりの印を戻さないよう、答えを捨てる */
+    private suspend fun fetchMuted() {
+        val before = muteChanges.get()
+        val got = api.mutedChannels().map { it.channelId }.toSet()
+        synchronized(muteChanges) { if (muteChanges.get() == before) mutedChannels.value = got }
     }
 
     /**
@@ -1608,7 +1621,7 @@ class ChatStore(
     /** 全体の通知設定とミュートを取り直す。Web 版で変えても知らせは来ない (backend の原文) */
     suspend fun refreshNotificationSettings() {
         notificationConfig.value = api.notificationConfig()
-        muteLock.withLock { mutedChannels.value = api.mutedChannels().map { it.channelId }.toSet() }
+        fetchMuted()
     }
 
     /**

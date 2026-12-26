@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import mockwebserver3.MockResponse
@@ -42,6 +43,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.unifiedpush.android.connector.data.PushMessage
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** チャンネルごとの通知の範囲 (D-218) */
 @RunWith(RobolectricTestRunner::class)
@@ -56,17 +59,22 @@ class NotifyLevelTest {
     private val asked = CopyOnWriteArrayList<String>()
     private val got = CopyOnWriteArrayList<InAppNotice>()
     @Volatile private var failMute = false
+    /** 取り直し (ミュートの一覧) への応答を止める */
+    @Volatile private var listGate: CountDownLatch? = null
     private lateinit var job: Job
     private var n = 0
 
     @Before fun setUp() {
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         server.dispatcher = object : mockwebserver3.Dispatcher() {
+            private fun json(data: String) = MockResponse.Builder().addHeader("Content-Type", "application/json").body("""{"message":"ok","data":$data}""").build()
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val p = request.url.encodedPath
                 if ("/notification/" in p) asked += p.substringAfterLast('/')
+                if (p.endsWith("/notification/config")) return json("""{"userId":"u1","enabled":true,"mode":"all"}""")
+                if (p.endsWith("/muted-channels")) { listGate?.await(20, TimeUnit.SECONDS); return json("""[{"channelId":"ch1"},{"channelId":"ch2"}]""") }
                 val ok = "mute-channel" in p && !failMute
-                return if (ok) MockResponse.Builder().addHeader("Content-Type", "application/json").body("""{"message":"ok","data":{}}""").build()
+                return if (ok) json("{}")
                 else MockResponse.Builder().code(404).body("nf").build()
             }
         }
@@ -79,7 +87,7 @@ class NotifyLevelTest {
         job = graph.scope.launch(Dispatchers.Unconfined, CoroutineStart.UNDISPATCHED) { store.notices.collect { got += it } }
     }
 
-    @After fun tearDown() { job.cancel(); Notifier.signOut(app); prefs.clearSession(); server.close() }
+    @After fun tearDown() { listGate?.countDown(); job.cancel(); Notifier.signOut(app); prefs.clearSession(); server.close() }
 
     private fun config(mode: String, enabled: Boolean = true) { store.notificationConfig.value = NotificationConfig("u1", enabled, mode) }
     private fun choose(level: NotifyLevel) = runBlocking { store.setNotifyLevel("ch1", level) }
@@ -183,6 +191,23 @@ class NotifyLevelTest {
             assertTrue(runCatching { choose(l) }.isFailure)
             assertEquals(setOf("ch1"), store.mutedChannels.value)
         }
+    }
+
+    /** 取り直しの応答が遅くても、選べばすぐ変わる。その後に届いた古い答えでは戻らない */
+    @Test fun slowRefreshNeitherBlocksNorReverts() {
+        store.mutedChannels.value = setOf("ch1")
+        val gate = CountDownLatch(1).also { listGate = it }
+        val refresh = graph.scope.launch { store.refreshNotificationSettings() }
+        val end = System.nanoTime() + 10_000_000_000
+        while ("muted-channels" !in asked) { check(System.nanoTime() < end); Thread.sleep(10) }
+        runBlocking { withTimeout(3_000) { store.setNotifyLevel("ch1", NotifyLevel.ForMe) } }
+        assertTrue(store.mutedChannels.value.isEmpty())
+        gate.countDown()
+        runBlocking { withTimeout(10_000) { refresh.join() } }
+        assertTrue("${store.mutedChannels.value}", store.mutedChannels.value.isEmpty())
+        // 変えていなければ、取り直した答えに替わる
+        runBlocking { store.refreshNotificationSettings() }
+        assertEquals(setOf("ch1", "ch2"), store.mutedChannels.value)
     }
 
     /** 端末に残り、期限切れなら残り、ログアウト・別の人なら消える */
