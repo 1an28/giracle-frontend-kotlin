@@ -677,6 +677,38 @@ class UiScreenshotTest {
         }
     }
 
+    /** ホームの行に出る、下書きと、止まっている発言 (D-211)。見た目の確認用 */
+    @Test fun homeDraftMark() = homeDraftMarkShot("20_home_draft_mark", "light")
+    @Test fun homeDraftMarkDark() = homeDraftMarkShot("20_home_draft_mark_dark", "dark")
+
+    private fun homeDraftMarkShot(name: String, theme: String) {
+        assumeTrue(server != null)
+        val (a, b, c, d) = listOf("a", "b", "c", "d").map { newChannel("0draft-$it") }
+        val app = ApplicationProvider.getApplicationContext<GiracleApp>()
+        com.giracle.android.ui.channel.Drafts.clear(app)
+        app.graph.outbox.clear()
+        app.graph.prefs.updateSettings { it.copy(theme = theme) }
+        startApp()
+        fun lastText(ch: String) = rule.onAllNodes(hasTestTag(TestTags.homeChannelLast(ch)), useUnmergedTree = true).fetchSemanticsNodes()
+            .firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
+        try {
+            fun draft(ch: String, text: String) { com.giracle.android.ui.channel.Drafts.set(ch, text); com.giracle.android.ui.channel.Drafts.persist(app, ch) }
+            val me = app.graph.prefs.userId
+            fun stopped(ch: String, text: String, error: String) =
+                runBlocking { app.graph.outbox.add(com.giracle.android.data.OutboxItem("s-$ch", ch, text, createdAt = System.currentTimeMillis(), error = error, userId = me)) }
+            draft(a, "@<$me> 明日の集合は 10 時で")
+            stopped(b, "資料を送りました。確認をお願いします", "本文が長すぎます")
+            stopped(c, "今から行きます", com.giracle.android.data.Outbox.HELD_OLD)
+            awaitAdvancing { lastText(a) == "下書き: @$adminUser 明日の集合は 10 時で" }
+            awaitAdvancing { lastText(b)?.startsWith("送れませんでした: ") == true && lastText(c)?.startsWith("まだ送っていません: ") == true }
+            waitTag(TestTags.homeChannel(d)); shot(name)
+        } finally {
+            com.giracle.android.ui.channel.Drafts.clear(app)
+            app.graph.outbox.clear()
+            app.graph.prefs.updateSettings { it.copy(theme = "system") }
+        }
+    }
+
     /**
      * ホームの行の、自分宛て (受信箱) の数のバッジ (D-107)。チャンネルごとに数が出て、ミュート中でも出て、既読にすると消える。
      * 受信箱の変化 1 回で、数の変わった行だけが組み直される (`HomeRowProbe` で数える)
