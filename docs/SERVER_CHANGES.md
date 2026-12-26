@@ -22,6 +22,7 @@ Android ネイティブアプリ (Giracle Native) を作るなかで分かった
 | S-10 | 相談 | アイコン・バナーの変更を知らせる | 急がない (アプリは取り直しで対応済み) | - |
 | S-11 | 相談 | 既読の時刻を前に戻せるようにする (「未読にする」) | 急がない (無くても困らない) | - |
 | S-13 | 相談 | ログインが、使っていても 14 日で切れる (Cookie の期限だけが延びる) | 相談したい (毎日使う人も 14 日ごとに入り直す作り) | [#343](https://github.com/1an28/giracle-frontend-kotlin/issues/343) |
+| S-15 | 不具合 | 検索の「添付あり」「URL あり」が必ず 500 になる | 急がない (直し方の案は下に。アプリの側でも絞り込める) | [#373](https://github.com/1an28/giracle-frontend-kotlin/issues/373) |
 | S-16 | 相談 | チャンネルごとの通知の範囲 (すべて / メンション・返信のみ) をサーバーに持つ | 急がない (アプリは端末ごとの設定で対応済み) | - |
 | S-4 | 情報 | そのほか気づいたこと | 対応不要 | - |
 
@@ -305,6 +306,26 @@ backend `ab702f7` の `Middlewares.ts` の `RateLimiter` は、ログインご�
 - E. 今のまま。上限の値だけ上げる
 
 組み合わせてもよい。
+
+---
+
+## S-15 検索で添付・URL の有無を指定すると、必ず 500 になる (不具合、#373)
+
+- **現象**: `GET /message/search` に `hasFileAttachment` か `hasUrlPreview` を付けると (`true`・`false` とも)、`500 somethin went wrong :(` になる。
+  サーバーの記録は `SQLiteError: no such column: Message.id`。backend `1bf0ee6` と `ab702f7` を手元で動かして確かめた (2026-12-26)。本番では確かめていない
+- **再現手順**: ログインして `GET /message/search?channelId=<ID>&loadIndex=1&hasFileAttachment=true`
+- **原因**: `src/queries/message.query.ts` の `search` は `db.query.messages.findMany` の条件に `exists(db.select().from(relTable).where(eq(relTable.messageId, messages.id)))` を渡す。
+  `findMany` は表に別名を付けるが、内側の問い合わせの `messages.id` は元の表の名前 (`Message.id`) のまま残り、見つからない
+  (主セッションの点検役が、drizzle-orm 0.45.4 と小さな DB だけで同じエラーになるのを確かめた)
+- **直し方の選択肢** (推奨ではない):
+  - A. `inArray` / `notInArray` に替える: `inArray(messages.id, db.select({ id: relTable.messageId }).from(relTable).where(isNotNull(relTable.messageId)))` の形。
+    `isNotNull` が要る。アップロードだけして送っていないファイルは `MessageFileAttached.messageId` が NULL で、`NOT IN` の中に NULL が 1 つでもあると、「添付なし」がエラーも出さずに 0 件になる (点検役が小さな DB で確かめた)。
+    `ab702f7` を `isNotNull` なしで書き換えて動かすと 4 通りとも 200 になり、添付の有無で正しく分かれたが、送っていないファイルが無い状態での結果。`isNotNull` を足した形はサーバー全体では動かしていない
+  - B. `findMany` の `where` を関数の形にし、渡される別名つきの表を内側で使う: `where: (m) => exists(db.select().from(relTable).where(eq(relTable.messageId, m.id)))`。
+    NULL の問題が無く、小さな DB では 4 通りとも正しく分かれた (点検役)。今の `search` は条件を配列で組み立てるので書き換えが要り、その形では試していない
+  - C. `findMany` をやめ、`db.select().from(messages)` で書く (試していない)
+  - D. 今のまま (アプリは自分で絞り込む。Web 版は失敗したままの見込み)
+- あわせて (相談): 語は送られた文字列をまるごと 1 つとして探すので、「箱根 宿」では、2 つの語が離れている発言が見つからない。空白で分けて全部を含むものを返すと、Web 版でも効く。サーバーで変えないなら、アプリの側で絞れる
 
 ---
 
