@@ -22,6 +22,7 @@ Android ネイティブアプリ (Giracle Native) を作るなかで分かった
 | S-10 | 相談 | アイコン・バナーの変更を知らせる | 急がない (アプリは取り直しで対応済み) | - |
 | S-11 | 相談 | 既読の時刻を前に戻せるようにする (「未読にする」) | 急がない (無くても困らない) | - |
 | S-13 | 相談 | ログインが、使っていても 14 日で切れる (Cookie の期限だけが延びる) | 相談したい (毎日使う人も 14 日ごとに入り直す作り) | [#343](https://github.com/1an28/giracle-frontend-kotlin/issues/343) |
+| S-15 | 不具合 | 検索の「添付あり」「URL あり」が必ず 500 になる | 直してもらえると助かる (直し方は手元で確かめた) | - |
 | S-4 | 情報 | そのほか気づいたこと | 対応不要 | - |
 
 ### 話すときのチェックリスト
@@ -304,6 +305,21 @@ backend `ab702f7` の `Middlewares.ts` の `RateLimiter` は、ログインご�
 - E. 今のまま。上限の値だけ上げる
 
 組み合わせてもよい。
+
+---
+
+## S-15 検索で添付・URL の有無を指定すると、必ず 500 になる (不具合)
+
+- **現象**: `GET /message/search` に `hasFileAttachment` か `hasUrlPreview` を付けると (`true`・`false` とも)、`500 somethin went wrong :(` になる。
+  サーバーの記録は `SQLiteError: no such column: Message.id`。backend `1bf0ee6` と `ab702f7` を手元で動かして確かめた (2026-12-26)。本番では確かめていない
+- **再現手順**: ログインして `GET /message/search?channelId=<ID>&loadIndex=1&hasFileAttachment=true`
+- **原因 (見立て)**: `src/queries/message.query.ts` の `search` は `db.query.messages.findMany` の条件に `exists(db.select().from(relTable).where(eq(relTable.messageId, messages.id)))` を渡す。
+  `findMany` は表に別名を付けるが、内側の問い合わせの `messages.id` は元の表の名前 (`Message.id`) のまま残り、見つからない
+- **直し方の案**:
+  - A. `inArray(messages.id, db.select({ id: relTable.messageId }).from(relTable))` と `notInArray(…)` に替える。
+    `ab702f7` をこう書き換えて動かすと、4 通りとも 200 になり、添付のあるもの・無いものが正しく分かれた (URL のプレビューのある発言は試していない)
+  - B. `findMany` をやめ、`db.select().from(messages)` で書く (試していない)
+- あわせて (相談): 語は送られた文字列をまるごと 1 つとして探すので、「箱根 宿」では、2 つの語が離れている発言が見つからない。空白で分けて全部を含むものを返すと、Web 版でも効く。サーバーで変えないなら、アプリの側で絞れる
 
 ---
 
