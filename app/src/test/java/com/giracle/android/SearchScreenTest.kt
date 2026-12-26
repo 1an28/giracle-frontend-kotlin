@@ -16,13 +16,18 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.onAllNodesWithText
 import com.giracle.android.ui.LocalNavigator
 import com.giracle.android.ui.Navigator
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.TestTags
 import com.giracle.android.ui.search.SEARCH_DEBOUNCE_MS
+import com.giracle.android.ui.search.SEARCH_SCAN_PAGES
+import com.giracle.android.ui.search.SearchQuery
 import com.giracle.android.ui.search.SearchScreen
+import com.giracle.android.ui.search.searchWords
 import com.giracle.android.ui.search.shouldAutoSearch
 import androidx.test.core.app.ApplicationProvider
 import mockwebserver3.Dispatcher
@@ -43,6 +48,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * 検索の手数を減らす動き (D-098)。開いたら入力欄にフォーカスがあり、打つのを止めたら検索が走る。
+ * 語を並べた検索と、添付・URL の有無での絞り込み (D-217) も見る。
  * サーバーは要らない (検索だけに答える偽のサーバーを使う)
  */
 @RunWith(RobolectricTestRunner::class)
@@ -182,9 +188,147 @@ class SearchScreenTest {
     }
 
     @Test fun autoSearchConditions() {
-        assertFalse("語も条件も無い", shouldAutoSearch("  ", composing = false, channelId = null, userId = null))
-        assertFalse("変換中", shouldAutoSearch("ほげ", composing = true, channelId = null, userId = null))
-        assertTrue(shouldAutoSearch("ほげ", composing = false, channelId = null, userId = null))
-        assertTrue("チャンネルの指定だけ", shouldAutoSearch("", composing = false, channelId = "c", userId = null))
+        fun auto(text: String, composing: Boolean = false, channelId: String? = null, hasFile: Boolean = false) =
+            shouldAutoSearch(SearchQuery(searchWords(text), channelId, null, false, hasFile, false), composing)
+        assertFalse("語も条件も無い", auto(" \u3000"))
+        assertFalse("変換中", auto("ほげ", composing = true))
+        assertTrue(auto("ほげ"))
+        assertTrue("チャンネルの指定だけ", auto("", channelId = "c"))
+        assertTrue("添付ありだけ", auto("", hasFile = true))
+    }
+
+    // ---- 語を並べた検索と、添付・URL の有無 (D-217)。偽のサーバーは backend `1bf0ee6` と同じく、content をまるごと 1 つの語として探し、
+    // hasFileAttachment・hasUrlPreview が付いていれば 500 を返す
+
+    private class Msg(val id: String, val content: String, val file: Boolean = false)
+    /** 新しい順 */
+    @Volatile private var stored = listOf<Msg>()
+    @Volatile private var failFrom = Int.MAX_VALUE
+    @Volatile private var delayMs = 0L
+
+    private fun serve(messages: List<Msg>) {
+        stored = messages
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (!request.url.encodedPath.endsWith("message/search")) return MockResponse.Builder().code(404).build()
+                val word = request.url.queryParameter("content")
+                val page = request.url.queryParameter("loadIndex")!!.toInt()
+                searched += "${word ?: ""}:$page"
+                val broken = request.url.queryParameter("hasFileAttachment") != null || request.url.queryParameter("hasUrlPreview") != null
+                if (broken || page >= failFrom) return MockResponse.Builder().code(500).body("somethin went wrong :(").build()
+                val body = stored.filter { word == null || word in it.content }.drop((page - 1) * 30).take(30).joinToString(",") {
+                    val files = if (it.file) """{"id":"f","channelId":"ch1","userId":"u1","actualFileName":"a.txt","savedFileName":"f.txt","size":1,"type":"text/plain"}""" else ""
+                    """{"id":"${it.id}","channelId":"ch1","userId":"u1","content":"${it.content}","createdAt":"2026-11-14T00:00:00.000Z","MessageFileAttached":[$files],"MessageUrlPreview":[]}"""
+                }
+                return MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body("""{"message":"ok","data":[$body]}""")
+                    .headersDelay(delayMs, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+            }
+        }
+    }
+
+    private fun type(text: String) = rule.onNodeWithTag(TestTags.SEARCH_INPUT).performTextReplacement(text)
+    private fun exists(id: String) = rule.onAllNodesWithTag(TestTags.searchResult(id)).fetchSemanticsNodes().isNotEmpty()
+    private fun says(text: String) = rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+
+    /** 語を並べると、順によらず全部を含むものだけが出る。空白を足しただけでは検索し直さない */
+    @Test fun findsAllWords() {
+        serve(listOf(Msg("both", "来週の土曜に箱根へ旅行。宿は駅前"), Msg("one", "箱根はやめた"), Msg("other", "宿の話")))
+        show()
+        for (text in listOf("箱根 宿", "宿\u3000箱根")) {
+            type(text)
+            await { exists("both") && says("見つかりませんでした").not() && rule.onAllNodesWithText("続きを探す").fetchSemanticsNodes().isEmpty() }
+            assertFalse(exists("one") || exists("other"))
+            type("無い語"); await { says("見つかりませんでした") }
+        }
+        type("箱根"); await { exists("one") }
+        val n = searched.size
+        type("箱根\u3000"); idleFor(SEARCH_DEBOUNCE_MS + 300)
+        type(" 箱根  "); idleFor(SEARCH_DEBOUNCE_MS + 300)
+        assertEquals("$searched", n, searched.size)
+        assertTrue(exists("both") && exists("one"))
+    }
+
+    /** 添付ありは、後ろのページにあっても見つかる。語や場所の指定が無くても、押せば探す */
+    @Test fun findsAttachmentsOnLaterPages() {
+        serve(List(100) { Msg("m$it", "発言 $it", file = it == 70) })
+        show()
+        rule.onNodeWithText("添付あり").performClick()
+        await { exists("m70") }
+        await { searched.size == 5 } // 100 件は 4 ページ。5 ページ目が空で、終わりと分かる
+        assertFalse(exists("m69"))
+        idleFor(500)
+        assertFalse(says("続きを探す"))
+    }
+
+    /** URL ありだけなら、URL に必ず入る文字で探す。プレビューが付いていなくても見つかる */
+    @Test fun findsUrlWithoutPreview() {
+        serve(List(300) { Msg("m$it", if (it == 250) "資料はhttps://example.invalid/a です" else "発言 $it") } + Msg("no", ":// だけ"))
+        show(initialChannel = "ch1")
+        await { exists("m0") }
+        rule.onNodeWithText("URL あり").performClick()
+        await { exists("m250") && !exists("m0") }
+        assertFalse(exists("no"))
+        assertEquals("://:1", searched[1])
+    }
+
+    /** 上限で止めたときは「無い」と言わず、どこまで探したかと続きを出す。最後まで探したら「見つかりませんでした」 */
+    @Test fun stopsAtLimitAndContinues() {
+        serve(List(700) { Msg("m$it", "発言 $it") })
+        show(initialChannel = "ch1")
+        await { exists("m0") }
+        searched.clear()
+        rule.onNodeWithText("添付あり").performClick()
+        await { says("まだ見つかっていません") }
+        assertEquals(SEARCH_SCAN_PAGES, searched.size)
+        assertFalse(says("見つかりませんでした") || exists("m0"))
+        rule.onNodeWithText("続きを探す").performClick()
+        await { says("見つかりませんでした") }
+        assertEquals("同じページを取り直さない", (1..25).map { ":$it" }, searched.toList())
+    }
+
+    /** 探している途中で条件を変えたら、前の検索は止まる */
+    @Test fun changingConditionStopsScan() {
+        delayMs = 150
+        serve(List(3000) { Msg("m$it", "発言 $it") })
+        show()
+        rule.onNodeWithText("添付あり").performClick()
+        await { ":3" in searched }
+        type("発言 5"); rule.onNodeWithText("添付あり").performClick()
+        await { exists("m5") }
+        val n = searched.count { it.startsWith(":") }
+        idleFor(1_000)
+        assertEquals(n, searched.count { it.startsWith(":") })
+        assertTrue("$n", n < SEARCH_SCAN_PAGES)
+    }
+
+    /** 続けて取る間に発言が増えて、同じ発言がもう一度届いても落ちない (D-177) */
+    @Test fun scanSkipsOverlap() {
+        serve(List(65) { Msg("m$it", "発言 $it", file = it == 29 || it == 64) })
+        delayMs = 200
+        show()
+        rule.onNodeWithText("添付あり").performClick()
+        await { ":1" in searched }
+        await { exists("m29") }
+        stored = listOf(Msg("new", "増えた")) + stored
+        await { exists("m64") }
+        assertEquals(1, rule.onAllNodesWithTag(TestTags.searchResult("m29")).fetchSemanticsNodes().size)
+    }
+
+    /** 失敗したら、違う条件の前の結果は消す。続きの失敗では、出ている結果を残す */
+    @Test fun failureDoesNotKeepOtherResults() {
+        serve(List(40) { Msg("m$it", "発言 $it") })
+        show()
+        type("発言"); await { exists("m0") }
+        failFrom = 2
+        val list = rule.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText("さらに読み込む"))
+        rule.onNodeWithText("さらに読み込む").performClick()
+        await { says("500") }
+        assertTrue("続きの失敗", exists("m29"))
+        rule.onNodeWithText("さらに読み込む").assertIsDisplayed()
+        failFrom = 1
+        list.performScrollToIndex(0)
+        type("発言 1"); await { says("500") && !exists("m0") }
+        assertFalse(exists("m1") || says("見つかりませんでした") || says("さらに読み込む"))
     }
 }

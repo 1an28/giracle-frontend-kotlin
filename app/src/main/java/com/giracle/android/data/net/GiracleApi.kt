@@ -317,9 +317,13 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
     suspend fun inboxRead(messageId: String) = callUnit("POST", "message/inbox/read", obj("messageId" to messageId))
     suspend fun inboxClear() = callUnit("POST", "message/inbox/clear")
 
+    /**
+     * backend `1bf0ee6` では、[hasUrlPreview] か [hasFileAttachment] を付けると必ず 500 になる (S-15、D-217)。
+     * [scan] は、応答をアプリで絞るために続けて取るとき。履歴・一覧の分を使い切らない
+     */
     suspend fun search(
         content: String?, channelId: String?, userId: String?, hasUrlPreview: Boolean?, hasFileAttachment: Boolean?,
-        loadIndex: Int, sort: String,
+        loadIndex: Int, sort: String, scan: Boolean = false,
     ): List<Message> = call(
         "GET", "message/search",
         query = mapOf(
@@ -327,6 +331,7 @@ class GiracleApi(private val client: OkHttpClient, @Volatile var endpoint: Endpo
             "userId" to userId?.ifBlank { null }, "hasUrlPreview" to hasUrlPreview,
             "hasFileAttachment" to hasFileAttachment, "loadIndex" to loadIndex, "sort" to sort,
         ),
+        kind = if (scan) RequestBudget.Kind.Scan else null,
     )
 
     /** ファイルをアップロードし、ファイル ID を返す */

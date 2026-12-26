@@ -78,11 +78,11 @@ import kotlinx.coroutines.launch
 internal const val SEARCH_DEBOUNCE_MS = 300L
 
 /**
- * 条件から自動で検索してよいか (D-098)。語も送信者・チャンネルの指定も無い検索は、全件を新しい順に取るだけなので自動では走らせない。
+ * 条件から自動で検索してよいか (D-098)。[words] は空白で分けた語。語も送信者・チャンネル・添付・URL の指定も無い検索は、全件を新しい順に取るだけなので自動では走らせない。
  * 変換中 (IME の下線が付いた未確定の文字) がある間も走らせない (打ちかけの読みで検索しないため)
  */
-internal fun shouldAutoSearch(text: String, composing: Boolean, channelId: String?, userId: String?): Boolean =
-    !composing && (text.isNotBlank() || channelId != null || userId != null)
+internal fun shouldAutoSearch(q: SearchQuery, composing: Boolean): Boolean =
+    !composing && (q.words.isNotEmpty() || q.channelId != null || q.userId != null || q.filtersHere)
 
 /** メッセージ検索 (Web 版 routes/search.tsx)。本文・チャンネル・送信者・URL 有無・添付有無・並び順 */
 @Composable
@@ -93,40 +93,53 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
     val scope = rememberCoroutineScope()
     val channels by store.channels.collectAsStateWithLifecycle()
     // 結果を開いて戻ったときに、語と結果を残す (D-179)。プロセスが終わって戻ったときは、条件だけを保存から戻して検索し直す
-    val s = rememberSaveable(saver = SearchState.saver(nav::keepForCurrent)) { nav.keepForCurrent { SearchState(SearchQuery("", initialChannel, initialUser, false, false, false)) } }
+    val s = rememberSaveable(saver = SearchState.saver(nav::keepForCurrent)) { nav.keepForCurrent { SearchState("", SearchQuery(emptyList(), initialChannel, initialUser, false, false, false)) } }
     var chMenu by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
 
     fun run(reset: Boolean) = with(s) {
         // 続きの読み込みは、走っている検索があれば重ねない。検索し直しは、走っているものを止めて新しい条件で始める
         if (!reset && busy) return@with
+        // 続きは、出ている結果の条件で取る (その後に変えた条件を混ぜない)
+        val q = if (reset) query() else doneQuery ?: return@with
         job?.cancel()
         busy = true; error = null
-        val p = if (reset) 1 else page + 1
-        // 続きは、最初のページを取った条件で取る (その後に変えた条件を混ぜない)
-        val q = if (reset) query() else lastQuery ?: query()
         if (reset) lastQuery = q
         // 自分を job に入れてから始める (LAZY)。止めた前の検索が、通信の取り消しで CancellationException ではなく
         // IOException で終わることがあるので、結果・error・busy を書くのは、今の job のときだけにする (PinsSheet と同じ形)
         val self = scope.launch(start = CoroutineStart.LAZY) {
             val current = { job === coroutineContext[Job] }
+            var first = reset
             try {
-                val r = graph.api.search(q.content, q.channelId, q.userId, q.hasUrl.takeIf { it }, q.hasFile.takeIf { it }, p, if (q.asc) "asc" else "desc")
-                if (!current()) return@launch
-                if (reset) results.clear()
-                // サーバーのページは先頭から数えるので、間に発言が増えると前のページの終わりがもう一度届く。
-                // 重なったまま足すと、一覧の行のキー (ID) が重なって落ちる (D-177)
-                val shown = results.mapTo(HashSet()) { it.id }
-                results.addAll(r.filter { it.id !in shown })
-                page = p
-                if (reset) doneQuery = q
-                end = r.isEmpty()
-                r.forEach { store.ensureUser(it.userId) }
+                var found = 0
+                // アプリで絞るときは、合うものが少し集まるか上限まで、続けて取る (D-217)。届いた分から出す
+                for (i in 1..if (q.filtersHere) SEARCH_SCAN_PAGES else 1) {
+                    val p = if (first) 1 else page + 1
+                    val r = q.fetch(graph.api, p, scan = i > 1)
+                    if (!current()) return@launch
+                    if (first) { results.clear(); doneQuery = q; scannedTo = null; first = false }
+                    // サーバーのページは先頭から数えるので、間に発言が増えると前のページの終わりがもう一度届く。
+                    // 重なったまま足すと、一覧の行のキー (ID) が重なって落ちる (D-177)
+                    val shown = results.mapTo(HashSet()) { it.id }
+                    val new = r.filter { it.id !in shown && (!q.filtersHere || q.matches(it)) }
+                    results.addAll(new)
+                    page = p
+                    end = r.isEmpty()
+                    r.lastOrNull()?.let { scannedTo = it.createdAt }
+                    new.forEach { store.ensureUser(it.userId) }
+                    found += new.size
+                    if (end || found >= SEARCH_SCAN_ENOUGH) break
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // 画面を離れて止まったときは、失敗として残さない
-                if (current() && isActive) error = e.userMessage()
+                if (current() && isActive) {
+                    error = e.userMessage()
+                    errorAtEnd = !first
+                    // 違う条件の前の結果を、今の条件の結果のように残さない (D-217)。同じ条件のやり直しと、続きの失敗では残す
+                    if (first && q != doneQuery) { results.clear(); doneQuery = null; end = true }
+                }
             } finally {
                 if (current()) busy = false
             }
@@ -141,14 +154,14 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
         // 始めた直後 (本体が動き出す前) に離れると、finally が走らず「読み込み中」のまま残る
         if (s.job?.isActive != true) s.busy = false
         val q = s.query()
-        if (q != s.doneQuery && shouldAutoSearch(q.content, false, q.channelId, q.userId)) run(true)
+        if (q != s.doneQuery && shouldAutoSearch(q, composing = false)) run(true)
     }
     // 語・条件が変わったら、打つのを止めて SEARCH_DEBOUNCE_MS たってから検索し直す (D-098)。最初の値 (開いたとき) では走らせない
     LaunchedEffect(Unit) {
         snapshotFlow { s.query() to (s.input.composition != null) }
             .drop(1)
             .collectLatest { (q, composing) ->
-                if (!shouldAutoSearch(q.content, composing, q.channelId, q.userId)) return@collectLatest
+                if (!shouldAutoSearch(q, composing)) return@collectLatest
                 delay(SEARCH_DEBOUNCE_MS)
                 // 検索キー・検索ボタンで既にこの条件を検索していれば、もう一度は送らない
                 if (q != s.lastQuery) run(true)
@@ -181,28 +194,52 @@ fun SearchScreen(initialChannel: String?, initialUser: String?) {
                         FilterChip(selected = asc, onClick = { asc = !asc }, label = { Text(if (asc) "古い順" else "新しい順") })
                     }
                     Button(onClick = { run(true) }, modifier = Modifier.fillMaxWidth().testTag(TestTags.SEARCH_SUBMIT)) { Text("検索") }
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    if (!errorAtEnd) error?.let { ErrorText(it) }
                 }
             }
             items(results, key = { it.id }) { m ->
-                ResultRow(m, channels.firstOrNull { it.id == m.channelId }?.name, doneQuery?.content.orEmpty()) { nav.openChannel(m.channelId, m.id) }
+                ResultRow(m, channels.firstOrNull { it.id == m.channelId }?.name, doneQuery?.words.orEmpty()) { nav.openChannel(m.channelId, m.id) }
                 HorizontalDivider()
             }
             item {
-                if (busy) CircularProgressIndicator(Modifier.padding(16.dp))
-                else if (results.isNotEmpty() && !end) TextButton(onClick = { run(false) }, modifier = Modifier.fillMaxWidth()) { Text("さらに読み込む") }
-                // 今の条件で検索し終えて 0 件のときだけ (検索の前・失敗・打ちかけの語では出さない)
-                else if (results.isEmpty() && error == null && doneQuery == query()) Text("見つかりませんでした", Modifier.fillMaxWidth().padding(24.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                val done = doneQuery
+                // 今の条件で検索し終えたか (検索の前・失敗・打ちかけの語では、0 件とも言わない)
+                val isCurrent = done != null && done == query()
+                val scanned = scannedTo?.takeIf { done?.filtersHere == true }?.let { friendlyTime(it) }
+                Column(Modifier.fillMaxWidth()) {
+                    if (busy) Row(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                        CircularProgressIndicator()
+                        // 1 ページごとに変わるので、読み上げには知らせない (止まったときの文で知らせる)
+                        if (scanned != null && lastQuery == done) Text("$scanned の発言まで探しました", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        if (errorAtEnd) error?.let { ErrorText(it, Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) }
+                        if (end) {
+                            if (results.isEmpty() && error == null && isCurrent) StatusText("見つかりませんでした")
+                        } else if (results.isNotEmpty() || isCurrent) {
+                            // 上限で止めただけなので、「無い」とは言わない (D-217)
+                            if (scanned != null) StatusText(if (results.isEmpty()) "$scanned の発言まで探しましたが、まだ見つかっていません" else "$scanned の発言まで探しました")
+                            TextButton(onClick = { run(false) }, modifier = Modifier.fillMaxWidth()) { Text(if (scanned != null) "続きを探す" else "さらに読み込む") }
+                        }
+                    }
+                }
             }
         }
     } }
 }
 
+/** 検索が止まったところで出す文。出たとき・変わったときに読み上げる */
+@Composable
+private fun StatusText(text: String) = Text(text, Modifier.fillMaxWidth().padding(start = 24.dp, top = 24.dp, end = 24.dp, bottom = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+
+@Composable
+private fun ErrorText(text: String, modifier: Modifier = Modifier) =
+    Text(text, modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+
 /** 検索の画面の状態。上に別の画面を重ねている間も残す (D-179) */
 @Stable
-private class SearchState(q: SearchQuery) {
-    var input by mutableStateOf(TextFieldValue(q.content, TextRange(q.content.length)))
+private class SearchState(text: String, q: SearchQuery) {
+    var input by mutableStateOf(TextFieldValue(text, TextRange(text.length)))
     var channelId by mutableStateOf(q.channelId)
     var userId by mutableStateOf(q.userId)
     var hasUrl by mutableStateOf(q.hasUrl)
@@ -212,10 +249,14 @@ private class SearchState(q: SearchQuery) {
     var page by mutableIntStateOf(1)
     var end by mutableStateOf(true)
     var busy by mutableStateOf(false)
+    /** 直前の検索の失敗。[errorAtEnd] なら続きの読み込みの失敗なので、結果の下に出す */
     var error by mutableStateOf<String?>(null)
+    var errorAtEnd by mutableStateOf(false)
+    /** 絞る前の結果で、最後に届いた発言の時刻。どこまで探したかを出すため */
+    var scannedTo by mutableStateOf<String?>(null)
     /** 走っている検索。新しい条件で検索し直すときは、古いものを止めて結果が混ざらないようにする (D-098) */
     var job by mutableStateOf<Job?>(null)
-    /** 最後に (1 ページ目から) 検索した条件。同じ条件で検索し直さないため */
+    /** 最後に (1 ページ目から) 検索した条件。同じ条件で検索し直さないため (空白だけの違いは同じ条件) */
     var lastQuery by mutableStateOf<SearchQuery?>(null)
     /** 結果が出ている条件。[lastQuery] と違えば、検索が途中で止まったか失敗した */
     var doneQuery by mutableStateOf<SearchQuery?>(null)
@@ -223,25 +264,22 @@ private class SearchState(q: SearchQuery) {
      * ホームから開いたときは、すぐ打てるように入力欄にフォーカスを置く (キーボードが出る)。
      * チャンネル・送信者を指定して開いたときと、戻ってきたときは、結果を先に見せたいので、キーボードで隠さない (D-098)
      */
-    var wantsFocus by mutableStateOf(q.content.isEmpty() && q.channelId == null && q.userId == null)
+    var wantsFocus by mutableStateOf(text.isEmpty() && q.channelId == null && q.userId == null)
 
-    fun query() = SearchQuery(input.text, channelId, userId, hasUrl, hasFile, asc)
+    fun query() = SearchQuery(searchWords(input.text), channelId, userId, hasUrl, hasFile, asc)
 
     companion object {
-        /** 保存するのは条件だけ (結果は大きいので [keep] でメモリに持つ) */
+        /** 保存するのは条件だけ。語は打ったままの文で (空白で終わる打ちかけも残す) (結果は大きいので [keep] でメモリに持つ) */
         fun saver(keep: (() -> SearchState) -> SearchState) = Saver<SearchState, ArrayList<Any?>>(
-            save = { with(it.query()) { arrayListOf(content, channelId, userId, hasUrl, hasFile, asc) } },
-            restore = { v -> keep { SearchState(SearchQuery(v[0] as String, v[1] as String?, v[2] as String?, v[3] as Boolean, v[4] as Boolean, v[5] as Boolean)) } },
+            save = { with(it.query()) { arrayListOf(it.input.text, channelId, userId, hasUrl, hasFile, asc) } },
+            restore = { v -> keep { SearchState(v[0] as String, SearchQuery(emptyList(), v[1] as String?, v[2] as String?, v[3] as Boolean, v[4] as Boolean, v[5] as Boolean)) } },
         )
     }
 }
 
-/** 検索の条件 (同じ条件か比べるため) */
-private data class SearchQuery(val content: String, val channelId: String?, val userId: String?, val hasUrl: Boolean, val hasFile: Boolean, val asc: Boolean)
-
-/** [word] は、この結果を出した検索の語 */
+/** [words] は、この結果を出した検索の語 */
 @Composable
-private fun ResultRow(m: Message, channelName: String?, word: String, onClick: () -> Unit) {
+private fun ResultRow(m: Message, channelName: String?, words: List<String>, onClick: () -> Unit) {
     val store = LocalStore.current
     val u = rememberUser(m.userId)
     Row(Modifier.fillMaxWidth().testTag(TestTags.searchResult(m.id)).clickable(onClick = onClick).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
@@ -256,8 +294,8 @@ private fun ResultRow(m: Message, channelName: String?, word: String, onClick: (
                 val fontScale = LocalDensity.current.fontScale
                 // 色だけに頼らず、太字でも示す。1 つの Text のままなので、読み上げは途切れない
                 val mark = SpanStyle(MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold, background = MaterialTheme.colorScheme.primaryContainer)
-                val shown = remember(text, word, fontScale, mark) {
-                    val s = searchSnippet(text, word, fontScale)
+                val shown = remember(text, words, fontScale, mark) {
+                    val s = searchSnippet(text, words, fontScale)
                     AnnotatedString(s.text, s.hits.map { AnnotatedString.Range(mark, it.first, it.last + 1) })
                 }
                 Text(shown, maxLines = 4, overflow = TextOverflow.Ellipsis)

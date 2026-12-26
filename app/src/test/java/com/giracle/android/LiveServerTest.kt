@@ -2,7 +2,9 @@ package com.giracle.android
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.giracle.android.ui.search.SearchQuery
 import com.giracle.android.ui.search.searchSnippet
+import com.giracle.android.ui.search.searchWords
 import com.giracle.android.data.AvatarFreshness
 import com.giracle.android.data.ChatStore
 import com.giracle.android.data.Prefs
@@ -149,8 +151,27 @@ class LiveServerTest {
         val sent = texts.map { a.api.send(ch, it, emptyList(), null).id }
         for (word in listOf("meeting notes", "notes", "ABC", "ＡＢＣ", "ａｂｃ", "école", "ÉCOLE", "カタカナ", "ｶﾀ", "0%", "a_", "\\", "が", "か")) {
             val byServer = a.api.search(word, ch, null, null, null, 1, "desc").map { it.id }.toSet()
-            assertEquals("「$word」", texts.filterIndexed { i, _ -> sent[i] in byServer }, texts.filter { searchSnippet(it, word).hits.isNotEmpty() })
+            assertEquals("「$word」", texts.filterIndexed { i, _ -> sent[i] in byServer }, texts.filter { searchSnippet(it, listOf(word)).hits.isNotEmpty() })
         }
+        // 語を並べた検索と、添付・URL の有無 (D-217)。サーバーには語を 1 つだけ送り、残りは応答を見てアプリで絞る
+        val both = a.api.send(ch, "来週の土曜に箱根へ旅行。宿は駅前", emptyList(), null).id
+        a.api.send(ch, "箱根はやめた", emptyList(), null)
+        val link = a.api.send(ch, "箱根の地図はhttps://example.invalid/map です", emptyList(), null).id
+        val file = a.api.uploadFile(ch, UploadFile("yado.txt", "text/plain", "x".toRequestBody("text/plain".toMediaType())))
+        val attached = a.api.send(ch, "箱根 の宿の予約票", listOf(file), null).id
+        suspend fun found(text: String, hasUrl: Boolean = false, hasFile: Boolean = false): List<String> {
+            val q = SearchQuery(searchWords(text), ch, null, hasUrl, hasFile, asc = true)
+            return generateSequence(1) { it + 1 }.map { p -> runBlocking { q.fetch(a.api, p, scan = p > 1) } }.takeWhile { it.isNotEmpty() }
+                .flatten().filter { !q.filtersHere || q.matches(it) }.map { it.id }.toList()
+        }
+        for (text in listOf("箱根 宿", "宿\u3000箱根", " 箱根  宿\u3000")) assertEquals("「$text」", listOf(both, attached), found(text))
+        assertEquals("後ろの空白は落とす", 4, found("箱根\u3000").size)
+        assertEquals(sent.take(2), found("notes meeting"))
+        assertEquals(listOf(attached), found("箱根", hasFile = true))
+        assertEquals(setOf(withFile.id, ordered.id, attached), found("", hasFile = true).toSet())
+        assertEquals(listOf(link), found("", hasUrl = true))
+        // S-15: サーバーが直ったら、送る形に戻せる (SearchQuery の説明)。直ってもほかの確かめを止めないよう、失敗にはしない
+        if (runCatching { a.api.search(null, ch, null, null, true, 1, "desc") }.isSuccess) println("S-15: サーバーの「添付あり」が直っている")
         assertTrue(a.api.userList(username = "bob$suffix").any { it.id == bId })
         a.store.setMuted(ch, true); assertTrue(a.api.mutedChannels().any { it.channelId == ch }); a.store.setMuted(ch, false)
         assertEquals("all", a.api.updateNotificationConfig(true, "all").mode)

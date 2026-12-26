@@ -429,6 +429,23 @@ class KeepScreenStateTest {
         assertFalse(exists(TestTags.searchResult("m119")))
     }
 
+    /** アプリで絞った結果も残り、続きは止まった所から探す (D-217) */
+    @Test fun filteredSearchKeepsResults() {
+        start()
+        openSearch("発言 行目")
+        waitFor("結果") { exists(TestTags.searchResult("m119")) }
+        list().performScrollToNode(androidx.compose.ui.test.hasText("続きを探す")); settle()
+        click(TestTags.searchResult("m92"))
+        waitFor("跳んだ先") { exists(TestTags.message("m92")) }
+        back()
+        assertEquals(listOf<Pair<String?, String?>>("発言" to "1"), searches.toList())
+        assertTrue(exists(TestTags.searchResult("m92")))
+        list().performScrollToNode(androidx.compose.ui.test.hasText("続きを探す")); settle()
+        rule.onNodeWithText("続きを探す").performClick(); settle()
+        waitFor("続き") { searches.size == 2 }
+        assertEquals("発言" to "2", searches.last())
+    }
+
     /** 検索が終わる前に離れたら、戻ったときに検索し直す (読み込み中のまま止まらない) */
     @Test fun unfinishedSearchRunsAgain() {
         start()

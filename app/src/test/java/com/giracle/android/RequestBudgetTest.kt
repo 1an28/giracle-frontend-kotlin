@@ -64,6 +64,14 @@ class RequestBudgetTest {
         assertEquals(0, b.fill(Kind.Check, 0)); assertNotNull(b.tryEnter("A", Kind.Check))
     }
 
+    /** 検索で探し続けても、履歴を開く分と送信の分が残る (D-217) */
+    @Test fun scanningLeavesRoomForHistory() {
+        val b = budget()
+        assertEquals(160, b.fill(Kind.Scan))
+        assertEquals(20, b.fill(Kind.Read))
+        assertEquals(10, b.fill(Kind.Write))
+    }
+
     @Test fun imagesLeaveRoomForOthers() {
         val b = budget()
         val images = generateSequence { b.tryEnter("A", Kind.Image) }.toList()

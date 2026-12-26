@@ -241,6 +241,25 @@ class UiScreenshotTest {
         back(TestTags.SCREEN_HOME)
     }
 
+    /** 検索: 語を並べて、語ごとの印と、どこまで探したかを見せる (D-217) */
+    @Test fun searchByTwoWords() {
+        assumeTrue(server != null)
+        val ch = newChannel("search")
+        send(ch, "箱根はやめた")
+        val both = send(ch, "来週の土曜に箱根へ旅行に行く予定です。宿は駅前")
+        repeat(10) { send(ch, "箱根で泊まる宿の候補 ${it + 1}") }
+        startApp()
+        click(TestTags.HOME_SEARCH)
+        waitTag(TestTags.SEARCH_INPUT)
+        rule.onNodeWithTag(TestTags.SEARCH_INPUT).performTextInput("箱根\u3000宿")
+        waitTag(TestTags.SCREEN_SEARCH)
+        val list = androidx.compose.ui.test.hasScrollToNodeAction() and hasAnyAncestor(hasTestTag(TestTags.SCREEN_SEARCH))
+        waitFor(hasText("の候補 10", substring = true))
+        rule.onNode(list).performScrollToNode(hasTestTag(TestTags.searchResult(both)))
+        rule.onNode(list).performScrollToNode(hasText("続きを探す"))
+        shot("09_search_words")
+    }
+
     /** 入力欄で `#` はチャンネル、`:` は絵文字 (カスタム・標準) の候補を出す。選ぶと `#名前`・`:code:` と見える (Web 版 PR #252・#255、D-088・D-095) */
     @Test fun composerSuggestChannelAndEmoji() {
         assumeTrue(server != null)
