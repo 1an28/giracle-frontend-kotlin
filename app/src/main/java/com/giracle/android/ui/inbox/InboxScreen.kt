@@ -23,12 +23,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,6 +36,7 @@ import com.giracle.android.data.model.InboxItem
 import com.giracle.android.data.model.Message
 import com.giracle.android.ui.LocalNavigator
 import com.giracle.android.ui.channel.rememberMessage
+import com.giracle.android.ui.common.rememberAct
 import com.giracle.android.ui.common.Avatar
 import com.giracle.android.ui.common.Badge
 import com.giracle.android.ui.common.LocalStore
@@ -46,17 +45,13 @@ import com.giracle.android.ui.common.TestTags
 import com.giracle.android.ui.common.dayLabel
 import com.giracle.android.ui.common.friendlyTime
 import com.giracle.android.ui.common.rememberUser
-import com.giracle.android.ui.common.toast
-import com.giracle.android.ui.common.userMessage
-import kotlinx.coroutines.launch
 
 /** 通知 (メンション・返信) 一覧。Web 版 Inbox と同じく日付別/チャンネル別で見られる */
 @Composable
 fun InboxScreen() {
     val store = LocalStore.current
     val nav = LocalNavigator.current
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     val inbox by store.inbox.collectAsStateWithLifecycle()
     val channels by store.channels.collectAsStateWithLifecycle()
     var byChannel by rememberSaveable { mutableStateOf(false) }
@@ -69,7 +64,7 @@ fun InboxScreen() {
     }
 
     SubScreen("通知", actions = {
-        if (inbox.isNotEmpty()) TextButton(onClick = { scope.launch { runCatching { store.clearInbox() }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("すべて既読") }
+        if (inbox.isNotEmpty()) TextButton(onClick = { act("既読にできませんでした") { store.clearInbox() } }) { Text("すべて既読") }
     }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             FlowRow(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -84,7 +79,7 @@ fun InboxScreen() {
                         InboxRow(
                             item,
                             onOpen = { nav.openChannel(item.message.channelId, item.message.id) },
-                            onRead = { scope.launch { store.readInbox(item.message.id) } },
+                            onRead = { act("既読にできませんでした") { store.readInbox(item.message.id) } },
                         )
                         HorizontalDivider()
                     }

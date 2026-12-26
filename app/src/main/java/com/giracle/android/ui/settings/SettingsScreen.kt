@@ -28,6 +28,8 @@ import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.foundation.text.input.TextFieldState
+import com.giracle.android.ui.common.rememberAct
+import com.giracle.android.ui.common.MUTE_FAILED
 import com.giracle.android.ui.common.LimitedTextField
 import com.giracle.android.ui.common.Limits
 import com.giracle.android.ui.common.PasswordField
@@ -156,12 +158,12 @@ private fun ColumnScope.ProfileTab() {
     var intro by rememberEditedText(u.selfIntroduction)
     var pw by remember { mutableStateOf(false) }
 
-    fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onSuccess { ctx.toast("更新しました") }.onFailure { ctx.toast(it.userMessage()) } }
+    val act = rememberAct()
     val pickIcon = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) act { graph.api.changeIcon(ctx.uploadFileFrom(uri)); graph.avatars.check(graph.api.iconUrl(u.id), force = true) }
+        if (uri != null) act.update { graph.api.changeIcon(ctx.uploadFileFrom(uri)); graph.avatars.check(graph.api.iconUrl(u.id), force = true) }
     }
     val pickBanner = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) act { graph.api.changeBanner(ctx.uploadFileFrom(uri)); graph.avatars.check(graph.api.bannerUrl(u.id), force = true) }
+        if (uri != null) act.update { graph.api.changeBanner(ctx.uploadFileFrom(uri)); graph.avatars.check(graph.api.bannerUrl(u.id), force = true) }
     }
 
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -178,7 +180,7 @@ private fun ColumnScope.ProfileTab() {
     }
     LimitedTextField(name, { name = it }, Limits.NAME, Modifier.fillMaxWidth(), sent = name.trim(), label = "名前")
     LimitedTextField(intro, { intro = it }, Limits.INTRO, Modifier.fillMaxWidth(), label = "自己紹介 (128 文字まで)", singleLine = false)
-    Button(onClick = { act { graph.api.profileUpdate(name.trim(), intro) } }, enabled = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME) && Limits.fits(intro, Limits.INTRO)) { Text("プロフィールを保存") }
+    Button(onClick = { act.update { graph.api.profileUpdate(name.trim(), intro) } }, enabled = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME) && Limits.fits(intro, Limits.INTRO)) { Text("プロフィールを保存") }
     HorizontalDivider()
     OutlinedButton(onClick = { pw = true }) { Text("パスワードを変更") }
     if (pw) {
@@ -190,7 +192,7 @@ private fun ColumnScope.ProfileTab() {
         val new = newState.text.toString()
         val new2 = new2State.text.toString()
         FormDialog(
-            title = "パスワードを変更", confirmLabel = "変更", canSubmit = cur.length >= 4 && new.length >= 4 && new == new2, scope = scope,
+            title = "パスワードを変更", confirmLabel = "変更", canSubmit = cur.length >= 4 && new.length >= 4 && new == new2, act = act, failed = "パスワードを変更できませんでした",
             submit = { graph.api.changePassword(cur, new) }, onDone = { ctx.toast("更新しました") }, onDismiss = { pw = false },
         ) {
             PasswordField(curState, "現在のパスワード")
@@ -245,15 +247,12 @@ private fun ColumnScope.ChatTab() {
 private fun ColumnScope.NotificationTab() {
     val graph = LocalGraph.current
     val store = LocalStore.current
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     val s by graph.prefs.settings.collectAsStateWithLifecycle()
     val cfg by store.notificationConfig.collectAsStateWithLifecycle()
     val muted by store.mutedChannels.collectAsStateWithLifecycle()
     val channels by store.channels.collectAsStateWithLifecycle()
-    fun update(enabled: Boolean?, mode: String?) = scope.launch {
-        runCatching { store.notificationConfig.value = graph.api.updateNotificationConfig(enabled, mode) }.onFailure { ctx.toast(it.userMessage()) }
-    }
+    fun update(enabled: Boolean?, mode: String?) = act("通知の設定を変えられませんでした") { store.notificationConfig.value = graph.api.updateNotificationConfig(enabled, mode) }
     Text("サーバーの通知設定 (全端末共通)", style = MaterialTheme.typography.titleSmall)
     SwitchRow("通知を受け取る", cfg.enabled) { update(it, null) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -279,7 +278,7 @@ private fun ColumnScope.NotificationTab() {
     muted.forEach { id ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("#" + (channels.firstOrNull { it.id == id }?.name ?: id), Modifier.weight(1f))
-            TextButton(onClick = { scope.launch { runCatching { store.setMuted(id, false) } } }) { Text("解除") }
+            TextButton(onClick = { act(MUTE_FAILED) { store.setMuted(id, false) } }) { Text("解除") }
         }
     }
 }
@@ -287,7 +286,7 @@ private fun ColumnScope.NotificationTab() {
 @Composable
 private fun ColumnScope.SessionTab() {
     val graph = LocalGraph.current
-    val ctx = LocalContext.current
+    val act = rememberAct()
     val scope = rememberCoroutineScope()
     val sessions = remember { mutableStateListOf<Session>() }
     var page by remember { mutableIntStateOf(1) }
@@ -324,7 +323,7 @@ private fun ColumnScope.SessionTab() {
         AlertDialog(
             onDismissRequest = { deleting = null }, title = { Text("この端末のログインを切りますか？") },
             text = { Text("${s.name} (${fullTime(s.createdAt)} にログイン)\nこの端末はログアウトされ、使うにはまたログインが必要になります。") },
-            confirmButton = { TextButton(onClick = { deleting = null; scope.launch { runCatching { graph.api.deleteSession(s.id) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("削除", color = MaterialTheme.colorScheme.error) } },
+            confirmButton = { TextButton(onClick = { deleting = null; act("ログインを切れませんでした", done = { scope.launch { load(true) } }) { graph.api.deleteSession(s.id) } }) { Text("削除", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("キャンセル") } },
         )
     }
@@ -334,7 +333,7 @@ private fun ColumnScope.SessionTab() {
             onDismissRequest = { renaming = null },
             title = { Text("セッション名") },
             text = { LimitedTextField(name, { name = it }, Limits.NAME, sent = name.trim()) },
-            confirmButton = { TextButton(enabled = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME), onClick = { renaming = null; scope.launch { runCatching { graph.api.changeSessionName(s.id, name.trim()) }.onSuccess { load(true) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("保存") } },
+            confirmButton = { TextButton(enabled = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME), onClick = { renaming = null; act("名前を変えられませんでした", done = { scope.launch { load(true) } }) { graph.api.changeSessionName(s.id, name.trim()) } }) { Text("保存") } },
             dismissButton = { TextButton(onClick = { renaming = null }) { Text("キャンセル") } },
         )
     }
@@ -355,7 +354,7 @@ private fun ColumnScope.BotTab() {
     var editing by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }
     var deleting by remember { mutableStateOf<BotInfo?>(null) }
     LaunchedEffect(reload) { bots.clear(); bots.addAll(runCatching { graph.api.myBots() }.getOrDefault(emptyList())) }
-    fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onSuccess { reload++ }.onFailure { ctx.toast(it.userMessage()) } }
+    val act = rememberAct()
 
     if (!server.botEnabled) Text("このサーバーでは Bot が無効です (管理者がサーバー設定で有効にできます)", color = MaterialTheme.colorScheme.onSurfaceVariant)
     Button(onClick = { creating = true }) { Text("Bot を作成") }
@@ -384,7 +383,7 @@ private fun ColumnScope.BotTab() {
         var name by rememberSaveable { mutableStateOf("") }
         var intro by rememberSaveable { mutableStateOf("") }
         FormDialog(
-            title = "Bot を作成", confirmLabel = "作成", scope = scope,
+            title = "Bot を作成", confirmLabel = "作成", act = act, failed = "作成できませんでした",
             canSubmit = name.isNotBlank() && Limits.fits(name.trim(), Limits.BOT_NAME) && Limits.fits(intro, Limits.INTRO),
             submit = { graph.api.createBot(name.trim(), intro) }, onDone = { reload++ }, onDismiss = { creating = false },
         ) {
@@ -398,10 +397,10 @@ private fun ColumnScope.BotTab() {
         /** 変える名前。空か、今と同じなら変えない */
         val newName = name.trim().takeIf { it.isNotEmpty() && it != botName }
         val pickIcon = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            if (uri != null) act { graph.api.changeBotIcon(botId, ctx.uploadFileFrom(uri)) }
+            if (uri != null) act("アイコンを変えられませんでした", done = { reload++ }) { graph.api.changeBotIcon(botId, ctx.uploadFileFrom(uri)) }
         }
         FormDialog(
-            title = "Bot を編集", confirmLabel = "保存", scope = scope,
+            title = "Bot を編集", confirmLabel = "保存", act = act, failed = "保存できませんでした",
             // 編集では、サーバーは 1 文字の名前を受け付けない (作るときは受け付ける)
             canSubmit = (newName == null || newName.length >= 2 && Limits.fits(newName, Limits.BOT_NAME)) && Limits.fits(intro, Limits.INTRO),
             submit = { graph.api.updateBot(botId, newName, intro.ifBlank { null }) },
@@ -415,7 +414,7 @@ private fun ColumnScope.BotTab() {
     deleting?.let { b ->
         AlertDialog(
             onDismissRequest = { deleting = null }, title = { Text("${b.remoteUserName} を削除しますか？") },
-            confirmButton = { TextButton(onClick = { deleting = null; act { graph.api.deleteBot(b.id) } }) { Text("削除", color = MaterialTheme.colorScheme.error) } },
+            confirmButton = { TextButton(onClick = { deleting = null; act("Bot を削除できませんでした", done = { reload++ }) { graph.api.deleteBot(b.id) } }) { Text("削除", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("キャンセル") } },
         )
     }

@@ -12,8 +12,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -32,7 +32,6 @@ import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
@@ -677,8 +676,24 @@ class ChatStore(
         }
     }
 
+    /**
+     * 画面から始めた、サーバーを変える操作の持ち主 (D-216)。画面を離れても続き、ログインが終わったら ([stop]) 取り消す。
+     * 取り消さないと、回数制限で待っていたものや続きの問い合わせが、次にログインした人のトークンで送られる
+     */
+    val actions = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+
+    /** 応答を待っている・済んだことをまだ画面に伝えていない入力のダイアログ (`FormDialog`、D-216) */
+    val forms = MutableStateFlow<Map<String, FormSend>>(emptyMap())
+
+    /** [Sending] は応答待ち。[Sent] は、画面が無い間に済んだ (作り直された・戻ってきたダイアログが受け取って閉じる) */
+    sealed interface FormSend {
+        data object Sending : FormSend
+        class Sent(val result: Any?) : FormSend
+    }
+
     fun stop() {
         ws.stop()
+        actions.cancel()
         // 次にログインした人の既読として送らないように (D-197)
         readJob.cancel()
         userJob.cancel()
@@ -1477,9 +1492,9 @@ class ChatStore(
     /**
      * 発言を削除する。成功したら WebSocket を待たずに手元から消す (#291、D-155)。削除の知らせはチャンネルの参加者にだけ届くので
      * (backend #192)、参加していないチャンネルでは画面に残っていた。知らせも届いて二度当たっても、結果は同じ。
-     * サーバーが消した後に手元だけ残らないよう、呼んだ画面を離れても最後まで行う
+     * サーバーが消した後に手元だけ残らないよう、画面からは [actions] で呼ぶ (離れても最後まで行う)
      */
-    suspend fun deleteMessage(m: Message) = withContext(NonCancellable) {
+    suspend fun deleteMessage(m: Message) {
         api.delete(m.id)
         applyDeleted(m.channelId, m.id)
     }
@@ -1561,7 +1576,7 @@ class ChatStore(
         sendInboxRead(messageId).join()
     }
 
-    private fun sendInboxRead(messageId: String) = scope.launch { runCatching { api.inboxRead(messageId) } }
+    private fun sendInboxRead(messageId: String) = actions.launch { runCatching { api.inboxRead(messageId) } }
 
     /** 読み込んだ受信箱を当てる。手元で既読にしたのに残っているもの (送れなかった・応答が既読より古い) は、出さずに送り直す (D-167) */
     private fun applyInbox(fetched: List<InboxItem>) {

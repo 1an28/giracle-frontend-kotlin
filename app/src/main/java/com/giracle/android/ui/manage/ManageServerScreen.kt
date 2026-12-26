@@ -59,6 +59,7 @@ import com.giracle.android.data.model.Invite
 import com.giracle.android.data.model.RequestLog
 import com.giracle.android.data.model.RequestLogCount
 import com.giracle.android.data.model.Role
+import com.giracle.android.ui.common.rememberAct
 import com.giracle.android.ui.common.LimitedTextField
 import com.giracle.android.ui.common.Limits
 import com.giracle.android.ui.common.Avatar
@@ -81,6 +82,7 @@ import com.giracle.android.ui.common.uploadFileFrom
 import com.giracle.android.ui.common.userMessage
 import com.giracle.android.ui.settings.SwitchRow
 import com.giracle.android.ui.settings.CheckboxRow
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** サーバー管理 (Web 版 routes/manage-server.tsx)。権限に応じてタブを出す */
@@ -120,10 +122,9 @@ fun ManageServerScreen() {
 }
 
 @Composable
-private fun rememberAct(onDone: () -> Unit = {}): (suspend () -> Unit) -> Unit {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    return { f -> scope.launch { runCatching { f() }.onSuccess { ctx.toast("更新しました"); onDone() }.onFailure { ctx.toast(it.userMessage()) } } }
+private fun rememberUpdate(onDone: () -> Unit = {}): (suspend () -> Unit) -> Unit {
+    val act = rememberAct()
+    return { f -> act.update(onDone, f) }
 }
 
 @Composable
@@ -133,7 +134,7 @@ private fun ColumnScope.CommunityTab() {
     val ctx = LocalContext.current
     val s by store.serverConfig.collectAsStateWithLifecycle()
     val channels by store.channels.collectAsStateWithLifecycle()
-    val act = rememberAct()
+    val act = rememberUpdate()
     var name by rememberEditedText(s.name)
     var intro by rememberEditedText(s.introduction)
     // 名前と紹介文の保存や、ほかの人の変更の知らせで、まだ保存していない切り替えを戻さないよう、その項目が変わったときだけ入れ直す
@@ -191,7 +192,7 @@ private val OLD_FILE_DAYS = listOf(30, 90, 180, 365)
 private fun OldFilesCleanup(onDeleted: () -> Unit) {
     val graph = LocalGraph.current
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     var days by rememberSaveable { mutableIntStateOf(OLD_FILE_DAYS.last()) }
     var confirming by remember { mutableStateOf(false) }
     var running by remember { mutableStateOf(false) }
@@ -222,15 +223,12 @@ private fun OldFilesCleanup(onDeleted: () -> Unit) {
                     confirming = false
                     running = true
                     val cutoff = java.time.Instant.now().minus(java.time.Duration.ofDays(days.toLong()))
-                    scope.launch {
-                        runCatching { graph.api.deleteOldFiles(cutoff) }
-                            .onSuccess { more ->
-                                hasMore = more
-                                ctx.toast(if (more) "一部を削除しました。まだ残っています" else "古いファイルを削除しました")
-                                onDeleted()
-                            }
-                            .onFailure { ctx.toast(it.userMessage()) }
-                        running = false
+                    act("古いファイルを削除できませんでした", done = { more ->
+                        hasMore = more
+                        ctx.toast(if (more) "一部を削除しました。まだ残っています" else "古いファイルを削除しました")
+                        onDeleted()
+                    }) {
+                        try { graph.api.deleteOldFiles(cutoff) } finally { running = false }
                     }
                 }) { Text("削除", color = MaterialTheme.colorScheme.error) }
             },
@@ -244,7 +242,7 @@ private fun ColumnScope.InviteTab() {
     val graph = LocalGraph.current
     val invites = remember { mutableStateListOf<Invite>() }
     var reload by remember { mutableIntStateOf(0) }
-    val act = rememberAct { reload++ }
+    val act = rememberUpdate { reload++ }
     var code by remember { mutableStateOf("") }
     var max by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf<Invite?>(null) }
@@ -286,8 +284,8 @@ private fun ColumnScope.RoleTab() {
     val store = LocalStore.current
     val roles by store.roles.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val act = rememberAct()
+    val act = rememberUpdate()
+    val editAct = rememberAct()
     var newName by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Role?>(null) }
     var deleting by remember { mutableStateOf<Role?>(null) }
@@ -306,7 +304,7 @@ private fun ColumnScope.RoleTab() {
     editing?.let { r ->
         var e by remember(r.id) { mutableStateOf(r) }
         FormDialog(
-            title = "ロールを編集", confirmLabel = "保存", canSubmit = e.name.length >= 2 && Limits.fits(e.name, Limits.NAME), scope = scope,
+            title = "ロールを編集", confirmLabel = "保存", canSubmit = e.name.length >= 2 && Limits.fits(e.name, Limits.NAME), act = editAct, failed = "ロールを保存できませんでした",
             submit = { graph.api.updateRole(e) }, onDone = { ctx.toast("更新しました") }, onDismiss = { editing = null },
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -339,7 +337,7 @@ private fun ColumnScope.EmojiTab() {
     val store = LocalStore.current
     val ctx = LocalContext.current
     val emojis by store.customEmoji.collectAsStateWithLifecycle()
-    val act = rememberAct()
+    val act = rememberUpdate()
     var code by remember { mutableStateOf("") }
     var uri by remember { mutableStateOf<android.net.Uri?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
@@ -373,7 +371,7 @@ private fun ColumnScope.BotApprovalTab() {
     val bots = remember { mutableStateListOf<BotInfo>() }
     var reload by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
-    val act = rememberAct { reload++ }
+    val act = rememberUpdate { reload++ }
     LaunchedEffect(reload, query) { if (!Limits.fits(query, Limits.BOT_QUERY)) return@LaunchedEffect; bots.clear(); bots.addAll(runCatching { graph.api.allBots(query) }.getOrDefault(emptyList())) }
     LimitedTextField(query, { query = it }, Limits.BOT_QUERY, Modifier.fillMaxWidth(), label = "Bot 名で絞り込み")
     if (bots.isEmpty()) Text("Bot はありません", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -403,7 +401,7 @@ private fun ColumnScope.LogTab() {
     var moreLogs by remember { mutableStateOf(false) }
     LaunchedEffect(type) {
         groups.clear()
-        runCatching { graph.api.logGroup(type, null, null, false) }.onSuccess { groups.addAll(it.group) }.onFailure { ctx.toast(it.userMessage()) }
+        runCatching { graph.api.logGroup(type, null, null, false) }.onSuccess { groups.addAll(it.group) }.onFailure { ensureActive(); ctx.toast(it.userMessage()) }
     }
     suspend fun loadLogs(date: String, reset: Boolean) {
         val got = runCatching { graph.api.logs(date, if (reset) null else logs.lastOrNull()?.id) }.getOrDefault(emptyList())

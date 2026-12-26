@@ -158,16 +158,16 @@ class ChatStoreDeleteTest {
         assertEquals(1, store.inbox.value.size)
     }
 
-    /** 応答の前に画面を離れて (呼んだ側が取り消されて) も、消えたことは手元に反映する */
-    @Test fun appliedEvenIfCallerCancelled() = runBlocking {
+    /** 画面からの操作 ([ChatStore.actions]) は、ログインが終わったら取り消す (離れたときは続ける。[ActOutlivesScreenTest]) */
+    @Test fun cancelledWhenLoginEnds() = runBlocking {
         val store = store()
         store.openChannel("ch")
         deleteGate = java.util.concurrent.CountDownLatch(1)
-        val job = launch(Dispatchers.Default) { store.deleteMessage(msg(3)) }
+        val job = store.actions.launch { store.deleteMessage(msg(3)) }
         check(deleteEntered.tryAcquire(10, java.util.concurrent.TimeUnit.SECONDS))
-        job.cancel()
+        store.stop()
         deleteGate!!.countDown()
         job.join()
-        assertEquals(listOf("2", "1"), store.ids())
+        assertEquals(listOf("3", "2", "1"), store.ids())
     }
 }

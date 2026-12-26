@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.giracle.android.data.model.PinnedMessage
+import com.giracle.android.ui.common.rememberAct
 import com.giracle.android.ui.common.AppIcons
 import com.giracle.android.ui.common.Avatar
 import com.giracle.android.ui.common.LocalGraph
@@ -64,6 +65,7 @@ fun PinsSheet(channelId: String, onJump: (String) -> Unit, onDismiss: () -> Unit
     val graph = LocalGraph.current
     val store = LocalStore.current
     val scope = rememberCoroutineScope()
+    val act = rememberAct()
     val items = remember { mutableStateListOf<PinnedMessage>() }
     var loading by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
@@ -103,11 +105,7 @@ fun PinsSheet(channelId: String, onJump: (String) -> Unit, onDismiss: () -> Unit
     // 一覧から外す (Web 版 PR #253 と同じ。D-095)。外れたら pinEvents で一覧から消える
     val ctx = androidx.compose.ui.platform.LocalContext.current
     fun unpin(p: PinnedMessage) {
-        scope.launch {
-            runCatching { store.setPinned(p.message, false) }
-                .onSuccess { ctx.toast("ピン留めを外しました") }
-                .onFailure { ctx.toast("ピン留めを外せませんでした: ${it.userMessage()}") }
-        }
+        act("ピン留めを外せませんでした", done = { ctx.toast("ピン留めを外しました") }) { store.setPinned(p.message, false) }
     }
 
     LaunchedEffect(channelId) { load(true) }

@@ -18,13 +18,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.giracle.android.data.ChatStore
+import kotlinx.coroutines.flow.update
 
 /**
  * サーバーにある値 [base] を直す入力欄の文字 (D-159)。打つまでは [base] に従い、打った後は、[base] が変わっても打った文字を残す。
@@ -80,16 +79,24 @@ fun LimitedTextField(
 
 /**
  * 入力欄のあるダイアログ。[submit] が成功するまで閉じず、失敗したら打った文字を残して押し直せるようにする (D-159)。
- * [submit] は、閉じても続くよう画面の [scope] で動かす。待つ間に閉じて開き直したダイアログは、前の応答では閉じない
+ * [submit] は、画面を離れても続く ([act]、D-216)。待つ間に閉じて開き直したダイアログは、前の応答では閉じない。
+ * 開いたまま画面を離れて戻った・作り直されたダイアログは、同じものとして応答を受け取る (打った文字が戻り、もう一度押すと 2 つできるため)
  */
 @Composable
 fun <T> FormDialog(
-    title: String, confirmLabel: String, canSubmit: Boolean, scope: CoroutineScope,
+    title: String, confirmLabel: String, canSubmit: Boolean, act: Act, failed: String,
     submit: suspend () -> T, onDone: (T) -> Unit, onDismiss: () -> Unit,
     fields: @Composable ColumnScope.() -> Unit,
 ) {
-    val ctx = LocalContext.current
-    var sending by remember { mutableStateOf(false) }
+    val forms = act.store.forms
+    val id = rememberSaveable { java.util.UUID.randomUUID().toString() }
+    val send = forms.collectAsStateWithLifecycle().value[id]
+    LaunchedEffect(send) {
+        if (send !is ChatStore.FormSend.Sent) return@LaunchedEffect
+        forms.update { it - id }
+        onDismiss()
+        @Suppress("UNCHECKED_CAST") onDone(send.result as T)
+    }
     var open by remember { mutableStateOf(true) }
     DisposableEffect(Unit) { onDispose { open = false } }
     AlertDialog(
@@ -97,20 +104,14 @@ fun <T> FormDialog(
         title = { Text(title) },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp), content = fields) },
         confirmButton = {
-            TextButton(enabled = canSubmit && !sending, onClick = {
-                sending = true
-                scope.launch {
-                    val result = try {
-                        submit()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        ctx.toast(e.userMessage())
-                        sending = false
-                        return@launch
-                    }
-                    if (open) onDismiss()
-                    onDone(result)
+            TextButton(enabled = canSubmit && send == null, onClick = {
+                forms.update { it + (id to ChatStore.FormSend.Sending) }
+                act(
+                    failed,
+                    done = { if (open) onDismiss(); onDone(it) },
+                    away = { result -> forms.update { it + (id to ChatStore.FormSend.Sent(result)) } },
+                ) {
+                    try { submit() } finally { forms.update { it - id } }
                 }
             }) { Text(confirmLabel) }
         },

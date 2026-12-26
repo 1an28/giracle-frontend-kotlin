@@ -1,6 +1,7 @@
 package com.giracle.android.ui.members
 
 import androidx.compose.ui.platform.testTag
+import com.giracle.android.ui.common.rememberAct
 import com.giracle.android.ui.common.TestTags
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -70,7 +71,6 @@ import com.giracle.android.ui.common.fullTime
 import com.giracle.android.ui.common.rememberFreshImageRequest
 import com.giracle.android.ui.common.rememberUser
 import com.giracle.android.ui.common.toast
-import com.giracle.android.ui.common.userMessage
 import com.giracle.android.ui.settings.CheckboxRow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -162,6 +162,7 @@ fun UserSheet(userId: String, onDismiss: () -> Unit) {
     val nav = LocalNavigator.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val act = rememberAct()
     val cached = rememberUser(userId)
     // 最新の情報 (ロール等) を取り直す
     val fresh by produceState(cached, userId) { runCatching { graph.api.userInfo(userId) }.getOrNull()?.let { store.putUser(it); value = it } }
@@ -239,10 +240,7 @@ fun UserSheet(userId: String, onDismiss: () -> Unit) {
                     roles.values.filter { it.id !in setOf("HOST", "MEMBER", "BOT") }.sortedBy { it.name }.forEach { r ->
                         val has = u.roleLink.any { it.roleId == r.id }
                         CheckboxRow(has, { on ->
-                            scope.launch {
-                                runCatching { if (on) graph.api.linkRole(userId, r.id) else graph.api.unlinkRole(userId, r.id) }
-                                    .onFailure { ctx.toast(it.userMessage()) }
-                            }
+                            act("ロールを変えられませんでした") { if (on) graph.api.linkRole(userId, r.id) else graph.api.unlinkRole(userId, r.id) }
                         }) { RoleChip(r) }
                     }
                 }
@@ -258,11 +256,11 @@ fun UserSheet(userId: String, onDismiss: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmReset = false
-                    scope.launch {
-                        runCatching { graph.api.resetPassword(userId) }
-                            .onSuccess { newPassword = it }
-                            .onFailure { ctx.toast(it.userMessage()) }
-                    }
+                    act(
+                        "パスワードをリセットできませんでした", done = { newPassword = it },
+                        // 新しいパスワードは応答にしか無く、見せる所がもう無い
+                        away = { android.widget.Toast.makeText(ctx.applicationContext, "パスワードをリセットしました。新しいパスワードを見るには、もう一度リセットしてください", android.widget.Toast.LENGTH_LONG).show() },
+                    ) { graph.api.resetPassword(userId) }
                 }) { Text("リセット", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("キャンセル") } },
@@ -302,14 +300,9 @@ fun UserSheet(userId: String, onDismiss: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
-                    scope.launch {
-                        runCatching { graph.api.deleteUser(userId) }
-                            .onSuccess {
-                                store.putUser(u.copy(isDeleted = true))
-                                ctx.toast("削除しました")
-                                onDismiss()
-                            }
-                            .onFailure { ctx.toast(it.userMessage()) }
+                    act("ユーザーを削除できませんでした", done = { ctx.toast("削除しました"); onDismiss() }) {
+                        graph.api.deleteUser(userId)
+                        store.putUser(u.copy(isDeleted = true))
                     }
                 }, modifier = Modifier.testTag(TestTags.PROFILE_DELETE_USER_CONFIRM)) { Text("削除", color = MaterialTheme.colorScheme.error) }
             },
@@ -323,10 +316,9 @@ fun UserSheet(userId: String, onDismiss: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmBan = false
-                    scope.launch {
-                        runCatching { if (u.isBanned) graph.api.unban(userId) else graph.api.ban(userId) }
-                            .onSuccess { runCatching { store.putUser(graph.api.userInfo(userId)) } }
-                            .onFailure { ctx.toast(it.userMessage()) }
+                    act(if (u.isBanned) "BAN を解除できませんでした" else "BAN できませんでした") {
+                        if (u.isBanned) graph.api.unban(userId) else graph.api.ban(userId)
+                        runCatching { store.putUser(graph.api.userInfo(userId)) }
                     }
                 }) { Text("実行", color = MaterialTheme.colorScheme.error) }
             },

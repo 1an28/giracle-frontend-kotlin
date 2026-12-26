@@ -14,6 +14,11 @@ import androidx.compose.ui.platform.testTag
  */
 const val LEAVE_CHANNEL_NOTE = "退出したことは、このチャンネルのメッセージに表示されます。閲覧できるロールが限られたチャンネルは、自分では戻れないことがあります。"
 
+/** 複数の画面にある操作の、失敗の知らせ ([Act]) */
+const val JOIN_FAILED = "参加できませんでした"
+const val LEAVE_FAILED = "退出できませんでした"
+const val MUTE_FAILED = "ミュートを変えられませんでした"
+
 /** 押し間違いを戻せない操作の確かめ (D-154)。赤い [confirmLabel] を押して初めて [onConfirm] を呼ぶ */
 @Composable
 fun ConfirmDialog(title: String, confirmLabel: String, onConfirm: () -> Unit, onDismiss: () -> Unit, text: String? = null) {

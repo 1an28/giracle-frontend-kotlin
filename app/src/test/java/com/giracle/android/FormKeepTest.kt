@@ -364,6 +364,71 @@ class FormKeepTest {
         assertEquals("次の説明", text("説明"))
     }
 
+    /** チャンネル一覧と、ほかの画面を行き来できる形で開く (アプリの Root と同じ持ち方) */
+    private fun showBrowserInApp() {
+        nav.push(Screen.ChannelBrowser)
+        show {
+            val states = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            if (nav.current == Screen.ChannelBrowser) states.SaveableStateProvider("browser") { ChannelBrowserScreen() }
+        }
+    }
+
+    private fun createThen(leave: () -> Unit) {
+        gated = "channel/create"
+        gate = CountDownLatch(1)
+        openCreateChannel()
+        click("作成")
+        await("届く") { received("channel/create") == 1 }
+        leave()
+    }
+
+    /** 作っている間に離れても、参加まで行う。見ている画面は動かさず、戻ったときに作成の窓を残さない (押すと 2 つできる。D-216) */
+    @Test fun leavingWhileCreatingFinishesOnce() {
+        showBrowserInApp()
+        createThen { nav.push(Screen.Settings); settle() }
+        gate.countDown()
+        await("参加する") { received("channel/join") == 1 }
+        settle()
+        assertEquals(Screen.Settings, nav.current)
+        nav.pop(); settle()
+        await("一覧に戻る") { findButton("チャンネルを作成") != null }
+        assertFalse(hasField("説明"))
+        assertEquals(1, received("channel/create"))
+    }
+
+    /** 応答の前に戻ったら、まだ押せない。応答が来たら閉じる */
+    @Test fun returningWhileCreatingCannotSendTwice() {
+        showBrowserInApp()
+        createThen { nav.push(Screen.Settings); settle(); nav.pop(); settle() }
+        assertEquals("新しい", text("名前"))
+        assertFalse(enabled("作成"))
+        gate.countDown()
+        await("閉じる") { !hasField("説明") }
+        assertEquals(1, received("channel/create"))
+    }
+
+    /** 離れている間に失敗したら知らせる。戻ると打った文字が残っていて、押し直せる */
+    @Test fun failureWhileAwayKeepsForm() {
+        refused += "channel/create"
+        showBrowserInApp()
+        createThen { nav.push(Screen.Settings); settle() }
+        gate.countDown()
+        await("知らせる") { org.robolectric.shadows.ShadowToast.getTextOfLatestToast() == "作成できませんでした: 断りました" }
+        nav.pop(); settle()
+        assertEquals("新しい", text("名前"))
+        assertTrue(enabled("作成"))
+    }
+
+    /** 途中でログアウトしたら、続き (参加) を次の人のログインで送らない */
+    @Test fun logoutWhileCreatingStopsTheRest() {
+        showBrowserInApp()
+        createThen { runBlocking { graph.signOut() } }
+        gate.countDown()
+        settle()
+        assertEquals(0, received("channel/join"))
+        assertEquals(Screen.ChannelBrowser, nav.current)
+    }
+
     @Test fun newBotSurvivesFailure() {
         refused += "/bot"
         show { SettingsScreen() }

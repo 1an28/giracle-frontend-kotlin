@@ -39,6 +39,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.data.model.User
 import com.giracle.android.ui.LocalNavigator
+import com.giracle.android.ui.common.rememberAct
+import com.giracle.android.ui.common.MUTE_FAILED
+import com.giracle.android.ui.common.LEAVE_FAILED
 import com.giracle.android.ui.common.LimitedTextField
 import com.giracle.android.ui.common.Limits
 import com.giracle.android.ui.common.ConfirmDialog
@@ -49,7 +52,6 @@ import com.giracle.android.ui.common.RoleChip
 import com.giracle.android.ui.common.SubScreen
 import com.giracle.android.ui.common.rememberEditedText
 import com.giracle.android.ui.common.toast
-import com.giracle.android.ui.common.userMessage
 import com.giracle.android.ui.members.UserRow
 import com.giracle.android.ui.members.UserSheet
 import com.giracle.android.ui.settings.CheckboxRow
@@ -80,7 +82,7 @@ fun ChannelSettingsScreen(channelId: String) {
         // 閲覧可能ロールは get-info にだけ含まれるので取り直す
         runCatching { store.fetchChannelInfo(channelId) }
     }
-    fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onSuccess { ctx.toast("更新しました") }.onFailure { ctx.toast(it.userMessage()) } }
+    val act = rememberAct()
 
     SubScreen(c?.let { "#" + it.name } ?: "チャンネル") { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
@@ -97,15 +99,15 @@ fun ChannelSettingsScreen(channelId: String) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         LimitedTextField(name, { name = it }, Limits.NAME, Modifier.fillMaxWidth(), sent = name.trim(), label = "名前", enabled = canManage)
                         OutlinedTextField(desc, { desc = it }, label = { Text("説明") }, enabled = canManage, modifier = Modifier.fillMaxWidth())
-                        if (canManage) Button(onClick = { act { graph.api.updateChannel(channelId, name = name.trim(), description = desc) } }, enabled = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME)) { Text("名前と説明を保存") }
-                        SwitchRow("通知をミュート", channelId in muted) { on -> scope.launch { runCatching { store.setMuted(channelId, on) }.onFailure { ctx.toast(it.userMessage()) } } }
+                        if (canManage) Button(onClick = { act.update { graph.api.updateChannel(channelId, name = name.trim(), description = desc) } }, enabled = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME)) { Text("名前と説明を保存") }
+                        SwitchRow("通知をミュート", channelId in muted) { on -> act(MUTE_FAILED) { store.setMuted(channelId, on) } }
                         if (canManage) {
-                            SwitchRow("アーカイブ (書き込み停止)", c.isArchived) { on -> act { graph.api.updateChannel(channelId, isArchived = on) } }
+                            SwitchRow("アーカイブ (書き込み停止)", c.isArchived) { on -> act.update { graph.api.updateChannel(channelId, isArchived = on) } }
                             Text("閲覧できるロール (未選択なら全員)", style = MaterialTheme.typography.titleSmall)
                             roles.values.filter { it.id != "HOST" }.sortedBy { it.name }.forEach { r ->
                                 CheckboxRow(r.id in viewable, { on -> viewable = if (on) viewable + r.id else viewable - r.id }) { RoleChip(r) }
                             }
-                            OutlinedButton(onClick = { act { graph.api.updateChannel(channelId, viewableRole = viewable.toList()) } }) { Text("閲覧ロールを保存") }
+                            OutlinedButton(onClick = { act.update { graph.api.updateChannel(channelId, viewableRole = viewable.toList()) } }) { Text("閲覧ロールを保存") }
                         }
                         Text("チャンネル ID: $channelId", style = MaterialTheme.typography.labelSmall)
                         TextButton(onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("id", "#<$channelId>"))) }; ctx.toast("チャンネルへの参照をコピーしました") }) { Text("チャンネルへの参照 (#<ID>) をコピー") }
@@ -116,7 +118,7 @@ fun ChannelSettingsScreen(channelId: String) {
                             }
                             if (leaving) ConfirmDialog(
                                 title = "#${c.name} から退出しますか？", confirmLabel = "退出", text = LEAVE_CHANNEL_NOTE,
-                                onConfirm = { scope.launch { runCatching { graph.api.leaveChannel(channelId) }.onSuccess { nav.reset() }.onFailure { ctx.toast(it.userMessage()) } } },
+                                onConfirm = { act(LEAVE_FAILED, done = { nav.reset() }) { graph.api.leaveChannel(channelId) } },
                                 onDismiss = { leaving = false },
                             )
                         }
@@ -149,13 +151,13 @@ fun ChannelSettingsScreen(channelId: String) {
                         }
                     }
                 }
-                if (inviting) InviteDialog(exclude = members.map { it.id }.toSet(), onDismiss = { inviting = false }) { u -> act { graph.api.invite(channelId, u.id); reload++ } }
+                if (inviting) InviteDialog(exclude = members.map { it.id }.toSet(), onDismiss = { inviting = false }) { u -> act.update({ reload++ }) { graph.api.invite(channelId, u.id) } }
                 sheet?.let { UserSheet(it) { sheet = null } }
                 kicking?.let { u ->
                     ConfirmDialog(
                         title = "${u.displayName} さんをキックしますか？", confirmLabel = "キック",
                         text = "キックしたことは、このチャンネルのメッセージに表示されます。",
-                        onConfirm = { act { graph.api.kick(channelId, u.id); reload++ } }, onDismiss = { kicking = null },
+                        onConfirm = { act.update({ reload++ }) { graph.api.kick(channelId, u.id) } }, onDismiss = { kicking = null },
                     )
                 }
             }

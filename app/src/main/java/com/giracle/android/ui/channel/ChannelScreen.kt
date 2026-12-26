@@ -44,6 +44,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import com.giracle.android.ui.common.rememberAct
+import com.giracle.android.ui.common.MUTE_FAILED
+import com.giracle.android.ui.common.JOIN_FAILED
 import com.giracle.android.ui.common.LegacyListLeading
 import com.giracle.android.ui.common.legacyListItemShapes
 import androidx.compose.material3.MaterialTheme
@@ -137,6 +140,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
     val ctx = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
+    val act = rememberAct()
 
     val history by store.history(channelId).collectAsStateWithLifecycle()
     val channels by store.channels.collectAsStateWithLifecycle()
@@ -207,6 +211,8 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
         if (channel == null) runCatching { store.fetchChannelInfo(channelId) }
         try {
             store.openChannel(channelId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e // 開いてすぐ離れたのは、失敗ではない (D-216)
         } catch (e: Exception) {
             // キャッシュを出しているときは画面の中央に案内が出ないので、取り直せなかったことを知らせる (D-047)
             if (store.history(channelId).value.loaded) ctx.toast("最新のメッセージを取得できませんでした: ${e.userMessage()}")
@@ -665,7 +671,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             onUserClick = { userSheet = it },
             onChannelClick = { nav.openChannel(it) },
             onMessageLink = { ch, id -> if (ch == channelId) scope.launch { jump(id) } else nav.openChannel(ch, id) },
-            onToggleReaction = { m, code -> scope.launch { runCatching { store.toggleReaction(m, code) }.onFailure { ctx.toast(it.userMessage()) } } },
+            onToggleReaction = { m, code -> act("リアクションを変えられませんでした") { store.toggleReaction(m, code) } },
             onReactionLongPress = { m, code -> whoReacted = m to code },
             onImageClick = { viewing = it },
             onFileOpen = { graph.openFiles.open(scope, ctx, lifecycle, it, saveFile) },
@@ -711,7 +717,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { scope.launch { runCatching { store.setMuted(channelId, channelId !in muted) }.onFailure { ctx.toast(it.userMessage()) } } }) {
+                    IconButton(onClick = { act(MUTE_FAILED) { store.setMuted(channelId, channelId !in muted) } }) {
                         if (channelId in muted) Icon(AppIcons.NotificationsOff, "ミュート解除") else Icon(Icons.Default.Notifications, "ミュート")
                     }
                     // ピン留めが 1 件以上あるチャンネルでだけ出す (ピンを使わないチャンネルの題名を狭めない。D-091)
@@ -801,7 +807,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                 Surface(tonalElevation = 2.dp) {
                     Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("チャンネルプレビュー中", Modifier.weight(1f))
-                        Button(onClick = { scope.launch { runCatching { graph.api.joinChannel(channelId) }.onFailure { ctx.toast(it.userMessage()) } } }) { Text("参加する") }
+                        Button(onClick = { act(JOIN_FAILED) { graph.api.joinChannel(channelId) } }) { Text("参加する") }
                     }
                 }
             }
@@ -850,11 +856,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
                 if (pinSupported == true) Action(AppIcons.Pin, if (m.pinned) "ピン留めを外す" else "ピン留めする", tag = TestTags.MESSAGE_ACTIONS_PIN) {
                     val pin = !m.pinned
                     actionsFor = null
-                    scope.launch {
-                        runCatching { store.setPinned(m, pin) }
-                            .onSuccess { ctx.toast(if (pin) "ピン留めしました" else "ピン留めを外しました") }
-                            .onFailure { ctx.toast(if (pin) "ピン留めできませんでした: ${it.userMessage()}" else "ピン留めを外せませんでした: ${it.userMessage()}") }
-                    }
+                    act(if (pin) "ピン留めできませんでした" else "ピン留めを外せませんでした", done = { ctx.toast(if (pin) "ピン留めしました" else "ピン留めを外しました") }) { store.setPinned(m, pin) }
                 }
                 if (m.files.isNotEmpty()) Action(Icons.Default.Share, if (m.files.size == 1) "添付を共有" else "添付 (${m.files.size} 件) を共有") {
                     shareFiles(m.files); actionsFor = null
@@ -884,7 +886,7 @@ fun ChannelScreen(channelId: String, jumpTo: String?) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = null
-                    scope.launch { runCatching { store.deleteMessage(m) }.onSuccess { edits.discard(m.id) }.onFailure { ctx.toast(it.userMessage()) } }
+                    act("メッセージを削除できませんでした") { store.deleteMessage(m); edits.discard(m.id) }
                 }) { Text("削除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("キャンセル") } },

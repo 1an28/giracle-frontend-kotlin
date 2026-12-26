@@ -29,18 +29,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.data.model.Channel
 import com.giracle.android.ui.LocalNavigator
+import com.giracle.android.ui.common.rememberAct
+import com.giracle.android.ui.common.JOIN_FAILED
+import com.giracle.android.ui.common.LEAVE_FAILED
 import com.giracle.android.ui.common.LimitedTextField
 import com.giracle.android.ui.common.Limits
 import com.giracle.android.ui.common.AppIcons
@@ -51,9 +52,6 @@ import com.giracle.android.ui.common.FormDialog
 import com.giracle.android.ui.common.LocalGraph
 import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.SubScreen
-import com.giracle.android.ui.common.toast
-import com.giracle.android.ui.common.userMessage
-import kotlinx.coroutines.launch
 
 /** チャンネル一覧 (Web 版 routes/channel-browser.tsx)。参加・退出・作成・削除 */
 @Composable
@@ -61,8 +59,7 @@ fun ChannelBrowserScreen() {
     val graph = LocalGraph.current
     val store = LocalStore.current
     val nav = LocalNavigator.current
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     val channels by store.channels.collectAsStateWithLifecycle()
     val me by store.me.collectAsStateWithLifecycle()
     // チャンネルを開いて戻ったとき、一覧の位置と一緒に残す (位置だけ残すと、絞り込みの無い一覧の別の所になる。D-178)
@@ -74,8 +71,6 @@ fun ChannelBrowserScreen() {
     val joined = me?.channelJoin?.map { it.channelId }?.toSet() ?: emptySet()
 
     LaunchedEffect(Unit) { runCatching { store.refreshChannels() } }
-
-    fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onFailure { ctx.toast(it.userMessage()) } }
 
     SubScreen("チャンネル一覧", actions = {
         if (canManage) IconButton(onClick = { creating = true }) { Icon(Icons.Default.Add, "チャンネルを作成") }
@@ -96,7 +91,7 @@ fun ChannelBrowserScreen() {
                             if (c.description.isNotBlank()) Text(c.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         if (isJoined) OutlinedButton(onClick = { leaving = c }) { Text("退出") }
-                        else Button(onClick = { act { graph.api.joinChannel(c.id) } }) { Text("参加") }
+                        else Button(onClick = { act(JOIN_FAILED) { graph.api.joinChannel(c.id) } }) { Text("参加") }
                         if (canManage) IconButton(onClick = { deleting = c }) { Icon(Icons.Default.Delete, "削除", tint = MaterialTheme.colorScheme.error) }
                     }
                     HorizontalDivider()
@@ -108,16 +103,16 @@ fun ChannelBrowserScreen() {
         var name by rememberSaveable { mutableStateOf("") }
         var desc by rememberSaveable { mutableStateOf("") }
         FormDialog(
-            title = "チャンネルを作成", confirmLabel = "作成", canSubmit = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME), scope = scope,
-            submit = { graph.api.createChannel(name.trim(), desc) },
-            // 作れた後の失敗では、ダイアログに戻さない (押し直すと 2 つできるため)
-            onDone = { r ->
-                act {
+            title = "チャンネルを作成", confirmLabel = "作成", canSubmit = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME), act = act, failed = "作成できませんでした",
+            submit = {
+                val id = graph.api.createChannel(name.trim(), desc).channelId
+                // 作れた後の失敗では、ダイアログに戻さない (押し直すと 2 つできるため)。離れていても参加はする
+                act("作成しましたが、参加できませんでした", done = { nav.openChannel(id) }) {
                     store.refreshChannels()
-                    graph.api.joinChannel(r.channelId)
-                    nav.openChannel(r.channelId)
+                    graph.api.joinChannel(id)
                 }
             },
+            onDone = {},
             onDismiss = { creating = false },
         ) {
             LimitedTextField(name, { name = it }, Limits.NAME, sent = name.trim(), label = "名前")
@@ -127,7 +122,7 @@ fun ChannelBrowserScreen() {
     leaving?.let { c ->
         ConfirmDialog(
             title = "#${c.name} から退出しますか？", confirmLabel = "退出", text = LEAVE_CHANNEL_NOTE,
-            onConfirm = { act { graph.api.leaveChannel(c.id) } }, onDismiss = { leaving = null },
+            onConfirm = { act(LEAVE_FAILED) { graph.api.leaveChannel(c.id) } }, onDismiss = { leaving = null },
         )
     }
     deleting?.let { c ->
@@ -135,7 +130,7 @@ fun ChannelBrowserScreen() {
             onDismissRequest = { deleting = null },
             title = { Text("#${c.name} を削除しますか？") },
             text = { Text("メッセージもすべて消え、元に戻せません。") },
-            confirmButton = { TextButton(onClick = { deleting = null; act { graph.api.deleteChannel(c.id); store.refreshChannels() } }) { Text("削除", color = MaterialTheme.colorScheme.error) } },
+            confirmButton = { TextButton(onClick = { deleting = null; act("チャンネルを削除できませんでした") { graph.api.deleteChannel(c.id); store.refreshChannels() } }) { Text("削除", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("キャンセル") } },
         )
     }
