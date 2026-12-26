@@ -192,6 +192,7 @@ data class CustomEmoji(val id: String = "", val code: String, val uploadedUserId
 
 @Serializable
 data class NotificationConfig(
+    /** 空なら、まだサーバーから取れていない (サーバーは必ず入れて返す) */
     val userId: String = "",
     val enabled: Boolean = true,
     val mode: String = "mention",

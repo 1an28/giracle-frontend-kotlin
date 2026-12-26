@@ -11,7 +11,7 @@ class NavigatorCodecTest {
         val screens = listOf(
             Screen.Home, Screen.Channel("c1"), Screen.Channel("c2", "m9"), Screen.ChannelSettings("c1"), Screen.Inbox,
             Screen.Search(), Screen.Search("c1", null), Screen.Search(null, "u1"), Screen.Members, Screen.ChannelBrowser,
-            Screen.Settings, Screen.ManageServer,
+            Screen.Settings, Screen.NotificationSettings, Screen.ManageServer,
         )
         screens.forEach { assertEquals(it, NavigatorCodec.decode(NavigatorCodec.encode(it))) }
     }

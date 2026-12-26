@@ -1278,4 +1278,30 @@ class UiScreenshotTest {
         waitFor(hasText("メッセージの間隔", substring = true)); shot("15_settings_display")
         // パスワード変更のダイアログは、Robolectric では開くと待ち合わせが終わらず撮れない (#167 で試した)。同じ部品はログイン画面 (00b) で見る
     }
+
+    /** チャンネルの通知の範囲 (D-218)。全体が「メンション・返信のみ」なら「すべて」は選べず、設定への道が出る。「すべて」にすれば選べる */
+    private fun notifyLevelShot(fontScale: Float, prefix: String) {
+        assumeTrue(server != null)
+        org.robolectric.RuntimeEnvironment.setFontScale(fontScale)
+        val ch = newChannel("notify")
+        runBlocking { fixture.updateNotificationConfig(true, "mention") }
+        startApp()
+        val graph = ApplicationProvider.getApplicationContext<GiracleApp>().graph
+        click(TestTags.homeChannel(ch)); waitTag(TestTags.SCREEN_CHANNEL)
+        rule.onNode(androidx.compose.ui.test.hasContentDescription("チャンネル情報")).performClick()
+        waitFor(hasText("全体の設定が「メンション・返信のみ」なので選べません"))
+        rule.onNodeWithTag(TestTags.NOTIFY_OPEN_SETTINGS).performScrollTo(); shot("${prefix}_limited")
+        rule.onNodeWithTag(TestTags.NOTIFY_OPEN_SETTINGS).performClick()
+        waitFor(hasText("サーバーの通知設定 (全端末共通)"))
+        rule.onNode(hasText("すべて") and hasClickAction()).performClick()
+        rule.waitUntil(10_000) { graph.store.notificationConfig.value.mode == "all" }
+        back(TestTags.SCREEN_CHANNEL_SETTINGS)
+        waitFor(hasText("新着を全部知らせます"))
+        rule.onNodeWithTag(TestTags.notifyLevel("ForMe")).performScrollTo().performClick()
+        waitFor(hasTestTag(TestTags.notifyLevel("ForMe")) and androidx.compose.ui.test.isSelected())
+        shot("${prefix}_for_me")
+        runBlocking { fixture.updateNotificationConfig(true, "mention") }
+    }
+    @Test fun notifyLevel() = notifyLevelShot(1f, "26_notify_level")
+    @Test fun notifyLevelFont2() = notifyLevelShot(2f, "27_notify_level_font2")
 }

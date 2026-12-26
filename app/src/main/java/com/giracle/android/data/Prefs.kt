@@ -203,6 +203,26 @@ class Prefs(context: Context, name: String = "giracle", private val cipher: Toke
         get() = sp.getString(K_ORDER, null)?.split(',')?.filter { it.isNotEmpty() } ?: emptyList()
         set(v) = sp.edit().putString(K_ORDER, v.joinToString(",")).apply()
 
+    private val _forMeOnly = MutableStateFlow<Set<String>>(sp.getStringSet(K_FOR_ME_ONLY, null)?.toSet() ?: emptySet())
+
+    /**
+     * 通知を「自分宛てだけ」にしたチャンネル (D-218)。サーバーには無い設定なので、この端末だけに効く。
+     * ログインしている人のもの。ログアウトで消し、期限切れなら残す (D-186)
+     */
+    val forMeOnlyChannels: StateFlow<Set<String>> = _forMeOnly
+
+    fun setForMeOnly(channelId: String, on: Boolean) = synchronized(_forMeOnly) {
+        val next = _forMeOnly.value.let { if (on) it + channelId else it - channelId }
+        _forMeOnly.value = next
+        sp.edit().putStringSet(K_FOR_ME_ONLY, next).apply()
+    }
+
+    /**
+     * 「自分宛てだけ」のチャンネルの、自分宛てでない新着か。知らせを出す前に、プッシュと接続中の知らせの両方がこれで決める。
+     * チャンネルが分からなければ、見落とさないよう出す方に倒す
+     */
+    fun silences(channelId: String?, forMe: Boolean): Boolean = !forMe && channelId != null && channelId in _forMeOnly.value
+
     private val _settings = MutableStateFlow(
         sp.getString(K_SETTINGS, null)?.let {
             runCatching { AppJson.decodeFromString(ClientSettings.serializer(), it) }.getOrNull()
@@ -233,11 +253,18 @@ class Prefs(context: Context, name: String = "giracle", private val cipher: Toke
             if (kept == null) remove(K_KEPT).remove(K_LAST_CHANNEL)
             else putString(K_KEPT, AppJson.encodeToString(KeptSession.serializer(), kept))
         }.apply()
+        if (kept == null) clearForMeOnly()
     }
 
     /** ログインできた。残したものの持ち主の記録は、ここで役目を終える ([restore] でなければ前回の場所も消す) */
     fun startSession(userId: String, restore: Boolean) {
         sp.edit().putString(K_USER, userId).remove(K_KEPT).apply { if (!restore) remove(K_LAST_CHANNEL) }.apply()
+        if (!restore) clearForMeOnly()
+    }
+
+    private fun clearForMeOnly() = synchronized(_forMeOnly) {
+        _forMeOnly.value = emptySet()
+        sp.edit().remove(K_FOR_ME_ONLY).apply()
     }
 
     private companion object {
@@ -252,6 +279,7 @@ class Prefs(context: Context, name: String = "giracle", private val cipher: Toke
         const val K_KEPT = "keptSession"
         const val K_ORDER = "channelOrder"
         const val K_SETTINGS = "clientSettings"
+        const val K_FOR_ME_ONLY = "forMeOnlyChannels"
         const val K_PUSH_ENDPOINT = "pushEndpoint"
         const val K_PUSH_OPT_OUT = "pushOptOut"
     }

@@ -38,7 +38,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.data.model.User
+import com.giracle.android.data.NotifyChoices
 import com.giracle.android.ui.LocalNavigator
+import com.giracle.android.ui.Screen
 import com.giracle.android.ui.common.LimitedTextField
 import com.giracle.android.ui.common.Limits
 import com.giracle.android.ui.common.ConfirmDialog
@@ -69,6 +71,9 @@ fun ChannelSettingsScreen(channelId: String) {
     val channels by store.channels.collectAsStateWithLifecycle()
     val roles by store.roles.collectAsStateWithLifecycle()
     val muted by store.mutedChannels.collectAsStateWithLifecycle()
+    val forMeOnly by graph.prefs.forMeOnlyChannels.collectAsStateWithLifecycle()
+    val cfg by store.notificationConfig.collectAsStateWithLifecycle()
+    val settings by graph.prefs.settings.collectAsStateWithLifecycle()
     val me by store.me.collectAsStateWithLifecycle()
     val online by store.online.collectAsStateWithLifecycle()
     val c = channels.firstOrNull { it.id == channelId }
@@ -80,6 +85,7 @@ fun ChannelSettingsScreen(channelId: String) {
         // 閲覧可能ロールは get-info にだけ含まれるので取り直す
         runCatching { store.fetchChannelInfo(channelId) }
     }
+    LaunchedEffect(store) { runCatching { store.refreshNotificationSettings() } }
     fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onSuccess { ctx.toast("更新しました") }.onFailure { ctx.toast(it.userMessage()) } }
 
     SubScreen(c?.let { "#" + it.name } ?: "チャンネル") { pad ->
@@ -98,7 +104,11 @@ fun ChannelSettingsScreen(channelId: String) {
                         LimitedTextField(name, { name = it }, Limits.NAME, Modifier.fillMaxWidth(), sent = name.trim(), label = "名前", enabled = canManage)
                         OutlinedTextField(desc, { desc = it }, label = { Text("説明") }, enabled = canManage, modifier = Modifier.fillMaxWidth())
                         if (canManage) Button(onClick = { act { graph.api.updateChannel(channelId, name = name.trim(), description = desc) } }, enabled = name.isNotBlank() && Limits.fits(name.trim(), Limits.NAME)) { Text("名前と説明を保存") }
-                        SwitchRow("通知をミュート", channelId in muted) { on -> scope.launch { runCatching { store.setMuted(channelId, on) }.onFailure { ctx.toast(it.userMessage()) } } }
+                        NotifyLevelSection(
+                            NotifyChoices.of(cfg, settings, muted = channelId in muted, forMeOnly = channelId in forMeOnly),
+                            onSelect = { l -> scope.launch { runCatching { store.setNotifyLevel(channelId, l) }.onFailure { ctx.toast(it.userMessage()) } } },
+                            onOpenSettings = { nav.push(Screen.NotificationSettings) },
+                        )
                         if (canManage) {
                             SwitchRow("アーカイブ (書き込み停止)", c.isArchived) { on -> act { graph.api.updateChannel(channelId, isArchived = on) } }
                             Text("閲覧できるロール (未選択なら全員)", style = MaterialTheme.typography.titleSmall)
