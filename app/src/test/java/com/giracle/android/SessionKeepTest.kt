@@ -28,6 +28,7 @@ import com.giracle.android.ui.common.TestTags
 import com.giracle.android.data.net.ApiException
 import com.giracle.android.data.net.WsClient
 import com.giracle.android.data.net.fetchString
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -230,6 +231,16 @@ class SessionKeepTest {
         Thread.sleep(300) // 裏の書き込み
         Drafts.forgetEditsInMemory(); Drafts.forgetDraftsInMemory()
         return AppGraph(app)
+    }
+
+    /** ログイン画面は、ログイン済みになった瞬間に外れ、待っていた処理が取り消される。それでも読み込みは始まる (D-215) */
+    @Test fun loadStartsEvenIfLoginScreenIsGoneAtOnce() {
+        end()
+        // ログイン画面と同じく、メインのスレッドから呼ぶ
+        val waiting = CoroutineScope(Dispatchers.Main).launch { graph.signIn("me", "pass") }
+        waitFor("ログイン済み") { graph.phase.value is AppPhase.SignedIn }
+        waiting.cancel() // メインに戻る前に取り消す
+        waitFor("読み込み") { (graph.phase.value as? AppPhase.SignedIn)?.ready == true }
     }
 
     @Test fun expiredThenSameUserGetsEverythingBack() {

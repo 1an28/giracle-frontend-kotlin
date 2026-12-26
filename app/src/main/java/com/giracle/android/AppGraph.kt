@@ -313,12 +313,8 @@ class AppGraph(context: Context) {
     suspend fun signIn(username: String, password: String) {
         val serverAtSignIn = endpoint.origin
         val r = api.signIn(username, password)
-        takeOverKept(r.userId, serverAtSignIn)
-        // 読み込みはアプリの scope で行い、呼び出し元はその完了を待つだけにする。呼び出し元 (ログイン画面) は
-        // 上の行で画面から外れて scope が取り消されるため、そこで読み込むと途中で止まり
-        // 「サーバーから読み込めませんでした」になっていた (#12 で発見)。待つ側が取り消されても読み込みは続く。
-        sessionLoadStarted = true
-        startLoad(r.userId).join()
+        // ここに戻る前に、呼び出し元 (ログイン画面) は画面から外れて取り消されていることがある。続きが要る処理をここに書かない (D-215)
+        takeOverKept(r.userId, serverAtSignIn).join()
     }
 
     suspend fun signUp(username: String, password: String, invite: String?) {
@@ -542,8 +538,8 @@ class AppGraph(context: Context) {
         return e.isUnauthorized && askSessionEnd(e.body) != SessionEnd.Revoked
     }
 
-    /** ログインできた [userId] が、残したものの持ち主なら引き継ぎ、違えば捨ててから、画面をログイン済みにする (D-186) */
-    private suspend fun takeOverKept(userId: String, server: okhttp3.HttpUrl) = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+    /** ログインできた [userId] が、残したものの持ち主なら引き継ぎ、違えば捨ててから、画面をログイン済みにして読み込みを始める (D-186) */
+    private suspend fun takeOverKept(userId: String, server: okhttp3.HttpUrl): kotlinx.coroutines.Job = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
         // 引き継ぐ前に書き終える (間でアプリが終わっても、次の起動で古いものを送らない)。違う人なら、この後で捨てる
         if (prefs.kept?.userId == userId) outbox.holdOld()
         synchronized(endLock) {
@@ -555,7 +551,11 @@ class AppGraph(context: Context) {
             com.giracle.android.notify.Notifier.cancelSessionEnded(appContext)
             if (k != null) android.util.Log.i("GiracleSession", "kept: ${if (same) "restored" else "discarded"}")
             // 呼び出し元 (ログイン画面) が取り消されても、トークンだけ保存されてログイン画面のまま、にならないよう、続けてここで行う
+            sessionLoadStarted = true
             _phase.value = AppPhase.SignedIn(userId, ready = false)
+            // 読み込みはアプリの scope で行い、呼び出し元はその完了を待つだけにする。ログイン画面の scope で読み込むと、
+            // 画面が外れたときに途中で止まる (#12)。始めるのもここで行う。戻ってから始めると、始まらないことがある (D-215)
+            startLoad(userId)
         }
     }
 
