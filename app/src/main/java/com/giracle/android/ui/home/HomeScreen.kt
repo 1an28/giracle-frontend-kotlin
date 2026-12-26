@@ -178,14 +178,11 @@ fun HomeScreen(loading: Boolean, showConnection: Boolean = true) {
                     }
                 }
             }
-            item(key = "online", contentType = "nav") {
-                NavRow(AppIcons.People, "オンライン: ${online.size} 人") { nav.push(Screen.Members) }
-            }
             item(key = "inbox", contentType = "nav") {
                 NavRow(Icons.Default.Notifications, "通知", TestTags.HOME_INBOX, trailing = if (inbox.isNotEmpty()) inbox.size.toString() else null) { nav.push(Screen.Inbox) }
             }
             item(key = "browser", contentType = "nav") { NavRow(Icons.AutoMirrored.Filled.List, "チャンネル一覧", TestTags.HOME_CHANNEL_BROWSER) { nav.push(Screen.ChannelBrowser) } }
-            item(key = "members", contentType = "nav") { NavRow(AppIcons.People, "メンバー", TestTags.HOME_MEMBERS) { nav.push(Screen.Members) } }
+            item(key = "members", contentType = "nav") { NavRow(AppIcons.People, "メンバー", TestTags.HOME_MEMBERS, trailing = "オンライン ${online.size} 人", strong = false) { nav.push(Screen.Members) } }
             if (canManage) item(key = "manage", contentType = "nav") { NavRow(AppIcons.Storage, "サーバー管理", TestTags.HOME_MANAGE_SERVER) { nav.push(Screen.ManageServer) } }
             item(key = "hdr", contentType = "hdr") {
                 HorizontalDivider()
@@ -228,10 +225,10 @@ fun HomeScreen(loading: Boolean, showConnection: Boolean = true) {
 }
 
 @Composable
-private fun NavRow(icon: ImageVector, label: String, tag: String? = null, trailing: String? = null, onClick: () -> Unit) {
+private fun NavRow(icon: ImageVector, label: String, tag: String? = null, trailing: String? = null, strong: Boolean = true, onClick: () -> Unit) {
     ListItem(
         leadingContent = { LegacyListLeading { Icon(icon, null) } },
-        trailingContent = trailing?.let { { Badge(it, strong = true) } },
+        trailingContent = trailing?.let { { Badge(it, strong = strong) } },
         modifier = Modifier.then(if (tag != null) Modifier.testTag(tag) else Modifier).clickable(onClick = onClick),
         shapes = legacyListItemShapes(),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
