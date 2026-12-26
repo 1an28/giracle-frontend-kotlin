@@ -35,6 +35,7 @@ import com.giracle.android.ui.common.LocalStore
 import com.giracle.android.ui.common.TestTags
 import com.giracle.android.ui.search.SearchScreen
 import com.giracle.android.ui.search.searchSnippet
+import com.giracle.android.ui.search.searchWords
 import com.giracle.android.ui.theme.GiracleTheme
 import kotlinx.serialization.json.JsonPrimitive
 import mockwebserver3.Dispatcher
@@ -78,7 +79,7 @@ class SearchSnippetTest {
 
     @After fun tearDown() { server.close() }
 
-    private fun marked(text: String, word: String) = searchSnippet(text, word).let { s -> s.hits.map { s.text.substring(it) } }
+    private fun marked(text: String, word: String?) = searchSnippet(text, listOfNotNull(word)).let { s -> s.hits.map { s.text.substring(it) } }
 
     @Test fun matchesLikeServer() {
         assertEquals("語は空白で分けない", listOf("a b"), marked("b a a b", "a b"))
@@ -87,26 +88,43 @@ class SearchSnippetTest {
         assertEquals("全角と半角は別", listOf("ＡＢ"), marked("AB ａｂ ＡＢ", "ＡＢ"))
         assertEquals("記号はそのまま", listOf("%"), marked("a_b 5%", "%"))
         assertEquals("続いた当たりは 1 つの印", listOf("ああああ"), marked("ああああ", "あ"))
-        assertEquals("語の無い検索", emptyList<String>(), marked("a  b", " "))
+        assertEquals("語の無い検索", emptyList<String>(), marked("a  b", null))
     }
 
     @Test fun cutsAroundTheWord() {
         val head = "頭の文。"
-        assertEquals("近ければ先頭から", head + "目当て", searchSnippet(head + "目当て", "目当て").text)
-        val far = searchSnippet("前".repeat(100) + "目当て" + "後".repeat(10), "目当て")
+        assertEquals("近ければ先頭から", head + "目当て", searchSnippet(head + "目当て", listOf("目当て")).text)
+        val far = searchSnippet("前".repeat(100) + "目当て" + "後".repeat(10), listOf("目当て"))
         assertEquals("…" + "前".repeat(20) + "目当て" + "後".repeat(10), far.text)
-        assertEquals("短い行が続くときは直前の行から", "…行\nここに目当て", searchSnippet("行\n".repeat(10) + "ここに目当て", "目当て").text)
-        assertEquals("空の行からは始めない", "…目当て", searchSnippet("行".repeat(50) + "\n\n\n\n目当て", "目当て").text)
-        assertEquals("英文の単語の途中で切らない", "…more consectetur target", searchSnippet("lorem ipsum dolor sit amet and more consectetur target", "target").text)
-        assertEquals("見えている文に語が無ければ先頭から", "行\n".repeat(10), searchSnippet("行\n".repeat(10), "目当て").text)
-        assertEquals("長い残りは並べない", 403 + 1, searchSnippet("目当て" + "後".repeat(5000), "目当て").text.length)
+        assertEquals("短い行が続くときは直前の行から", "…行\nここに目当て", searchSnippet("行\n".repeat(10) + "ここに目当て", listOf("目当て")).text)
+        assertEquals("空の行からは始めない", "…目当て", searchSnippet("行".repeat(50) + "\n\n\n\n目当て", listOf("目当て")).text)
+        assertEquals("英文の単語の途中で切らない", "…more consectetur target", searchSnippet("lorem ipsum dolor sit amet and more consectetur target", listOf("target")).text)
+        assertEquals("見えている文に語が無ければ先頭から", "行\n".repeat(10), searchSnippet("行\n".repeat(10), listOf("目当て")).text)
+        assertEquals("長い残りは並べない", 403 + 1, searchSnippet("目当て" + "後".repeat(5000), listOf("目当て")).text.length)
+    }
+
+    /** 語が 2 つ以上なら語ごとに印を付け、近くに集まっている所を見せる (D-217) */
+    @Test fun marksEachWord() {
+        fun marks(text: String, vararg w: String) = searchSnippet(text, w.toList()).let { s -> s.text to s.hits.map { s.text.substring(it) } }
+        assertEquals(listOf("箱根", "宿"), marks("箱根へ行く。宿は駅前", "宿", "箱根").second)
+        assertEquals("重なる語は 1 つの印", listOf("箱根宿"), marks("箱根宿", "箱根", "根宿").second)
+        val far = "箱根の話。" + "前".repeat(100) + "箱根で宿を取る" + "後".repeat(10)
+        assertEquals("…" + "前".repeat(20) + "箱根で宿を取る" + "後".repeat(10) to listOf("箱根", "宿"), marks(far, "箱根", "宿"))
+        assertEquals("離れていれば前のほうから", listOf("箱根", "宿"), marks("箱根" + "前".repeat(200) + "宿", "宿", "箱根").second)
+        assertEquals("先頭から見せて後ろの語が切れるときは、語の近くから", "…" + "前".repeat(20) + "箱根" + "中".repeat(30) + "宿", marks("前".repeat(38) + "箱根" + "中".repeat(30) + "宿", "箱根", "宿").first)
+    }
+
+    @Test fun splitsWords() {
+        assertEquals(listOf("箱根", "宿"), searchWords(" \u3000箱根\u3000 宿\t"))
+        assertEquals(emptyList<String>(), searchWords(" \u3000\u00a0"))
+        assertEquals("サーバーで同じ語は 1 つ", listOf("Notes", "É", "é"), searchWords("Notes NOTES É é"))
     }
 
     /** 絵文字 (つなげて 1 つに見えるもの) や、濁点を別に持つ文字の途中で切らない・印を付け始めない */
     @Test fun keepsCharactersWhole() {
         val family = "👨‍👩‍👧"
         for (pad in 0..12) {
-            val s = searchSnippet(family.repeat(20) + "あ".repeat(pad) + "目当て" + "あ".repeat(pad) + family.repeat(200), "目当て")
+            val s = searchSnippet(family.repeat(20) + "あ".repeat(pad) + "目当て" + "あ".repeat(pad) + family.repeat(200), listOf("目当て"))
             val rest = s.text.removePrefix("…").removeSuffix("…").replace("目当て", "").replace("あ", "")
             assertEquals("pad=$pad", "", rest.replace(family, ""))
         }
@@ -168,6 +186,35 @@ class SearchSnippetTest {
         }
         fontScale = 1f; theme = "dark"
         shot("dark")
+    }
+
+    /** 語を 2 つ並べても、近くにあれば、文字が大きくても両方が描いた 4 行の中に入る (D-217) */
+    @Test fun bothWordsAreVisibleInRow() {
+        contents = listOf(
+            "あ".repeat(38) + "目当て" + "い".repeat(10) + "印", "あ".repeat(500) + "目当て" + "い".repeat(10) + "印" + "う".repeat(500),
+            "目当て" + "あ".repeat(300) + "印と目当て", "あ\n".repeat(11) + "目当て\n印", "word ".repeat(100) + "目当て word 印",
+        )
+        show()
+        rule.onNodeWithTag(TestTags.SEARCH_INPUT).performTextInput("印\u3000目当て")
+        await { rule.onAllNodesWithTag(TestTags.searchResult("m0")).fetchSemanticsNodes().isNotEmpty() }
+        for (scale in listOf(1f, 1.3f, 2f)) {
+            fontScale = scale
+            rule.waitForIdle()
+            for (i in contents.indices) {
+                rule.onNode(hasScrollToIndexAction()).performScrollToIndex(i + 1)
+                val l = body(i)
+                val text = l.layoutInput.text.text
+                val at = if (i == 2) text.indexOf("印と") else text.indexOf("印")
+                assertTrue("倍率 $scale の $i: $text", at >= 0 && text.lastIndexOf("目当て") >= 0)
+                for (end in listOf(at + 1, text.lastIndexOf("目当て") + 3)) {
+                    val line = l.getLineForOffset(end - 1)
+                    assertTrue("倍率 $scale の $i: ${line + 1} 行目", line < 3 || line == 3 && (!l.hasVisualOverflow || end < l.getLineEnd(3, true)))
+                }
+            }
+            rule.onNode(hasScrollToIndexAction()).performScrollToIndex(contents.size + 1)
+            await { exists("続きを探す") }
+            shot("words-$scale")
+        }
     }
 
     /** 0 件のときだけ「見つかりませんでした」。検索の前・打ちかけ・失敗では出さない */
