@@ -250,6 +250,36 @@ class HomeNoteTest {
         waitLine("c0", "下書き: あああああい")
     }
 
+    private fun saved() = app.getSharedPreferences("drafts", Context.MODE_PRIVATE).all
+    private fun openAndType(text: String) {
+        rule.onNodeWithTag(TestTags.homeChannel("c0")).performClick()
+        waitFor("入力欄") { exists(TestTags.COMPOSER_INPUT) }
+        settle()
+        rule.onNodeWithTag(TestTags.COMPOSER_INPUT).performTextInput(text); rule.waitForIdle()
+        assertEquals("まだ端末に書いていない", emptyMap<String, Any?>(), saved())
+    }
+
+    /** 手が止まる前 (500ms) に離れても端末に書き、起動し直しても残る */
+    @Test fun leavingRightAfterTypingKeepsItOnDevice() {
+        start(); openAndType("急いで離れた")
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        waitLine("c0", "下書き: 急いで離れた")
+        assertEquals(mapOf("c0" to "急いで離れた"), saved())
+        // 送信中に離れたときは、端末に残してある送る本文を消さない
+        rule.runOnIdle { Drafts.startSend("c0"); Drafts.leave(app, "c0") }
+        assertEquals(mapOf("c0" to "急いで離れた"), saved())
+    }
+
+    /** 入力欄を開いたままログアウトしても、画面が外れるときに書き戻さない */
+    @Test fun signOutWithOpenComposerWritesNothingBack() {
+        start(); openAndType("消えるはず")
+        runBlocking { graph.signOut() }
+        waitFor("ログイン画面") { !exists(TestTags.COMPOSER_INPUT) }
+        settle()
+        assertEquals(emptyMap<String, Any?>(), saved())
+        assertEquals(emptyMap<String, String>(), Drafts.marks.value)
+    }
+
     @Test fun signedOutThenOtherUserSeesNothing() {
         start()
         draft("c0", "前の人の下書き"); stopped("a", "c1", "前の人の発言")

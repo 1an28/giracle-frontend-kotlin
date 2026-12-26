@@ -187,6 +187,13 @@ object Drafts {
     }
 
     /**
+     * 入力欄を離れた。手が止まる前に離れた分も端末に書く (書かないと、アプリが終わったときに消える。D-211)。
+     * 空のときは書かない: 送信中の本文は、送れたと分かるまで端末のほうに残してある ([startSend])。ログアウト ([clear]) の後は何も無いので、書き戻さない
+     */
+    internal fun leave(ctx: android.content.Context, channelId: String) =
+        if (mem[channelId].isNullOrBlank()) mark(ctx, channelId) else persist(ctx, channelId)
+
+    /**
      * 打った分を全部書く (ログインが切れて残すとき、D-186)。空のものは触らない:
      * 送信中の本文は、送れたと分かるまで端末のほうに残してある ([startSend])
      */
@@ -361,7 +368,7 @@ fun Composer(
             syncShownEdit()
             shownEdit[0] = null // 続いている保存の後始末が、閉じた入力欄の古い本文を写さないように
             edits.leave()
-            Drafts.mark(appCtx, channelId) // 手が止まる前に離れた分と、添付だけの分 (D-211)
+            Drafts.leave(appCtx, channelId)
         }
     }
 
