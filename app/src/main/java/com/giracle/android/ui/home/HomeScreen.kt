@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +60,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,7 +68,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.giracle.android.data.model.Channel
 import com.giracle.android.data.net.WsClient
 import com.giracle.android.ui.LocalNavigator
+import com.giracle.android.ui.channel.Drafts
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.giracle.android.ui.PendingShare
 import com.giracle.android.ui.common.toast
 import com.giracle.android.ui.Screen
@@ -124,6 +129,9 @@ fun HomeScreen(loading: Boolean, showConnection: Boolean = true) {
         )
     }
     var order by remember { mutableStateOf(graph.prefs.channelOrder) }
+
+    // 端末に残っている下書きを、ホームを出したときにメインスレッドの外で読む (ファイルを読むのは初めの 1 回だけ)。読み終えたら、下書きのある行だけが組み直される (D-211)
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Drafts.loadMarks(ctx) } }
 
     val joinedIds = me?.channelJoin?.map { it.channelId }?.toSet() ?: emptySet()
     // 行の時刻の「今日」。Root が 1 回だけ読んで渡す。日付が変わったときだけ変わり、そのときに行が書き換わる (D-138、D-139)
@@ -261,6 +269,10 @@ private fun ChannelRow(c: Channel, unread: Boolean, muted: Boolean, reorder: Boo
     val mentionFlow = remember(store, c.id) { store.mentionCount(c.id) }
     val mentions by mentionFlow.collectAsStateWithLifecycle(remember(store, c.id) { store.mentionCountNow(c.id) })
     val strong = unread && !muted
+    // 止まっている発言は、何よりも先に出す。下書きは、読む未読があるときと、右に開いていて入力欄が見えているときは出さない (D-211)
+    val stoppedState = rememberStoppedNote(c.id)
+    val draftState = rememberDraftNote(c.id)
+    val note = stoppedState.value ?: if (selected || (strong && preview != null)) null else draftState.value
     Row(
         Modifier.fillMaxWidth().testTag(TestTags.homeChannel(c.id))
             .onSizeChanged { rowHeight = it.height.coerceAtLeast(1) }
@@ -286,8 +298,12 @@ private fun ChannelRow(c: Channel, unread: Boolean, muted: Boolean, reorder: Boo
                     if (muted) Icon(AppIcons.NotificationsOff, "ミュート中", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 preview?.let { p ->
+                    val time = shortTime(p.createdAt, today)
                     Text(
-                        shortTime(p.createdAt, today), Modifier.padding(start = 8.dp).testTag(TestTags.homeChannelTime(c.id)),
+                        time,
+                        // 2 段目が最後の発言でないときも、時刻は最後の発言のもの。読み上げで取り違えないように言う
+                        Modifier.padding(start = 8.dp).testTag(TestTags.homeChannelTime(c.id))
+                            .then(if (note != null) Modifier.semantics { contentDescription = "最後の発言 $time" } else Modifier),
                         style = MaterialTheme.typography.labelSmall,
                         color = if (strong) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -295,8 +311,15 @@ private fun ChannelRow(c: Channel, unread: Boolean, muted: Boolean, reorder: Boo
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // 手元に何も無いチャンネルも、空の 1 行を置いて行の高さを揃える
+                val last = preview?.let { p -> if (p.sender != null) "${p.sender}: ${p.text}" else p.text } ?: ""
+                // 色の付いた地 (選んだ行・引いている行) では、赤が比 4.5 に届かない (D-144)。太さと言葉だけで分ける
+                val labelColor = when {
+                    selected || drag != 0f -> MaterialTheme.colorScheme.onSurface
+                    note?.stopped == true -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.tertiary
+                }
                 Text(
-                    preview?.let { p -> if (p.sender != null) "${p.sender}: ${p.text}" else p.text } ?: "",
+                    note?.styled(labelColor) ?: AnnotatedString(last),
                     Modifier.weight(1f).testTag(TestTags.homeChannelLast(c.id)), minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (strong) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,

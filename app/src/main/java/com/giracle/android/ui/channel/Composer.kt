@@ -161,11 +161,29 @@ object Drafts {
 
     fun set(channelId: String, text: String) { mem[channelId] = text }
 
+    private val _marks = kotlinx.coroutines.flow.MutableStateFlow<Map<String, String>>(emptyMap())
+    /**
+     * ホームの行に出す下書き (チャンネル → 打ったままの本文。本文が空で添付だけなら [filesOnly])。D-211。
+     * 打つたびには変えない ([set] では触らない)。手が止まって保存したとき・入力欄を離れたとき・送信の始めと終わりに [mark] で合わせる
+     */
+    val marks: kotlinx.coroutines.flow.StateFlow<Map<String, String>> = _marks
+
+    /** 端末に残っている下書きを [marks] に入れる。初めてのときは端末のファイルを読むので、メインスレッドの外で呼ぶ */
+    fun loadMarks(ctx: android.content.Context) = synchronized(_marks) { prefs(ctx).all.keys.forEach { mark(ctx, it) } }
+
+    /** [channelId] の [marks] を、今の下書きに合わせる。いつも元の記録から作り直すので、[loadMarks] や [clear] と重なっても古いものが残らない */
+    internal fun mark(ctx: android.content.Context, channelId: String) = synchronized(_marks) {
+        val files = synchronized(attachmentLists) { attachmentLists[channelId]?.size ?: 0 }
+        val t = get(ctx, channelId).ifBlank { if (files > 0) filesOnly(files) else null }
+        _marks.value = if (t == null) _marks.value - channelId else _marks.value + (channelId to t)
+    }
+
     /** メモリの内容を端末に書く。返信先も一緒に書く (片方だけ新しくなると、次に打った文に前の返信先が付く。D-187) */
     fun persist(ctx: android.content.Context, channelId: String) {
         val t = mem[channelId] ?: return
         prefs(ctx).edit().apply { if (t.isBlank()) remove(channelId) else putString(channelId, t) }.apply()
         replyOf(ctx, channelId).persist()
+        mark(ctx, channelId)
     }
 
     /**
@@ -180,6 +198,7 @@ object Drafts {
      */
     fun startSend(channelId: String) {
         mem[channelId] = ""
+        synchronized(_marks) { _marks.value -= channelId }
         synchronized(replies) { replies[channelId] }?.startSend()
     }
 
@@ -229,7 +248,7 @@ object Drafts {
 
     /** 本文と返信先をメモリから外す ([forgetEditsInMemory] と同じ) */
     @androidx.annotation.VisibleForTesting
-    internal fun forgetDraftsInMemory() { mem.clear(); synchronized(replies) { replies.clear() } }
+    internal fun forgetDraftsInMemory() { mem.clear(); _marks.value = emptyMap(); synchronized(replies) { replies.clear() } }
 
     /**
      * 送れなかった (電波以外の失敗)。送った本文を下書きの前に戻し、送信中に打った文は後ろに残す。
@@ -244,6 +263,7 @@ object Drafts {
         if (attachments.isNotEmpty()) attachmentsOf(channelId).addAll(0, attachments) // 本文と同じく前に戻す。先にアップロードしたものなので、順もこれで合う (D-174)
         val r = replyOf(ctx, channelId)
         if (reply != null && r.target == null) r.set(reply)
+        mark(ctx, channelId) // 添付だけのとき
         _restored.tryEmit(Restored(channelId, text))
     }
 
@@ -253,6 +273,7 @@ object Drafts {
     fun remove(ctx: android.content.Context, channelId: String) {
         mem.remove(channelId)
         prefs(ctx).edit().remove(channelId).apply()
+        mark(ctx, channelId)
     }
 
     fun clear(ctx: android.content.Context) {
@@ -267,8 +288,12 @@ object Drafts {
         synchronized(edits) { edits.clear() }
         ChannelEdits.prefs(ctx.applicationContext).edit().clear().apply()
         prefs(ctx).edit().clear().apply()
+        synchronized(_marks) { _marks.value = emptyMap() }
     }
 }
+
+/** 本文が無く添付だけのものを、1 行で言うとき */
+internal fun filesOnly(count: Int) = "(添付ファイル $count 件)"
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -336,6 +361,7 @@ fun Composer(
             syncShownEdit()
             shownEdit[0] = null // 続いている保存の後始末が、閉じた入力欄の古い本文を写さないように
             edits.leave()
+            Drafts.mark(appCtx, channelId) // 手が止まる前に離れた分と、添付だけの分 (D-211)
         }
     }
 
@@ -817,7 +843,7 @@ private fun OutboxBar(channelId: String) {
     val all by graph.outbox.items.collectAsStateWithLifecycle()
     val me by LocalStore.current.me.collectAsStateWithLifecycle()
     // 前のアカウントで入れたものは出さない (送るときにも捨てる、#74)
-    val items = remember(all, channelId, me) { all.filter { it.channelId == channelId && (it.userId == null || me == null || it.userId == me?.id) } }
+    val items = remember(all, channelId, me) { all.filter { it.channelId == channelId && it.isOf(me?.id) } }
     if (items.isEmpty()) return
     Column(Modifier.fillMaxWidth().testTag(TestTags.COMPOSER_OUTBOX)) {
         for (item in items) {
@@ -826,8 +852,7 @@ private fun OutboxBar(channelId: String) {
                 Column(Modifier.weight(1f)) {
                     Text(
                         when {
-                            item.error == Outbox.HELD_OLD -> "まだ送っていません: ${item.error}"
-                            item.error != null -> "送れませんでした: ${item.error}"
+                            item.error != null -> "${item.stoppedLabel}: ${item.error}"
                             held == null -> "送信待ち"
                             held.attachments.any { it.waitingNetwork } -> "送信待ち (つながったら添付を送ります)"
                             else -> "添付を送信中 ${held.percent}%"
@@ -837,7 +862,7 @@ private fun OutboxBar(channelId: String) {
                         maxLines = if (item.error == null) 1 else 2, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        item.text.replace('\n', ' ').ifBlank { "(添付ファイル ${item.fileIds.size + item.uploading} 件)" },
+                        item.text.replace('\n', ' ').ifBlank { filesOnly(item.fileIds.size + item.uploading) },
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                     )

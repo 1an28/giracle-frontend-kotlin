@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -259,6 +260,18 @@ class ChatStore(
             // 初めの 1 こまは [lastPreviewNow] で出すので、空にならない
             .flowOn(kotlinx.coroutines.Dispatchers.Default)
 
+    /**
+     * これから送る文 (下書き・止まっている発言) を、ホームの行の 1 行にする (D-211)。[lastPreview] と同じく名前などを引き、届いたら引き直す。
+     * 名前の分からない人は取りに行く
+     */
+    fun lineOf(text: Flow<String?>): Flow<String?> =
+        combine(text.distinctUntilChanged().onEach { t -> t?.let(::ensureMentionedIn) }, users, channels, customEmoji, emojiReady) { t, u, c, e, _ -> t?.let { oneLine(it, u, c, e) } }
+            .distinctUntilChanged()
+            .flowOn(kotlinx.coroutines.Dispatchers.Default)
+
+    /** [lineOf] の今の値 */
+    fun lineNow(text: String): String = oneLine(text, users.value, channels.value, customEmoji.value)
+
     /** 標準絵文字の表 (起動時に裏で読む) が読み終わったら、もう一度流す。読む前に作った文の `:<code>` を、読んだ後に絵文字にするため */
     private val emojiReady: Flow<Unit> = kotlinx.coroutines.flow.flow {
         emit(Unit)
@@ -339,7 +352,10 @@ class ChatStore(
     /** 最後の発言の送信者・本文でメンションされた人を取りに行く (ホームの行で名前を出すため) */
     private fun ensureMentioned(m: Message) {
         ensureUser(m.userId)
-        if (m.content.contains("@<")) MENTION.findAll(m.content).forEach { ensureUser(it.groupValues[1]) }
+        ensureMentionedIn(m.content)
+    }
+    private fun ensureMentionedIn(text: String) {
+        if (text.contains("@<")) MENTION.findAll(text).forEach { ensureUser(it.groupValues[1]) }
     }
     /**
      * 取った応答 [this] から、消された発言 ([deletedIds]) を除く (D-120)。削除の知らせは、一覧から消す前に [deletedIds] に入れるので、
@@ -1964,13 +1980,15 @@ class ChatStore(
                 return LastPreview(null, name + (system?.suffix ?: " (システムメッセージ)"), m.createdAt)
             }
             val text = when {
-                m.content.isNotBlank() -> plainTextOf(MessageParser.MESSAGE_LINK.replace(m.content, "[リンク]"), users, channels, customEmoji)
-                    .replace(WHITESPACE, " ").trim()
+                m.content.isNotBlank() -> oneLine(m.content, users, channels, customEmoji)
                 else -> attachmentLabel(m.files).orEmpty()
             }
             val sender = if (m.userId == myId) "あなた" else users[m.userId]?.displayName
             return LastPreview(sender, text, m.createdAt)
         }
+
+        private fun oneLine(content: String, users: Map<String, User>, channels: List<Channel>, customEmoji: List<CustomEmoji>): String =
+            plainTextOf(MessageParser.MESSAGE_LINK.replace(content, "[リンク]"), users, channels, customEmoji).replace(WHITESPACE, " ").trim()
 
         /** 通知に出す写真 (最初の 1 枚)。無ければ null (D-189) */
         fun photoOf(m: Message): NoticePhoto? =

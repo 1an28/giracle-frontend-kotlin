@@ -47,7 +47,13 @@ data class OutboxItem(
     val uploading: Int = 0,
     /** 入力欄に戻すときの、打ったままの本文 ([text] は送るために直したもの)。[uploading] で入れたものだけが持つ */
     val draft: String? = null,
-)
+) {
+    /** 今のユーザー [myId] のものか。前のアカウントで入れたものは出さない (送るときにも捨てる、#74)。どちらかが分からなければ出す */
+    fun isOf(myId: String?): Boolean = userId == null || myId == null || userId == myId
+
+    /** 止まっているもの ([error] がある) の状態を短く言う */
+    val stoppedLabel: String get() = if (error == Outbox.HELD_OLD) "まだ送っていません" else "送れませんでした"
+}
 
 /**
  * 送信待ちの箱 (#30、D-029)。アプリを閉じても残るよう、端末のファイルに保存する。
